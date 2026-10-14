@@ -30,6 +30,7 @@ from app import animacao
 from app import boletim
 from app import chuva as chuva_calc
 from app import dados as coleta
+from app import incendios
 from app import previsao
 from app import qualidade
 from app import risco
@@ -1657,6 +1658,10 @@ pagina = st.navigation({
         st.Page(pagina_previsao, title="Estações", icon=":material/show_chart:", url_path="previsao"),
         st.Page(pagina_mapas_previstos, title="Mapas", icon=":material/map:", url_path="previsao-mapas"),
         st.Page(pagina_semanas, title="Semanas", icon=":material/date_range:", url_path="previsao-semanas"),
+    ],
+    "Incêndios": [
+        st.Page(incendios.pagina_incendios, title="Informativo",
+                icon=":material/local_fire_department:", url_path="incendios"),
     ],
 })
 pagina.run()
