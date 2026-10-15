@@ -11,14 +11,21 @@ A tela fica aqui; as contas de cicatrizes estão em `modulos/cicatrizes.py`, tes
 **aditiva**: entra no menu por uma linha em `st.navigation`, no `explorador.py`, sem alterar nada
 do que já existe no painel. A estética segue o padrão do painel (st.metric, st.dataframe e Altair).
 """
+import io
 from datetime import date, datetime, timezone
 
 import altair as alt
+import geopandas as gpd
 import pandas as pd
 import pydeck as pdk
 import streamlit as st
+from matplotlib import colormaps
+from matplotlib.cm import ScalarMappable
+from matplotlib.colors import BoundaryNorm, Normalize
+from matplotlib.figure import Figure
 
-from modulos import cicatrizes
+from app import previsao
+from modulos import cicatrizes, config, fonte, mapas, openmeteo
 
 # Variação de fogo: queda é boa (verde), aumento é ruim (vermelho). As cores batem com o
 # delta_color="inverse" das métricas, onde um valor negativo já aparece em verde.
@@ -289,13 +296,146 @@ def _secao_mapa(atual) -> None:
                        get_line_color=[90, 90, 90], line_width_min_pixels=0.3,
                        stroked=True, filled=True, pickable=True)
     vista = pdk.ViewState(latitude=-20.5, longitude=-54.5, zoom=5.2)
-    st.pydeck_chart(
-        pdk.Deck(layers=[camada], initial_view_state=vista, map_style=MAPAS_BASE[nome_base],
-                 tooltip={"html": "<b>Bioma:</b> {bioma}<br><b>Município:</b> {municipio}"
-                                  "<br><b>Área:</b> {area_fmt} ha<br><b>Data:</b> {data_fmt}"}),
-        width="stretch", height=520)
-    st.caption(f"{len(feicoes)} cicatrizes no período, ao vivo do serviço do IMASUL — o mapa "
-               "atualiza ao mudar o período. Clique num polígono para ver os detalhes. Base: Carto.")
+    # Mesma coluna central e tamanho do mapa de chuva, para os dois mapas ficarem iguais.
+    _, meio, _ = st.columns([1, 2, 1])
+    with meio:
+        st.pydeck_chart(
+            pdk.Deck(layers=[camada], initial_view_state=vista, map_style=MAPAS_BASE[nome_base],
+                     tooltip={"html": "<b>Bioma:</b> {bioma}<br><b>Município:</b> {municipio}"
+                                      "<br><b>Área:</b> {area_fmt} ha<br><b>Data:</b> {data_fmt}"}),
+            width="stretch", height=400)
+        st.caption(f"{len(feicoes)} cicatrizes no período, ao vivo do serviço do IMASUL — o mapa "
+                   "atualiza ao mudar o período. Clique num polígono para ver os detalhes. Base: Carto.")
+
+
+@st.cache_resource(show_spinner=False)
+def _base_ms() -> mapas.BaseCartografica:
+    """Base cartográfica de MS (contorno, grade, máscara), carregada uma vez."""
+    return mapas.carregar_base(config.RECORTE)
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def _estacoes_ms():
+    """A lista de estações do INMET em MS (coordenadas), para os números sobre o mapa.
+
+    A lista de estações do INMET é aberta (sem token). Vazia se a API não responder.
+    """
+    try:
+        return fonte.estacoes(config.UF)
+    except fonte.ErroFonte:
+        return pd.DataFrame()
+
+
+@st.cache_data(ttl=1800, show_spinner="Buscando a previsão de chuva (Open-Meteo)…")
+def _previsao_diaria(modelo, rodada_iso):
+    """A previsão diária do modelo na grade de MS e nas estações, guardada por rodada.
+
+    Reaproveita o openmeteo.py da equipe (`buscar` + `diario`), a mesma base dos mapas da previsão.
+    `rodada_iso` entra na chave do cache para a busca refazer quando o modelo muda de rodada.
+    """
+    pontos_grade = openmeteo.pontos_da_grade()
+    diaria_grade = openmeteo.diario(openmeteo.buscar(pontos_grade, (modelo,), dias=5), config.FUSO_MS)
+    estacoes = _estacoes_ms()
+    if estacoes.empty:
+        diaria_estacoes = pd.DataFrame()
+    else:
+        horaria = openmeteo.buscar(openmeteo.pontos_das_estacoes(estacoes), (modelo,), dias=5)
+        diaria_estacoes = openmeteo.diario(horaria, config.FUSO_MS)
+    return pontos_grade, diaria_grade, diaria_estacoes
+
+
+def _pontos_previstos(pontos: pd.DataFrame, nome: str):
+    """As estações com a previsão no ponto delas, prontas para o mapa; vazias se não houver.
+
+    Reproduz o `_pontos_previstos` do explorador, para o mapa sair idêntico ao da previsão.
+    """
+    gdf = mapas.preparar_pontos(pontos, nome, nome)
+    if gdf is None:
+        colunas = ["Estação", "Latitude", "Longitude", nome, "Direção (°)"]
+        gdf = gpd.GeoDataFrame(pd.DataFrame(columns=colunas),
+                               geometry=gpd.points_from_xy([], []), crs="EPSG:4326")
+    return gdf
+
+
+def _barra_escala(paleta: str, niveis: tuple, unidade: str) -> bytes:
+    """Régua horizontal de cores para ir embaixo do mapa (mesma ideia da do painel)."""
+    so_acima = float(min(niveis)) > 0
+    continua = len(niveis) > mapas.MAX_CLASSES
+    norma = (Normalize(vmin=min(niveis), vmax=max(niveis)) if continua
+             else BoundaryNorm(niveis, ncolors=256, extend="max" if so_acima else "both"))
+    fig = Figure(figsize=(4.0, 0.62))
+    eixo = fig.add_axes([0.02, 0.55, 0.96, 0.38])
+    barra = fig.colorbar(ScalarMappable(norm=norma, cmap=colormaps[paleta]), cax=eixo,
+                         orientation="horizontal", extend="max" if so_acima else "both",
+                         ticks=None if continua else list(niveis))
+    barra.set_label(unidade, color="#9a9a9a", size=8, labelpad=2)
+    barra.ax.tick_params(colors="#9a9a9a", labelsize=7, length=2, pad=1)
+    barra.outline.set_edgecolor("#9a9a9a")
+    barra.outline.set_alpha(0.4)
+    fig.patch.set_alpha(0)
+    arquivo = io.BytesIO()
+    fig.savefig(arquivo, format="png", dpi=150, bbox_inches="tight", transparent=True)
+    return arquivo.getvalue()
+
+
+def _png_mapa_chuva(grade, base, escala, pontos, nome) -> bytes:
+    """Desenha a superfície de chuva + os números das estações (mapas.mapa_de_grade, Blues)."""
+    espec = mapas.EspecMapa(tabela="", coluna=nome, titulo=nome, subtitulo="",
+                            arquivo="", cmap="Blues", unidade="Chuva (mm)", ranking="", decimais=1)
+    figura = mapas.mapa_de_grade(grade, _pontos_previstos(pontos, nome), espec, base,
+                                 niveis=list(escala) if escala else 20, tela=mapas.Tela(rotulos=True))
+    arquivo = io.BytesIO()
+    figura.savefig(arquivo, format="png", dpi=150, bbox_inches="tight", facecolor="white")
+    return arquivo.getvalue()
+
+
+def _secao_chuva() -> None:
+    """Seção 4: mapa da chuva acumulada prevista (~96 h), igual ao da previsão (com os números)."""
+    st.subheader("Previsão de chuva — 96 h")
+    modelo = st.selectbox("Modelo", list(config.MODELOS_PREVISAO), format_func=openmeteo.NOMES.get,
+                          key="inc_modelo_chuva",
+                          help="Chuva acumulada prevista para as próximas 96 h (4 dias). ECMWF é o padrão.")
+    try:
+        rodada = openmeteo.rodadas((modelo,))[modelo]
+    except openmeteo.ErroOpenMeteo as erro:
+        st.warning(f"Open-Meteo indisponível no momento: {erro}")
+        return
+    try:
+        pontos_grade, diaria_grade, diaria_estacoes = _previsao_diaria(modelo, rodada.isoformat())
+    except openmeteo.ErroOpenMeteo as erro:
+        st.warning(f"Não foi possível buscar a previsão de chuva: {erro}")
+        return
+
+    base = _base_ms()
+    mapa = previsao.MAPAS["Chuva acumulada"]
+    hoje = pd.Timestamp.now(tz=config.FUSO_MS).date()
+    dias = previsao.dias_inteiros(diaria_grade, hoje)
+    if not dias:
+        st.info(f"O {openmeteo.NOMES[modelo]} não trouxe dias inteiros de previsão.")
+        return
+    dia = dias[min(3, len(dias) - 1)]   # hoje + até 3 dias = ~96 h
+
+    grade = previsao.superficie(previsao.valores_do_dia(diaria_grade, mapa, dia, hoje),
+                                pontos_grade, base.lon_grade, base.lat_grade)
+    if grade is None:
+        st.info(f"O {openmeteo.NOMES[modelo]} não traz chuva acumulada para esse período.")
+        return
+
+    estacoes = _estacoes_ms()
+    pontos = (previsao.nas_estacoes(diaria_estacoes, estacoes, mapa, dia, hoje)
+              if not (estacoes.empty or diaria_estacoes.empty) else pd.DataFrame())
+    niveis = previsao.niveis(mapa, previsao.dias_somados(mapa, dia, hoje))
+    escala = None if niveis is None else tuple(float(n) for n in niveis)
+
+    # Mesma coluna central e legenda fina dos mapas da previsão.
+    _, meio, _ = st.columns([1, 2, 1])
+    with meio:
+        st.image(_png_mapa_chuva(grade, base, escala, pontos, mapa.nome), width="stretch")
+        if escala is not None:
+            st.image(_barra_escala("Blues", escala, "mm"), width="stretch")
+        st.caption(f"Chuva acumulada prevista de {hoje:%d/%m} a {dia:%d/%m} ({openmeteo.NOMES[modelo]}, "
+                   f"rodada de {rodada:%d/%m %H} UTC). Os números são a previsão no ponto de cada "
+                   "estação. Fonte: Open-Meteo.com (dados do ECMWF, NOAA e DWD).")
 
 
 def pagina_incendios() -> None:
@@ -314,9 +454,10 @@ def pagina_incendios() -> None:
     st.divider()
     _secao_mapa(atual)
 
-    # Próximas seções (em desenvolvimento, sem mexer no que já existe)
     st.divider()
-    with st.expander("Previsão de chuva 96 h — em desenvolvimento"):
-        st.info("Próxima etapa: o mapa de precipitação acumulada do Open-Meteo.")
+    _secao_chuva()
+
+    # Próxima seção (em desenvolvimento, sem mexer no que já existe)
+    st.divider()
     with st.expander("Risco de fogo — em desenvolvimento"):
         st.info("Próxima etapa: resumo e atalho para a página de risco de fogo já existente.")
