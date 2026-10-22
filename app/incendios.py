@@ -44,6 +44,21 @@ MAPAS_BASE = {
 }
 
 
+def _legenda_biomas_html() -> str:
+    """Legenda das cores por bioma, gerada do mesmo CORES_BIOMA do mapa (fica em sincronia).
+
+    O pydeck não desenha legenda; esta vai à parte, embaixo do mapa. Sem cor de texto fixa, para
+    se adaptar ao tema claro/escuro do painel.
+    """
+    itens = "".join(
+        f'<span style="display:inline-flex;align-items:center;gap:6px;margin:0 6px">'
+        f'<span style="width:14px;height:14px;border:1px solid #888;border-radius:2px;'
+        f'background:rgb({r},{g},{b});display:inline-block"></span>{bioma}</span>'
+        for bioma, (r, g, b, _a) in CORES_BIOMA.items())
+    return ('<div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;'
+            f'font-size:13px;margin:6px 0 2px">{itens}</div>')
+
+
 # ─────────────────────────────── períodos ────────────────────────────────
 
 def _menos_um_ano(dia: date) -> date:
@@ -282,7 +297,8 @@ def _secao_mapa(atual) -> None:
         st.info("Sem cicatrizes no período.")
         return
 
-    nome_base = st.selectbox("Mapa base", list(MAPAS_BASE), key="inc_mapa_base")
+    nome_base = st.selectbox("Mapa base", list(MAPAS_BASE),
+                             index=list(MAPAS_BASE).index("Escuro"), key="inc_mapa_base")
 
     for feicao in feicoes:
         props = feicao.setdefault("properties", {})
@@ -304,6 +320,7 @@ def _secao_mapa(atual) -> None:
                      tooltip={"html": "<b>Bioma:</b> {bioma}<br><b>Município:</b> {municipio}"
                                       "<br><b>Área:</b> {area_fmt} ha<br><b>Data:</b> {data_fmt}"}),
             width="stretch", height=400)
+        st.markdown(_legenda_biomas_html(), unsafe_allow_html=True)
         st.caption(f"{len(feicoes)} cicatrizes no período, ao vivo do serviço do IMASUL — o mapa "
                    "atualiza ao mudar o período. Clique num polígono para ver os detalhes. Base: Carto.")
 
