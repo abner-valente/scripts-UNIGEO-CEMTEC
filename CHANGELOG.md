@@ -18,7 +18,8 @@ O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como
 - **Os CSV do painel mudaram de formato**: o separador é o **"|"** (barra vertical), as casas decimais vão com **vírgula** e os números têm no máximo **2 casas** (as coordenadas ficam como vieram). Vale para os botões "Baixar CSV" (as leituras, a tabela do risco de fogo, a previsão diária e o novo, ao lado da chuva por estação). Uma planilha ou um processo que lia o CSV com vírgula precisa trocar o separador.
 - **O menu ganhou o grupo CICOE (em desenvolvimento)**, com a página **Mapa de camadas** (`…/cicoe-camadas`). As outras páginas não mudaram de lugar.
 - **A página consulta o PIN MS** (`www.pinms.ms.gov.br`), o portal de mapas do estado, para os relatos do CICOE, no máximo a cada 10 minutos. Sem acesso a ele, o mapa sai sem os relatos, com um aviso, e o resto da página funciona.
-- **Não há dependência nova.** Quem roda o painel na própria máquina precisa só reiniciá-lo (Ctrl+C e `streamlit run app/explorador.py`): o Streamlit não carrega módulos novos sozinho.
+- **Uma dependência nova, o `netCDF4`**, para o coletor dos raios (`python coletar.py glm`): rode `pip install -r requirements.txt` antes de reiniciar. Quem roda o painel na própria máquina precisa reiniciá-lo (Ctrl+C e `streamlit run app/explorador.py`): o Streamlit não carrega módulos novos sozinho.
+- **Na chuva de 96 h e na mensal, algumas estações saem sozinhas do mapa** (a regra da chuva, abaixo). A gaveta "Estações retiradas" ganha o ⚠️ quando isso acontece.
 
 ### Novo: o mapa de camadas
 
@@ -53,6 +54,15 @@ O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como
 ### Novo: a trava da gravação dos raios (servidor)
 
 - **O `ferramentas/trava_glm.py`** liga e desliga uma trava que recusa a gravação na tabela de raios do colega (`relampagos_glm_rt`), enquanto ela não é recortada a 2.500 km de Campo Grande: o script dele grava o disco inteiro do GOES-19, uns 7 GB por dia com a carga do histórico. Para o script dele, é como se o banco recusasse a gravação; o painel e o nosso coletor de raios continuam lendo a tabela. Quem roda é quem administra o banco, com a conexão de gravação: `python ferramentas/trava_glm.py estado`, `parar` ou `retomar`.
+
+### Novo: a regra da chuva
+
+Pedido da equipe (27/11/2026): algumas estações mandam chuva errada, como 0,0 mm, e o CICOE é para o público, que não tira estação na mão. Nas janelas de **96 h e mensal** da página **Chuva**, e de **96 h e 30 dias** do **Mapa de camadas**, sai sozinha do mapa e da interpolação da chuva a estação (do estado, vizinha ou do CEMADEN) que:
+
+- mandou leitura em **menos de 90% das horas** da janela. O zero conta como leitura, porque é a hora sem chuva; só contam as horas que pelo menos metade da rede já mandou, para a hora que ainda está chegando e um buraco da rede inteira não tirarem ninguém;
+- ou **somou 0,0 mm com as vizinhas a até 50 km somando 10 mm ou mais** (a mediana delas, com pelo menos duas): o sensor parado em zero.
+
+As que saem vão para o botão **"Estações retiradas"**, numa seção "Pela regra da chuva" com o motivo de cada uma ("leitura em 85% das horas", "0,0 mm com as vizinhas em 38 mm"), e o botão ganha o **⚠️**. A nota embaixo do mapa as lista. Na página Chuva elas continuam nas barras e nos gráficos, como as retiradas à mão; no Mapa de camadas, a chuva da ficha dos relatos também as pula. Com os dados de 20 a 27/11/2026, saíam ~30 estações em 96 h e 16 no mensal.
 
 ### Mudou: os CSV
 

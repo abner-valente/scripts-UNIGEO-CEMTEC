@@ -550,7 +550,7 @@ def retiradas_da_variavel(grandeza: str) -> set[str]:
 
 def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame,
                          vizinhas: pd.DataFrame, cadastro_cemaden: pd.DataFrame | None = None,
-                         automaticas: dict[str, str] | None = None) -> None:
+                         automaticas: dict[str, str] | None = None, regra: str | None = None) -> None:
     # A gaveta à direita dos mapas: uma lista de estações a retirar para cada variável na tela.
     # Flutua por cima da aba (ESTILO_DA_GAVETA) e abre e fecha sem refazer os mapas; fechada, mostra
     # quantas estações estão fora, para ninguém esquecer delas. `onde` separa as gavetas das abas,
@@ -576,7 +576,7 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
             if automaticas:
                 st.markdown("**⚠️ Pela regra da chuva**")
                 st.markdown("\n".join(f"- {nome}: {motivo}" for nome, motivo in sorted(automaticas.items())))
-                st.caption(REGRA_DA_CHUVA)
+                st.caption(regra or REGRA_DA_CHUVA)
             for grandeza in grandezas:
                 opcoes = opcoes_de[grandeza]
                 chave = f"retiradas_{grandeza}"
@@ -599,6 +599,13 @@ REGRA_DA_CHUVA = (f"Nas janelas de 96 h e mensal, sai sozinha do mapa e da inter
                   f"mandou leitura em menos de {chuva_calc.FRACAO_MINIMA:.0%} das horas (o zero conta como leitura), "
                   f"ou que somou 0,0 mm com as vizinhas a até {chuva_calc.RAIO_DAS_VIZINHAS_KM:.0f} km somando "
                   f"{chuva_calc.CHUVA_DAS_VIZINHAS_MM:.0f} mm ou mais. Ela continua nas barras e nos gráficos.")
+
+
+REGRA_DA_CHUVA_NO_CICOE = (f"Nas janelas de 96 h e 30 dias, sai sozinha da chuva do mapa e da ficha dos relatos a "
+                           f"estação que mandou leitura em menos de {chuva_calc.FRACAO_MINIMA:.0%} das horas (o zero "
+                           f"conta como leitura), ou que somou 0,0 mm com as vizinhas a até "
+                           f"{chuva_calc.RAIO_DAS_VIZINHAS_KM:.0f} km somando {chuva_calc.CHUVA_DAS_VIZINHAS_MM:.0f} mm "
+                           "ou mais.")
 
 
 def nota_das_retiradas(fora: set[str], automaticas: dict[str, str] | None = None) -> str:
@@ -5227,7 +5234,8 @@ def _em_utc(momento) -> datetime:
 def chuva_das_camadas(rotulo: str, hora: pd.Timestamp) -> dict | None:
     # A chuva da janela até a última hora com leitura do INMET (a da hora cheia de agora pode ainda
     # não ter chegado): as estações do estado, as vizinhas e os pluviômetros do CEMADEN, sem as que a
-    # equipe retirou dos mapas de chuva. As cargas têm cache, com a hora cheia na chave
+    # equipe retirou dos mapas de chuva e, nas janelas de 96 h e 30 dias, sem as que a regra da chuva
+    # tira (`automaticas`, com o motivo). As cargas têm cache, com a hora cheia na chave
     uf = config.UF
     comeco, _ = chuva_calc.janela(hora, rotulo)
     desde, fim = _em_utc(comeco - timedelta(hours=3)), _em_utc(hora)
@@ -5240,13 +5248,17 @@ def chuva_das_camadas(rotulo: str, hora: pd.Timestamp) -> dict | None:
                                  "Consultando a chuva das estações vizinhas")
     do_cemaden = carregar_chuva_cemaden(desde, fim, uf)
     ate = leituras.loc[leituras[chuva_calc.COLUNA].notna(), "dt_local"].max()
-    fora = retiradas_da_variavel("Chuva")
+    comeco, _ = chuva_calc.janela(ate, rotulo)
+    automaticas = (chuva_calc.invalidas([pd.concat([leituras, apoio], ignore_index=True), do_cemaden], comeco, ate,
+                                        coordenadas_da_chuva(uf))
+                   if chuva_calc.validada(rotulo) else {})
+    fora = retiradas_da_variavel("Chuva") | set(automaticas)
     do_inmet, do_apoio, valores_cemaden = (retiradas.retirar(chuva_calc.acumulado(dados, ate, rotulo), fora)
                                            for dados in (leituras, apoio, do_cemaden))
-    comeco, _ = chuva_calc.janela(ate, rotulo)
     # As leituras inteiras ficam para as outras camadas (as variáveis e o risco), na mesma janela
     return {"do_inmet": do_inmet, "apoio": do_apoio, "cemaden": valores_cemaden, "comeco": comeco, "ate": ate,
-            "horas": chuva_calc.horas_da_janela(ate, rotulo), "fora": fora, "leituras": leituras,
+            "horas": chuva_calc.horas_da_janela(ate, rotulo), "fora": fora, "automaticas": automaticas,
+            "leituras": leituras,
             "leituras_apoio": apoio, "estacoes": estacoes, "vizinhas": vizinhas}
 
 
@@ -5384,9 +5396,11 @@ def interpolado_no_ponto(lon: float, lat: float, hora: pd.Timestamp, inicio: dat
     return {**servicos.no_local(pontos, lon, lat, ((oeste + leste) / 2, (sul + norte) / 2)), "leitura": leitura}
 
 
-def ficha_do_ponto(servico: servicos.Servico, ponto: pd.Series) -> None:
+def ficha_do_ponto(servico: servicos.Servico, ponto: pd.Series, automaticas: tuple[str, ...] = ()) -> None:
+    # `automaticas`: as que a regra da chuva tirou da janela do mapa, que a chuva da ficha também pula
     with st.spinner("Buscando o tempo na hora da observação e a foto..."):
-        fora = tuple((grandeza, tuple(sorted(retiradas_da_variavel(grandeza))))
+        fora = tuple((grandeza, tuple(sorted(retiradas_da_variavel(grandeza)
+                                             | (set(automaticas) if grandeza == "Chuva" else set()))))
                      for grandeza in sorted(set(GRANDEZA_DA_MEDIDA.values())))
         condicoes = (condicoes_no_ponto(float(ponto["longitude"]), float(ponto["latitude"]), ponto["quando"],
                                         dict(fora)["Chuva"], fora)
@@ -5434,6 +5448,9 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     # página Raios; ao lado do mapa, só a ficha da ocorrência clicada; embaixo, as legendas lado a lado
     uf = config.UF
     recorte = config.recorte_de(uf)
+    # A gaveta das retiradas flutua por cima da página; ela sai depois da chuva da janela escolhida,
+    # com as que a regra da chuva tirar, mas aqui no começo
+    lugar_da_gaveta = st.container()
     filtros_tela, quadro_tela = st.columns(PROPORCAO_DOS_CONTROLES, gap="large")
     with filtros_tela:
         janela_tela, raios_tela = st.columns(2)
@@ -5470,6 +5487,10 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     hora = pd.Timestamp.now(tz=recorte.fuso).floor("h")
     # Com o imóvel do CAR, a chuva vem mesmo com as camadas dela desligadas: o quadro do imóvel a usa
     chuva = chuva_das_camadas(rotulo, hora) if ligadas & DAS_LEITURAS or imovel is not None else None
+    automaticas = chuva["automaticas"] if chuva is not None else {}
+    with lugar_da_gaveta:
+        gaveta_das_retiradas("camadas", GRANDEZAS_DAS_CAMADAS, carregar_estacoes(uf), estacoes_vizinhas(uf),
+                             estacoes_do_cemaden(uf), automaticas, REGRA_DA_CHUVA_NO_CICOE)
     ate = chuva["ate"] if chuva is not None else hora
     comeco, _ = chuva_calc.janela(ate, rotulo)
     quando = f"{comeco:%d/%m %H:%M} a {ate:%d/%m %H:%M}"
@@ -5491,7 +5512,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             legendas["chuva"] = camadas.legenda(camadas.itens_da_escala(niveis, produto.paleta, produto.unidade)[::-1],
                                                 f"{legenda_da_chuva} ({produto.unidade})")
         resumo.append(f"chuva de {quando} ({escolha}), de {estacoes_no_mapa(valores)}")
-        notas.append(nota_das_retiradas(chuva["fora"]) + credito_do_cemaden(valores))
+        notas.append(nota_das_retiradas(chuva["fora"], automaticas) + credito_do_cemaden(valores))
         imagem = camada_superficie(valores, produto.nome, quando, uf, niveis, chuva["apoio"])
         return [camadas.imagem(imagem, superficie.limites(recorte), id="chuva", opacidade=opacidade)]
 
@@ -5662,7 +5683,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         pontos = pontos_dos_servicos.get(aberto[0]) if aberto else None
         escolhido = pontos[pontos["objectid"] == aberto[1]] if pontos is not None else None
         if escolhido is not None and not escolhido.empty:
-            ficha_do_ponto(servicos.por_chave(aberto[0]), escolhido.iloc[0])
+            ficha_do_ponto(servicos.por_chave(aberto[0]), escolhido.iloc[0], tuple(sorted(automaticas)))
         elif pontos_dos_servicos:
             st.caption("**Clique num ícone** de ocorrência no mapa para ver a ficha dela aqui.")
 
@@ -5674,10 +5695,8 @@ def pagina_camadas() -> None:
                "acima do mapa. Ele se atualiza sozinho a cada minuto."
                + ("" if com_raios else " Os raios só vêm do banco: lendo das APIs, as camadas deles não aparecem."))
     # A mesma gaveta das outras páginas (pedido de 26/11/2026), com uma lista por grandeza das camadas:
-    # a lista é da sessão e vale em todas as páginas; a ficha dos relatos pula as da lista da chuva
-    uf = config.UF
-    gaveta_das_retiradas("camadas", GRANDEZAS_DAS_CAMADAS, carregar_estacoes(uf), estacoes_vizinhas(uf),
-                         estacoes_do_cemaden(uf))
+    # a lista é da sessão e vale em todas as páginas; a ficha dos relatos pula as da lista da chuva. Ela
+    # sai no corpo, que sabe a janela escolhida e as que a regra da chuva tirou
     # O imóvel do CAR, o mesmo das outras páginas (pedido de 26/11/2026): fica na barra lateral, fora
     # do trecho que se atualiza a cada minuto, porque o Streamlit não deixa esse trecho escrever nela
     with st.sidebar:

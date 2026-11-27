@@ -830,6 +830,7 @@ A mesma retirada do `main.py` (veja [Estações retiradas dos mapas](#estações
 | **O CEMADEN** | Nos mapas de chuva do painel que lê do banco, os pluviômetros do CEMADEN vêm depois das vizinhas e saem do mesmo jeito |
 | **No risco de fogo** | A estação sai das três medidas da regra, e o risco dos mapas é avaliado de novo sem ela. A tabela por estação e os gráficos continuam com todas |
 | **Até quando vale** | Enquanto a página estiver aberta: recarregar a página, ou abrir em outra máquina, começa sem retirada nenhuma. Cada pessoa tem a sua lista |
+| **A regra da chuva (⚠️)** | Nas janelas de **96 h e mensal** da página Chuva, e de **96 h e 30 dias** do Mapa de camadas, o painel tira sozinho do mapa e da interpolação a estação (do estado, vizinha ou do CEMADEN) que mandou leitura em menos de 90% das horas (o zero conta como leitura; só contam as horas que pelo menos metade da rede já mandou), ou que somou 0,0 mm com as vizinhas a até 50 km somando 10 mm ou mais (a mediana, com pelo menos duas). O botão ganha o ⚠️ e uma seção "Pela regra da chuva", com o motivo de cada uma, e a nota embaixo do mapa as lista. Na página Chuva elas continuam nas barras e nos gráficos; no Mapa de camadas, a chuva da ficha dos relatos também as pula. Pedido da equipe, para o CICOE, que é para o público |
 
 ### Séries temporais
 
