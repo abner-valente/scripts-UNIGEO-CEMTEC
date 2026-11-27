@@ -547,24 +547,34 @@ def retiradas_da_variavel(grandeza: str) -> set[str]:
 
 
 def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame,
-                         vizinhas: pd.DataFrame, cadastro_cemaden: pd.DataFrame | None = None) -> None:
+                         vizinhas: pd.DataFrame, cadastro_cemaden: pd.DataFrame | None = None,
+                         automaticas: dict[str, str] | None = None) -> None:
     # A gaveta à direita dos mapas: uma lista de estações a retirar para cada variável na tela.
     # Flutua por cima da aba (ESTILO_DA_GAVETA) e abre e fecha sem refazer os mapas; fechada, mostra
     # quantas estações estão fora, para ninguém esquecer delas. `onde` separa as gavetas das abas,
     # que o Streamlit desenha todas de uma vez. As do estado vêm primeiro, e as vizinhas (que seguram
     # a borda da interpolação) depois, marcadas.
     # Nos mapas de chuva, os pluviômetros do CEMADEN (`cadastro_cemaden`) entram como as estações do
-    # INMET e saem por esta mesma lista, depois das vizinhas
+    # INMET e saem por esta mesma lista, depois das vizinhas. As que a regra da chuva tirou
+    # (`automaticas`, com o motivo) vêm numa seção à parte, e a gaveta ganha o ⚠️ (pedido da equipe,
+    # 27/11/2026)
+    automaticas = automaticas or {}
     guardadas = st.session_state.setdefault("retiradas", {})
     de_fora = set(vizinhas["Estação"]) - set(estacoes["Estação"])
     do_cemaden = list(cadastro_cemaden["Estação"]) if cadastro_cemaden is not None else []
     opcoes_de = {grandeza: list(estacoes["Estação"]) + sorted(de_fora) + (do_cemaden if grandeza == "Chuva" else [])
                  for grandeza in grandezas}
     fora = sum(nome in opcoes_de[grandeza] for grandeza in grandezas for nome in guardadas.get(grandeza, []))
+    fora += len(set(automaticas) - set(guardadas.get("Chuva", [])))
+    titulo = f"Estações retiradas ({fora})" if fora else "Estações retiradas"
     with st.container(key=f"gaveta_retiradas_{onde}"):
         st.html(ESTILO_DA_GAVETA)
-        with st.expander(f"Estações retiradas ({fora})" if fora else "Estações retiradas",
+        with st.expander(f"⚠️ {titulo}" if automaticas else titulo,
                          icon=":material/location_off:", key=f"expansor_retiradas_{onde}"):
+            if automaticas:
+                st.markdown("**⚠️ Pela regra da chuva**")
+                st.markdown("\n".join(f"- {nome}: {motivo}" for nome, motivo in sorted(automaticas.items())))
+                st.caption(REGRA_DA_CHUVA)
             for grandeza in grandezas:
                 opcoes = opcoes_de[grandeza]
                 chave = f"retiradas_{grandeza}"
@@ -583,9 +593,26 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
                           "saem por esta mesma lista." if do_cemaden and "Chuva" in grandezas else ""))
 
 
-def nota_das_retiradas(fora: set[str]) -> str:
-    # Embaixo de um mapa interativo, quem a lista das retiradas tirou dele
-    return f" Fora deste mapa, a pedido: {', '.join(sorted(fora))}." if fora else ""
+REGRA_DA_CHUVA = (f"Nas janelas de 96 h e mensal, sai sozinha do mapa e da interpolação da chuva a estação que "
+                  f"mandou leitura em menos de {chuva_calc.FRACAO_MINIMA:.0%} das horas (o zero conta como leitura), "
+                  f"ou que somou 0,0 mm com as vizinhas a até {chuva_calc.RAIO_DAS_VIZINHAS_KM:.0f} km somando "
+                  f"{chuva_calc.CHUVA_DAS_VIZINHAS_MM:.0f} mm ou mais. Ela continua nas barras e nos gráficos.")
+
+
+def nota_das_retiradas(fora: set[str], automaticas: dict[str, str] | None = None) -> str:
+    # Embaixo de um mapa interativo, quem a lista das retiradas e a regra da chuva tiraram dele
+    automaticas = automaticas or {}
+    a_pedido = sorted(set(fora) - set(automaticas))
+    return ((f" Fora deste mapa, a pedido: {', '.join(a_pedido)}." if a_pedido else "")
+            + (f" ⚠️ Fora pela regra da chuva: {', '.join(sorted(automaticas))}." if automaticas else ""))
+
+
+def coordenadas_da_chuva(uf: str) -> pd.DataFrame:
+    # Onde fica cada estação dos mapas de chuva (as do estado, as vizinhas e o CEMADEN), para a regra
+    cadastro = pd.concat([carregar_estacoes(uf), estacoes_vizinhas(uf, avisar=False), estacoes_do_cemaden(uf)],
+                         ignore_index=True)
+    return (cadastro.rename(columns={"VL_LATITUDE": "Latitude", "VL_LONGITUDE": "Longitude"})
+            [["Estação", "Longitude", "Latitude"]])
 
 
 def sem_lista_de_estacoes(onde, uf: str) -> None:
@@ -2342,9 +2369,11 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
                             em_3d: bool, quando: str, legenda: str, nome_do_arquivo: str, carimbo: str,
                             quando_no_arquivo: str, serie_de, serie_ate, acumulado: bool, leituras: pd.DataFrame,
                             apoio: pd.DataFrame, do_cemaden: pd.DataFrame, cadastro_cemaden: pd.DataFrame,
-                            estacoes: pd.DataFrame, fora: set[str], uf: str, imovel: car.Imovel | None = None) -> None:
+                            estacoes: pd.DataFrame, fora: set[str], uf: str, imovel: car.Imovel | None = None,
+                            automaticas: dict[str, str] | None = None) -> None:
     # A vista navegável da página Chuva: a superfície (ou o relevo) da janela escolhida, com os
-    # pluviômetros do CEMADEN em laranja. O clique abre a chuva do ponto ou da estação embaixo
+    # pluviômetros do CEMADEN em laranja. O clique abre a chuva do ponto ou da estação embaixo. `fora`
+    # já traz as que a regra da chuva tirou (`automaticas`)
     medidas = valores.dropna()
     if len(medidas) < config.MIN_ESTACOES_INTERPOLACAO:
         st.warning(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram a chuva em {quando}.")
@@ -2391,7 +2420,7 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
                   "cada estação." if escritos else "")
                + (f" No relevo, {interativo.ALTURA_DO_TETO / por_unidade:g} mm sobem 100 km; **arraste com o "
                   "botão direito** para inclinar e girar." if em_3d and por_unidade else "")
-               + nota_das_retiradas(fora)
+               + nota_das_retiradas(fora, automaticas)
                + (" **Em laranja, os pluviômetros do CEMADEN**, que entram na superfície como as estações do "
                   f"INMET. Dados: {mapas.CREDITO_COM_CEMADEN}." if not pontos_cemaden.empty else ""))
     with menu_de_baixar("interativo_chuva"):
@@ -2877,7 +2906,13 @@ def pagina_chuva() -> None:
         return
     # Os pluviômetros do CEMADEN (lendo do banco) entram como as estações do INMET, e saem pela mesma gaveta
     cadastro_cemaden = estacoes_do_cemaden(uf)
-    gaveta_das_retiradas("chuva", ["Chuva"], estacoes, vizinhas, cadastro_cemaden)
+    # A gaveta sai depois da janela escolhida, com as que a regra da chuva tirar, mas no lugar de sempre
+    lugar_da_gaveta = st.container()
+
+    def gaveta(automaticas: dict[str, str] | None = None) -> None:
+        with lugar_da_gaveta:
+            gaveta_das_retiradas("chuva", ["Chuva"], estacoes, vizinhas, cadastro_cemaden, automaticas)
+
     fora = retiradas_da_variavel("Chuva")
     do_cemaden = carregar_chuva_cemaden(desde.astimezone(config.FUSO_UTC), fim, uf)
     periodo_painel = config.Periodo.de_datas(*intervalo, fuso=recorte.fuso)
@@ -2891,6 +2926,7 @@ def pagina_chuva() -> None:
                                      format_func=lambda marca: f"{marca:%d/%m %H:%M}", key="ate_chuva",
                                      help="A janela conta para trás a partir deste instante.")
         if not chuva_calc.cobre(leituras, ate, rotulo, inicio_local):
+            gaveta()
             st.warning(f"Não há dado que alcance o começo da janela de {rotulo}: o acumulado mostraria menos chuva do "
                        "que caiu.")
             return
@@ -2899,6 +2935,10 @@ def pagina_chuva() -> None:
                                                    for dados in (leituras, apoio, do_cemaden))
         horas = chuva_calc.horas_da_janela(ate, rotulo, inicio_local)
         comeco, _ = chuva_calc.janela(ate, rotulo, inicio_local)
+        # A regra da chuva, nas janelas de 96 h e mensal: o INMET (o estado e as vizinhas) e o CEMADEN
+        automaticas = (chuva_calc.invalidas([pd.concat([leituras, apoio], ignore_index=True), do_cemaden], comeco, ate,
+                                            coordenadas_da_chuva(uf))
+                       if chuva_calc.validada(rotulo) else {})
         quando, legenda = f"{comeco:%d/%m %H:%M} a {ate:%d/%m %H:%M}", chuva_calc.legenda(rotulo)
         serie_de, serie_ate = comeco, ate
         carimbo, nome_do_arquivo = carimbo_da_chuva(rotulo, comeco, ate), boletim.nome_da_chuva(rotulo)
@@ -2911,6 +2951,7 @@ def pagina_chuva() -> None:
                                                       for dados in (leituras, apoio, do_cemaden))
         paradas = variaveis.momentos(do_periodo, tipo)
         if not paradas:
+            gaveta()
             st.warning("Sem leituras no período escolhido.")
             return
         formatar = ((lambda marca: f"{marca:%d/%m/%Y}") if tipo == variaveis.DIA
@@ -2928,6 +2969,9 @@ def pagina_chuva() -> None:
         quando_no_arquivo = f"{momento:%d/%m/%Y}" if tipo == variaveis.DIA else f"{momento:%d/%m/%Y %H:%M}"
         subtitulo = boletim.subtitulo(tipo, momento, periodo_painel)
         ate = None
+        automaticas = {}
+    gaveta(automaticas)
+    fora = fora | set(automaticas)
     # As barras, embaixo, ficam com todas as estações (é onde o valor errado aparece); o mapa, sem as retiradas
     todas_as_medidas = (pd.concat([valores, valores_cemaden]) if not valores_cemaden.dropna().empty else valores)
     valores, valores_apoio, valores_cemaden = (retiradas.retirar(serie, fora)
@@ -2951,7 +2995,7 @@ def pagina_chuva() -> None:
         mapa_navegavel_da_chuva(produto, valores, do_inmet, valores_apoio, valores_cemaden, niveis, escritos, em_3d,
                                 quando, legenda, nome_do_arquivo, carimbo, quando_no_arquivo, serie_de, serie_ate,
                                 modo == MODOS_DA_CHUVA[0], leituras, apoio, do_cemaden, cadastro_cemaden, estacoes,
-                                fora, uf, imovel)
+                                fora, uf, imovel, automaticas)
     else:
         _, meio, _ = st.columns([1, 3, 1])
         with meio:
