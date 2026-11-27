@@ -5410,9 +5410,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         st.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
                     help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado e "
                          "dos municípios.")
-        st.caption("No quadro ao lado, marque **Ver** para ligar a camada, e mude a **Opacidade** e a **Ordem** (1 "
-                   "fica por cima de todas, como no QGIS). A mudança vale depois de Enter, Tab ou um clique fora da "
-                   "célula.")
+        st.caption("No quadro ao lado, marque **Ver** para ligar ou desligar a camada. A de cima no quadro fica "
+                   "por cima no mapa, como no QGIS.")
     with quadro_tela:
         quadro = st.data_editor(
             camadas.quadro_inicial(catalogo), key="quadro_de_camadas", hide_index=True, width="stretch",
@@ -5420,10 +5419,6 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             column_config={
                 "Camada": st.column_config.TextColumn(width="medium"),
                 "Ver": st.column_config.CheckboxColumn(width="small"),
-                "Opacidade": st.column_config.NumberColumn(min_value=0, max_value=100, step=10, format="%d%%",
-                                                           width="small"),
-                "Ordem": st.column_config.NumberColumn(min_value=1, max_value=len(catalogo), step=1, width="small",
-                                                       help="1 fica por cima de todas"),
             })
     mapa_tela, ficha_tela = st.columns(PROPORCAO_DO_MAPA_DE_CAMADAS)
     pilha = camadas.empilhadas(quadro, catalogo)
@@ -5631,8 +5626,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
 def pagina_camadas() -> None:
     st.title("Mapa de camadas")
     com_raios = fonte.tem_raios()
-    st.caption(f"Os produtos do painel como camadas de um SIG, em {config.NOME_UF}: ligue, desligue, mude a "
-               "opacidade e a ordem no quadro acima do mapa. Ele se atualiza sozinho a cada minuto."
+    st.caption(f"Os produtos do painel como camadas de um SIG, em {config.NOME_UF}: ligue e desligue no quadro "
+               "acima do mapa. Ele se atualiza sozinho a cada minuto."
                + ("" if com_raios else " Os raios só vêm do banco: lendo das APIs, as camadas deles não aparecem."))
     # A mesma gaveta das outras páginas (pedido de 26/11/2026), com uma lista por grandeza das camadas:
     # a lista é da sessão e vale em todas as páginas; a ficha dos relatos pula as da lista da chuva

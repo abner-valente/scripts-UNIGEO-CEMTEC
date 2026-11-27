@@ -1,9 +1,9 @@
 """O mapa de camadas: os produtos do painel empilhados como num SIG, e as peças de pydeck que os mapas
 navegáveis dividem.
 
-Cada item do catálogo é uma ou mais camadas do deck.gl com um nome só no quadro: ligar, desligar, a
-opacidade e a ordem (1 fica por cima de todas, como no painel de camadas do QGIS) valem para o item
-inteiro. As peças (os limites, as estações, a imagem da superfície, os quadradinhos dos raios) são as
+Cada item do catálogo é uma ou mais camadas do deck.gl com um nome só no quadro: ligar e desligar
+valem para o item inteiro. A ordem e a opacidade são as do catálogo: a camada de cima no quadro fica
+por cima no mapa, como no painel de camadas do QGIS. As peças (os limites, as estações, a imagem da superfície, os quadradinhos dos raios) são as
 mesmas dos Mapas, da Chuva e dos Raios: uma camada desenhada num lugar sai igual no outro.
 
 Sem tela: o que é Streamlit fica no explorador.
@@ -216,27 +216,28 @@ def itens_da_faixa(niveis, paleta: str, unidade: str, quantos: int = 6) -> list[
 class Camada:
     chave: str
     nome: str            # o que o quadro mostra
-    opacidade: int = 100   # %, a de quando a página abre
+    opacidade: int = 100   # %
     ligada: bool = True
     dos_raios: bool = False   # os raios só vêm do banco: com a fonte "apis", a camada não aparece
 
 
-# Na ordem em que o quadro abre, de cima para baixo: o que é ponto por cima, o que é superfície por
+# Na ordem do quadro e do mapa, de cima para baixo: o que é ponto por cima, o que é superfície por
 # baixo, como se empilha num SIG. A densidade de raios a 80% deixa ver a chuva por baixo. As variáveis
-# do observado e o risco de fogo (pedido de 26/11/2026) abrem desligados, acima da chuva: ligados,
-# aparecem por cima dela
+# do observado e o risco de fogo (pedido de 26/11/2026) ficam acima da chuva: ligados, aparecem por
+# cima dela. Abrem desligados, com a densidade de raios (a seleção da equipe, 27/11/2026)
 CATALOGO = (
     Camada("raios_recentes", "Raios da última hora", dos_raios=True),
     Camada("estacoes_chuva", "Estações (chuva)"),
     Camada("limites", "Limites (estado e municípios)"),
-    Camada("densidade_raios", "Densidade de raios", opacidade=80, dos_raios=True),
+    Camada("densidade_raios", "Densidade de raios", opacidade=80, ligada=False, dos_raios=True),
     Camada("temperatura_maxima", "Temperatura máxima", ligada=False),
     Camada("umidade_minima", "Umidade mínima", ligada=False),
     Camada("rajada_maxima", "Rajada máxima", ligada=False),
     Camada("risco_de_fogo", "Risco de fogo (pior nível)", ligada=False),
     Camada("chuva", "Chuva acumulada"),
 )
-COLUNAS_DO_QUADRO = ["Camada", "Ver", "Opacidade", "Ordem"]
+# A Opacidade e a Ordem saíram do quadro em 27/11/2026, a pedido da equipe: ficaram só as camadas
+COLUNAS_DO_QUADRO = ["Camada", "Ver"]
 
 
 def disponiveis(com_raios: bool, catalogo: tuple[Camada, ...] = CATALOGO) -> tuple[Camada, ...]:
@@ -244,8 +245,7 @@ def disponiveis(com_raios: bool, catalogo: tuple[Camada, ...] = CATALOGO) -> tup
 
 
 def quadro_inicial(catalogo: tuple[Camada, ...] = CATALOGO) -> pd.DataFrame:
-    return pd.DataFrame([{"Camada": camada.nome, "Ver": camada.ligada, "Opacidade": camada.opacidade,
-                          "Ordem": posicao} for posicao, camada in enumerate(catalogo, start=1)],
+    return pd.DataFrame([{"Camada": camada.nome, "Ver": camada.ligada} for camada in catalogo],
                         columns=COLUNAS_DO_QUADRO)
 
 
@@ -254,21 +254,12 @@ def _marcado(valor) -> bool:
 
 
 def empilhadas(quadro: pd.DataFrame, catalogo: tuple[Camada, ...] = CATALOGO) -> list[tuple[Camada, float]]:
-    # As camadas marcadas no quadro, de baixo para cima (a ordem em que o deck.gl desenha), com a
-    # opacidade de 0 a 1. Uma célula esvaziada na tabela não quebra nada: sem opacidade, a do
-    # catálogo; sem ordem, a camada vai para baixo de todas. No empate da ordem, fica por cima a que
-    # vem antes no quadro
+    # As camadas marcadas no quadro, de baixo para cima (a ordem em que o deck.gl desenha: a de cima
+    # no quadro por último, por cima de todas), com a opacidade do catálogo, de 0 a 1
     por_nome = {camada.nome: camada for camada in catalogo}
-    marcadas = []
-    for posicao, linha in enumerate(quadro.itertuples(index=False)):
-        camada = por_nome.get(linha.Camada)
-        if camada is None or not _marcado(linha.Ver):
-            continue
-        opacidade = camada.opacidade if pd.isna(linha.Opacidade) else float(linha.Opacidade)
-        ordem = float("inf") if pd.isna(linha.Ordem) else float(linha.Ordem)
-        marcadas.append((ordem, posicao, camada, min(max(opacidade, 0.0), 100.0) / 100))
-    marcadas.sort(key=lambda item: (item[0], item[1]))
-    return [(camada, opacidade) for _, _, camada, opacidade in reversed(marcadas)]
+    marcadas = [por_nome[linha.Camada] for linha in quadro.itertuples(index=False)
+                if linha.Camada in por_nome and _marcado(linha.Ver)]
+    return [(camada, camada.opacidade / 100) for camada in reversed(marcadas)]
 
 
 def montar(pilha: list[tuple[Camada, float]],

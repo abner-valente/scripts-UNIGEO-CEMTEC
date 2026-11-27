@@ -210,12 +210,12 @@ def test_a_escala_que_comeca_no_zero_nao_tem_o_branco():
 def test_o_quadro_abre_com_o_catalogo_de_cima_para_baixo():
     quadro = camadas.quadro_inicial()
 
-    assert list(quadro.columns) == camadas.COLUNAS_DO_QUADRO
+    assert list(quadro.columns) == ["Camada", "Ver"]
     assert quadro["Camada"].tolist() == [camada.nome for camada in camadas.CATALOGO]
-    assert quadro["Ordem"].tolist() == list(range(1, len(camadas.CATALOGO) + 1))
-    assert quadro.set_index("Camada").loc["Densidade de raios", "Opacidade"] == 80
-    # As variáveis do observado e o risco de fogo abrem desligados, acima da chuva
-    desligadas = ["Temperatura máxima", "Umidade mínima", "Rajada máxima", "Risco de fogo (pior nível)"]
+    # A seleção da equipe: a densidade de raios, as variáveis do observado e o risco de fogo abrem
+    # desligados, acima da chuva
+    desligadas = ["Densidade de raios", "Temperatura máxima", "Umidade mínima", "Rajada máxima",
+                  "Risco de fogo (pior nível)"]
     assert quadro.loc[~quadro["Ver"], "Camada"].tolist() == desligadas
     assert quadro["Camada"].tolist().index("Chuva acumulada") == len(quadro) - 1
 
@@ -226,7 +226,7 @@ def test_sem_os_raios_do_banco_as_camadas_deles_saem_do_catalogo():
     assert [camada.chave for camada in sem_raios] == ["estacoes_chuva", "limites", "temperatura_maxima",
                                                       "umidade_minima", "rajada_maxima", "risco_de_fogo", "chuva"]
     assert camadas.disponiveis(com_raios=True) == camadas.CATALOGO
-    assert camadas.quadro_inicial(sem_raios)["Ordem"].tolist() == list(range(1, 8))
+    assert len(camadas.quadro_inicial(sem_raios)) == 7
 
 
 def chaves(pilha) -> list[str]:
@@ -236,42 +236,25 @@ def chaves(pilha) -> list[str]:
 def test_as_camadas_vao_ao_mapa_de_baixo_para_cima():
     pilha = camadas.empilhadas(camadas.quadro_inicial())
 
-    assert chaves(pilha) == [camada.chave for camada in reversed(camadas.CATALOGO) if camada.ligada]
-    assert dict((camada.chave, opacidade) for camada, opacidade in pilha)["densidade_raios"] == 0.8
+    assert chaves(pilha) == ["chuva", "limites", "estacoes_chuva", "raios_recentes"]
+    assert all(opacidade == 1.0 for _, opacidade in pilha)
 
 
-def test_desmarcada_a_camada_sai_do_mapa_e_a_ordem_do_quadro_vale():
-    quadro = camadas.quadro_inicial().set_index("Camada")
+def test_desmarcada_a_camada_sai_do_mapa_e_a_marcada_entra_com_a_opacidade_do_catalogo():
+    # Como a tabela do Streamlit devolve uma marca apagada: vazia
+    quadro = camadas.quadro_inicial().astype({"Ver": object}).set_index("Camada")
     quadro.loc["Raios da última hora", "Ver"] = False
-    quadro.loc["Chuva acumulada", "Ordem"] = 1           # a chuva por cima de tudo
-    quadro.loc["Estações (chuva)", "Ordem"] = 1          # empata com ela, e vem antes no quadro
-
-    pilha = chaves(camadas.empilhadas(quadro.reset_index()))
-
-    assert "raios_recentes" not in pilha
-    assert pilha[-2:] == ["chuva", "estacoes_chuva"]     # no empate, por cima a de cima no quadro
-
-
-def test_uma_celula_esvaziada_no_quadro_volta_ao_padrao():
-    # Como a tabela do Streamlit devolve uma célula apagada: vazia, numa coluna que deixa de ser inteira
-    quadro = camadas.quadro_inicial().astype({"Ver": object, "Opacidade": float, "Ordem": float}).set_index("Camada")
-    quadro.loc["Densidade de raios", "Opacidade"] = np.nan
-    quadro.loc["Raios da última hora", "Ordem"] = np.nan
     quadro.loc["Limites (estado e municípios)", "Ver"] = None
-    quadro.loc["Chuva acumulada", "Opacidade"] = 250
+    quadro.loc["Densidade de raios", "Ver"] = True
 
     pilha = camadas.empilhadas(quadro.reset_index())
 
-    opacidades = {camada.chave: opacidade for camada, opacidade in pilha}
-    assert opacidades["densidade_raios"] == 0.8                # a do catálogo
-    assert chaves(pilha)[0] == "raios_recentes"                # sem ordem, por baixo de todas
-    assert "limites" not in opacidades                         # sem marca, desligada
-    assert opacidades["chuva"] == 1.0                          # nunca passa de 100%
+    assert chaves(pilha) == ["chuva", "densidade_raios", "estacoes_chuva"]
+    assert dict((camada.chave, opacidade) for camada, opacidade in pilha)["densidade_raios"] == 0.8
 
 
 def test_um_nome_que_o_catalogo_nao_tem_e_ignorado():
-    quadro = pd.concat([camadas.quadro_inicial(),
-                        pd.DataFrame([{"Camada": "Outra", "Ver": True, "Opacidade": 100, "Ordem": 1}])])
+    quadro = pd.concat([camadas.quadro_inicial(), pd.DataFrame([{"Camada": "Outra", "Ver": True}])])
 
     assert "Outra" not in [camada.nome for camada, _ in camadas.empilhadas(quadro)]
 
@@ -287,6 +270,7 @@ def test_so_a_camada_ligada_e_construida_com_a_sua_opacidade():
 
     quadro = camadas.quadro_inicial().set_index("Camada")
     quadro.loc["Chuva acumulada", "Ver"] = False
+    quadro.loc["Densidade de raios", "Ver"] = True
     pilha = camadas.empilhadas(quadro.reset_index())
 
     montadas = camadas.montar(pilha, {chave: construtor(chave) for chave in ("chuva", "densidade_raios", "limites")})

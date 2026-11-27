@@ -26,12 +26,7 @@ O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como
 - **A temperatura máxima, a umidade mínima, a rajada máxima e o risco de fogo**, que abrem desligados, acima da chuva:
   - as três variáveis com a regra "do período" da página Mapas, aplicada à janela de tempo (a maior das máximas horárias, a menor das mínimas, a maior rajada), cada uma com a sua superfície e as estações com o valor no balão;
   - o risco de fogo com a regra 30-30-30 hora a hora, como na página Risco de Fogo, e o **pior nível da janela** em cada célula e em cada estação. Em 30 dias são 720 horas: a avaliação leva perto de um minuto, com uma barra de progresso, e se refaz a cada hora cheia, quando a janela anda.
-- **O quadro de camadas**, acima do mapa:
-  - **Ver** liga e desliga cada camada. Uma camada desligada nem é carregada;
-  - a **Opacidade** vai de 0 a 100%;
-  - a **Ordem** empilha: 1 fica por cima de todas, como no painel de camadas do QGIS.
-
-  A mudança numa célula vale depois de Enter, Tab ou um clique fora dela.
+- **O quadro de camadas**, acima do mapa: **Ver** liga e desliga cada camada, e a de cima no quadro fica por cima no mapa, como no painel de camadas do QGIS. Abrem ligados os relatos do CICOE, os raios da última hora, as estações, os limites e a chuva acumulada (a seleção da equipe). Uma camada desligada nem é carregada.
 - **A janela de tempo**, de 3 a 96 horas e os **últimos 30 dias** (720 horas para trás, e não o mês do calendário, como o "Mensal" da página Chuva). Ela vale para:
   - a chuva e a densidade de raios, que terminam na última hora que o INMET mandou;
   - os relatos do CICOE, contados a partir de agora pela data e horário da observação. O relato sem essa data vale pela data do registro.
