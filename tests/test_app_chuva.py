@@ -283,3 +283,114 @@ def test_sem_leituras_a_cascata_do_estado_sai_vazia_e_nao_quebra():
     # A tela decide o que mostrar por `vazia["valor"].sum()`: sem a coluna, seria KeyError em vez
     # do aviso de "não choveu".
     assert "valor" in vazia.columns and vazia["valor"].sum() == 0
+
+
+# =====================================================
+# A REGRA DA CHUVA
+# =====================================================
+INICIO, HORAS = "2026-11-24 01:00", 96
+COMECO, FIM = instante("2026-11-24 00:00"), instante("2026-11-28 00:00")
+# Estações a ~20-35 km umas das outras, perto de Campo Grande, e uma longe de todas
+LUGARES = pd.DataFrame([("A", -54.62, -20.47), ("B", -54.45, -20.40), ("C", -54.80, -20.55), ("D", -54.60, -20.70),
+                        ("LONGE", -57.65, -19.01)], columns=["Estação", "Longitude", "Latitude"])
+
+
+def rede(*estacoes) -> pd.DataFrame:
+    return pd.concat(estacoes, ignore_index=True)
+
+
+def com_buracos(estacao: str, faltando: int, milimetros=0.0, no_fim: bool = False) -> pd.DataFrame:
+    tabela = leituras(estacao, INICIO, HORAS, milimetros)
+    buracos = tabela.index[len(tabela) - faltando:] if no_fim else tabela.index[:faltando]
+    tabela.loc[buracos, "CHUVA"] = None
+    return tabela
+
+
+def test_a_regra_vale_so_nas_janelas_de_96_h_e_do_mes():
+    assert [rotulo for rotulo in chuva.rotulos() if chuva.validada(rotulo)] == ["96 h", chuva.MENSAL]
+    assert chuva.validada("720 h")    # os 30 dias do CICOE
+
+
+def test_o_zero_conta_como_leitura_e_o_vazio_como_falta():
+    leituras_ = rede(com_buracos("A", 0), com_buracos("B", 20, 1.0), com_buracos("C", 0, 0.5))
+
+    fracao = chuva.completude(leituras_, COMECO, FIM)
+
+    assert fracao["A"] == 1.0                      # 96 horas de 0,0 mm
+    assert fracao["B"] == pytest.approx(76 / 96)
+
+
+def test_a_hora_que_a_maioria_ainda_nao_mandou_nao_conta():
+    # A última hora só chegou de uma das quatro estações: ela não entra na conta de ninguém
+    estacoes = [com_buracos(nome, 0, 1.0) for nome in "ABCD"]
+    for tabela in estacoes[1:]:
+        tabela.loc[tabela.index[-1], "CHUVA"] = None
+
+    assert len(chuva.horas_entregues(rede(*estacoes), COMECO, FIM)) == 95
+    assert set(chuva.completude(rede(*estacoes), COMECO, FIM)) == {1.0}
+
+
+def test_sai_quem_mandou_menos_de_90_por_cento_das_horas():
+    # 87 de 96 horas são 90,6%; 86, 89,6%, que sai como 89%
+    leituras_ = rede(com_buracos("A", 9, 1.0), com_buracos("B", 10, 1.0, no_fim=True), com_buracos("C", 0, 1.0))
+
+    assert chuva.invalidas([leituras_], COMECO, FIM, LUGARES) == {"B": "leitura em 89% das horas"}
+
+
+def test_a_hora_que_quase_ninguem_mandou_nao_tira_ninguem():
+    # As primeiras 30 horas só vieram de C: um buraco da rede, e não das estações
+    leituras_ = rede(com_buracos("A", 30, 1.0), com_buracos("B", 30, 1.0), com_buracos("C", 0, 1.0))
+
+    assert chuva.invalidas([leituras_], COMECO, FIM, LUGARES) == {}
+
+
+def test_o_mensal_conta_as_horas_do_mes_ate_o_instante():
+    leituras_ = rede(*(leituras(nome, "2026-11-01 01:00", 27 * 24, 0.2) for nome in "ABC"))
+    leituras_ = leituras_[~((leituras_["Estação"] == "C") & (leituras_["dt_local"].dt.day <= 4))]
+
+    fim = instante("2026-11-28 00:00")
+    comeco, _ = chuva.janela(fim, chuva.MENSAL)
+
+    assert chuva.invalidas([leituras_], comeco, fim, LUGARES) == {"C": "leitura em 85% das horas"}
+
+
+def test_sai_o_zero_com_as_vizinhas_molhadas():
+    leituras_ = rede(com_buracos("A", 0, 0.0), com_buracos("B", 0, 0.2), com_buracos("C", 0, 0.15),
+                     com_buracos("D", 0, 0.0))
+
+    motivos = chuva.invalidas([leituras_], COMECO, FIM, LUGARES)
+
+    # As vizinhas de A somam 19,2, 14,4 e 0 mm: a mediana, 14 mm. A de D tem as mesmas três
+    assert motivos == {"A": "0,0 mm com as vizinhas em 14 mm", "D": "0,0 mm com as vizinhas em 14 mm"}
+
+
+def test_fica_o_zero_com_as_vizinhas_secas_ou_sem_vizinhas_que_bastem():
+    secas = rede(com_buracos("A", 0, 0.0), com_buracos("B", 0, 0.05), com_buracos("C", 0, 0.0))
+    so_uma = rede(com_buracos("A", 0, 0.0), com_buracos("B", 0, 1.0))
+    longe = rede(com_buracos("LONGE", 0, 0.0), com_buracos("B", 0, 1.0), com_buracos("C", 0, 1.0))
+
+    assert chuva.invalidas([secas], COMECO, FIM, LUGARES) == {}
+    assert chuva.invalidas([so_uma], COMECO, FIM, LUGARES) == {}
+    assert chuva.invalidas([longe], COMECO, FIM, LUGARES) == {}
+
+
+def test_a_vizinha_que_caiu_pela_contagem_nao_vale_para_o_zero():
+    leituras_ = rede(com_buracos("A", 0, 0.0), com_buracos("B", 40, 1.0), com_buracos("C", 40, 1.0, no_fim=True),
+                     com_buracos("D", 0, 0.0))
+
+    assert set(chuva.invalidas([leituras_], COMECO, FIM, LUGARES)) == {"B", "C"}
+
+
+def test_as_redes_contam_as_horas_separadas_e_as_vizinhas_juntas():
+    # O CEMADEN mandou só a metade das horas, as duas estações dele: na rede dele, isso é a regra
+    # (a hora que ninguém mandou não conta); na distância, ele molha as vizinhas do INMET
+    inmet = rede(com_buracos("A", 0, 0.0), com_buracos("D", 0, 0.0))
+    cemaden = rede(com_buracos("B", 48, 0.5), com_buracos("C", 48, 0.5))
+
+    assert chuva.invalidas([inmet, cemaden], COMECO, FIM, LUGARES) == {
+        "A": "0,0 mm com as vizinhas em 24 mm", "D": "0,0 mm com as vizinhas em 24 mm"}
+
+
+def test_sem_leitura_na_janela_ninguem_sai():
+    assert chuva.invalidas([leituras("A", INICIO, 0, []), pd.DataFrame(columns=["Estação", "dt_local"])],
+                           COMECO, FIM, LUGARES) == {}

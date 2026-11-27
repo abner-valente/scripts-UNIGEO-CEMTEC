@@ -8,11 +8,17 @@ isso tem aba própria, com a sua própria carga de dados.
 As janelas seguem a convenção do projeto, `(início, fim]`: a leitura de uma hora cobre a hora
 que termina nela, então entra a leitura do fim e não a do início.
 
+Nas janelas longas, a estação que mediu pouco ou que mediu zero com chuva em volta sai sozinha do
+mapa (`invalidas`, mais abaixo).
+
 Só cálculo, sem tela, para poder ser testado.
 """
 from datetime import datetime, timedelta
 
+import numpy as np
 import pandas as pd
+
+from modulos import calculos
 
 # Janelas que a equipe pediu, em horas, mais o acumulado do mês corrente.
 JANELAS_HORAS = (3, 6, 12, 24, 48, 72, 96)
@@ -118,3 +124,92 @@ def cascata_do_estado(leituras: pd.DataFrame, por_dia: bool, ultimas_horas: int 
     if leituras.empty or COLUNA not in leituras:
         return cascata(leituras, por_dia, ultimas_horas)
     return cascata(leituras.assign(**{"Estação": TODO_O_ESTADO}), por_dia, ultimas_horas)
+
+
+# =====================================================
+# A REGRA DA CHUVA: AS ESTAÇÕES QUE SAEM SOZINHAS
+# =====================================================
+# Pedido da equipe, 27/11/2026: algumas estações mandam chuva errada, como 0,0 mm, e o CICOE é para o
+# público, que não tira estação na mão. Nas janelas de 96 h e do mês (no CICOE, os 30 dias), sai do
+# mapa e da interpolação da chuva a estação que:
+# - mandou leitura em menos de 90% das horas da janela. O zero conta como leitura: é a hora sem chuva
+#   (em 30 dias, a estação que mais teve horas com chuva teve 23% delas, medido em 27/11/2026);
+# - ou somou 0,0 mm enquanto as vizinhas a até 50 km somaram 10 mm ou mais (a mediana delas, com
+#   pelo menos duas): o sensor parado em zero, que a contagem não pega.
+# As horas contadas são as que pelo menos metade da rede já mandou: a última, que ainda está
+# chegando, e um buraco da rede inteira (a API, o coletor) não tiram ninguém. O INMET (as estações do
+# estado e as vizinhas) e o CEMADEN são redes separadas nessa conta. Na distância e nas vizinhas, as
+# três entram juntas
+JANELAS_VALIDADAS = ("96 h", "720 h", MENSAL)
+FRACAO_MINIMA = 0.9
+RAIO_DAS_VIZINHAS_KM = 50.0
+CHUVA_DAS_VIZINHAS_MM = 10.0
+VIZINHAS_MINIMAS = 2
+SEM_CHUVA = 0.05   # mm: abaixo disso a soma é zero (a soma de leituras de 0,0 pode não dar 0 exato)
+
+
+def validada(rotulo: str) -> bool:
+    return rotulo in JANELAS_VALIDADAS
+
+
+def _na_janela(leituras: pd.DataFrame, comeco: datetime, fim: datetime) -> pd.DataFrame:
+    if leituras.empty or COLUNA not in leituras:
+        return leituras.iloc[0:0]
+    return leituras[(leituras["dt_local"] > comeco) & (leituras["dt_local"] <= fim) & leituras[COLUNA].notna()]
+
+
+def horas_entregues(leituras: pd.DataFrame, comeco: datetime, fim: datetime) -> pd.Index:
+    # As horas de (comeco, fim] que pelo menos metade das estações com leitura na janela já mandou
+    dentro = _na_janela(leituras, comeco, fim)
+    if dentro.empty:
+        return pd.Index([])
+    por_hora = dentro.groupby("dt_local")["Estação"].nunique()
+    return por_hora.index[por_hora >= dentro["Estação"].nunique() / 2]
+
+
+def completude(leituras: pd.DataFrame, comeco: datetime, fim: datetime) -> pd.Series:
+    # A fração das horas entregues em que cada estação com alguma leitura na janela mandou a dela
+    horas = horas_entregues(leituras, comeco, fim)
+    dentro = _na_janela(leituras, comeco, fim)
+    if not len(horas):
+        return pd.Series(dtype=float)
+    mandadas = dentro[dentro["dt_local"].isin(horas)].groupby("Estação")["dt_local"].nunique()
+    return (mandadas.reindex(dentro["Estação"].unique(), fill_value=0) / len(horas)).rename("completude")
+
+
+def _pct(fracao: float) -> str:
+    # Para baixo: 89,6% sai 89%, e não 90%, que passaria na regra
+    return f"{int(fracao * 100 + 1e-9)}%"
+
+
+def _mm(valor: float) -> str:
+    return f"{valor:.0f} mm" if valor >= 10 else f"{valor:.1f} mm".replace(".", ",")
+
+
+def invalidas(redes: list[pd.DataFrame], comeco: datetime, fim: datetime,
+              coordenadas: pd.DataFrame) -> dict[str, str]:
+    # As estações que a regra tira, com o motivo de cada uma. `redes`: as leituras de cada rede (as
+    # colunas "Estação", "dt_local" e CHUVA); `coordenadas`: "Estação", "Longitude" e "Latitude"
+    motivos: dict[str, str] = {}
+    totais: dict[str, float] = {}
+    for leituras in redes:
+        for estacao, fracao in completude(leituras, comeco, fim).items():
+            if fracao < FRACAO_MINIMA:
+                motivos[estacao] = f"leitura em {_pct(fracao)} das horas"
+        dentro = _na_janela(leituras, comeco, fim)
+        if not dentro.empty:
+            totais.update(dentro.groupby("Estação")[COLUNA].sum().to_dict())
+    lugares = coordenadas.drop_duplicates("Estação").set_index("Estação")[["Longitude", "Latitude"]].astype(float)
+    validas = [estacao for estacao in totais if estacao not in motivos and estacao in lugares.index]
+    if not validas:
+        return motivos
+    lons, lats = lugares.loc[validas, "Longitude"].to_numpy(), lugares.loc[validas, "Latitude"].to_numpy()
+    distancias = calculos.distancia_km(lons[:, None], lats[:, None], lons[None, :], lats[None, :])
+    somas = np.array([totais[estacao] for estacao in validas])
+    for i, estacao in enumerate(validas):
+        if somas[i] >= SEM_CHUVA:
+            continue
+        perto = (distancias[i] <= RAIO_DAS_VIZINHAS_KM) & (np.arange(len(validas)) != i)
+        if perto.sum() >= VIZINHAS_MINIMAS and np.median(somas[perto]) >= CHUVA_DAS_VIZINHAS_MM:
+            motivos[estacao] = f"0,0 mm com as vizinhas em {_mm(float(np.median(somas[perto])))}"
+    return motivos
