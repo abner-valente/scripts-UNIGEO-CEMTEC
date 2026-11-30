@@ -596,7 +596,8 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
 
 REGRA_DA_CHUVA = (f"Nas janelas de 96 h e mensal, sai sozinha do mapa e da interpolação da chuva a estação que "
                   f"mandou leitura em menos de {chuva_calc.FRACAO_MINIMA:.0%} das horas (o zero conta como leitura), "
-                  f"ou que somou 0,0 mm com as vizinhas a até {chuva_calc.RAIO_DAS_VIZINHAS_KM:.0f} km somando "
+                  f"ou que somou 0,0 mm enquanto pelo menos {'/'.join(map(str, chuva_calc.VIZINHAS_COM_CHUVA))} das "
+                  f"vizinhas a até {chuva_calc.RAIO_DAS_VIZINHAS_KM:.0f} km mediram "
                   f"{chuva_calc.CHUVA_DAS_VIZINHAS_MM:.0f} mm ou mais. Ela continua nas barras e nos gráficos.")
 
 

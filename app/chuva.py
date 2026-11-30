@@ -134,16 +134,20 @@ def cascata_do_estado(leituras: pd.DataFrame, por_dia: bool, ultimas_horas: int 
 # mapa e da interpolação da chuva a estação que:
 # - mandou leitura em menos de 90% das horas da janela. O zero conta como leitura: é a hora sem chuva
 #   (em 30 dias, a estação que mais teve horas com chuva teve 23% delas, medido em 27/11/2026);
-# - ou somou 0,0 mm enquanto as vizinhas a até 50 km somaram 10 mm ou mais (a mediana delas, com
-#   pelo menos duas): o sensor parado em zero, que a contagem não pega.
+# - ou somou 0,0 mm enquanto pelo menos 2/3 das vizinhas a até 100 km (no mínimo duas) mediram 1 mm
+#   ou mais: o sensor parado em zero, que a contagem não pega. Versão de 30/11/2026, escolhida pela
+#   equipe; a de antes (a mediana das vizinhas a até 50 km com 10 mm ou mais) deixava passar a estação
+#   sem vizinha a 50 km (Corumbá, Faz. Xaraes) e os dois pluviômetros a 1 km um do outro que zeram
+#   juntos e contam o zero um do outro (os do CEMADEN em Nioaque).
 # As horas contadas são as que pelo menos metade da rede já mandou: a última, que ainda está
 # chegando, e um buraco da rede inteira (a API, o coletor) não tiram ninguém. O INMET (as estações do
 # estado e as vizinhas) e o CEMADEN são redes separadas nessa conta. Na distância e nas vizinhas, as
 # três entram juntas
 JANELAS_VALIDADAS = ("96 h", "720 h", MENSAL)
 FRACAO_MINIMA = 0.9
-RAIO_DAS_VIZINHAS_KM = 50.0
-CHUVA_DAS_VIZINHAS_MM = 10.0
+RAIO_DAS_VIZINHAS_KM = 100.0
+CHUVA_DAS_VIZINHAS_MM = 1.0       # a vizinha que mediu isto ou mais na janela choveu
+VIZINHAS_COM_CHUVA = (2, 3)       # pelo menos 2 de cada 3 vizinhas choveram
 VIZINHAS_MINIMAS = 2
 SEM_CHUVA = 0.05   # mm: abaixo disso a soma é zero (a soma de leituras de 0,0 pode não dar 0 exato)
 
@@ -182,10 +186,6 @@ def _pct(fracao: float) -> str:
     return f"{int(fracao * 100 + 1e-9)}%"
 
 
-def _mm(valor: float) -> str:
-    return f"{valor:.0f} mm" if valor >= 10 else f"{valor:.1f} mm".replace(".", ",")
-
-
 def invalidas(redes: list[pd.DataFrame], comeco: datetime, fim: datetime,
               coordenadas: pd.DataFrame) -> dict[str, str]:
     # As estações que a regra tira, com o motivo de cada uma. `redes`: as leituras de cada rede (as
@@ -210,6 +210,8 @@ def invalidas(redes: list[pd.DataFrame], comeco: datetime, fim: datetime,
         if somas[i] >= SEM_CHUVA:
             continue
         perto = (distancias[i] <= RAIO_DAS_VIZINHAS_KM) & (np.arange(len(validas)) != i)
-        if perto.sum() >= VIZINHAS_MINIMAS and np.median(somas[perto]) >= CHUVA_DAS_VIZINHAS_MM:
-            motivos[estacao] = f"0,0 mm com as vizinhas em {_mm(float(np.median(somas[perto])))}"
+        total, choveram = int(perto.sum()), int((somas[perto] >= CHUVA_DAS_VIZINHAS_MM).sum())
+        parte, todo = VIZINHAS_COM_CHUVA
+        if total >= VIZINHAS_MINIMAS and choveram * todo >= total * parte:
+            motivos[estacao] = f"0,0 mm, e {choveram} de {total} vizinhas a até {RAIO_DAS_VIZINHAS_KM:.0f} km choveram"
     return motivos
