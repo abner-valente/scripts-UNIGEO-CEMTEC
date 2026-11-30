@@ -31,8 +31,8 @@ O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como
 - **A janela de tempo**, de 3 a 96 horas e os **últimos 30 dias** (720 horas para trás, e não o mês do calendário, como o "Mensal" da página Chuva). Ela vale para:
   - a chuva e a densidade de raios, que terminam na última hora que o INMET mandou;
   - os relatos do CICOE, contados a partir de agora pela data e horário da observação. O relato sem essa data vale pela data do registro.
-- **A data e hora, para pesquisar um evento**: com elas escolhidas, a janela de tempo, os relatos e os raios terminam nelas, e não agora (20/11 15:00 com 6 h mostra de 09:00 a 15:00). Vazio, o campo é o agora; o "x" dele volta ao agora. Uma data antes do começo dos raios no banco avisa que as camadas deles saem vazias.
-- **Os raios**: os flashes dos 15, 30 ou 60 minutos até agora ou até a data e hora escolhidas, como no Agora da página Raios.
+- **A data e hora, para pesquisar um evento**: com elas escolhidas, a janela de tempo, os relatos e os raios terminam nelas, e não agora (20/11 15:00 com 6 h mostra de 09:00 a 15:00). Vazio, o campo mostra a data de hoje em cinza e é o agora; o "x" dele volta ao agora. Uma data antes do começo dos raios no banco avisa que as camadas deles saem vazias.
+- **Os raios**: os flashes dos 15, 30 ou 60 minutos até agora ou até a data e hora escolhidas, sempre um a um, na cor do tempo desde o flash (no Agora da página Raios, acima de 5 mil eles viram quadradinhos). Numa hora muito ativa, o mapa leva os 20 mil mais novos, e a frase embaixo dele diz quantos foram ao todo.
 - **A página se atualiza sozinha a cada minuto**, sem perder as camadas ligadas, a lista aberta nem a posição do mapa.
 - **O mapa** ocupa 82% da largura, com 1.008 px de altura. Embaixo dele ficam as legendas das camadas ligadas, lado a lado, e uma frase com o que cada camada mostra: quantos relatos entraram (e quantos o serviço tem), a janela da chuva e de quantas estações ela veio.
 - **A chuva é a da página Chuva**: as mesmas estações, as vizinhas na borda, os pluviômetros do CEMADEN e o agrupamento de 15 km dos números. Aqui, o número só aparece onde choveu.

@@ -145,12 +145,25 @@ def quadradinhos(celulas: pd.DataFrame, id: str, opacidade: float | None = None)
                      pickable=True, **_opacidade(opacidade))
 
 
+ESTILO_DOS_FLASHES = dict(get_position=["longitude", "latitude"], get_line_color=[40, 40, 40, 200], stroked=True,
+                          line_width_min_pixels=0.5, get_radius=1500, radius_min_pixels=2.5, radius_max_pixels=8,
+                          pickable=True)
+
+
 def flashes(pontos: pd.DataFrame, opacidade: float | None = None) -> pdk.Layer:
     # Os flashes um a um (raios.pontos_por_idade), na cor do tempo desde cada um
-    return pdk.Layer("ScatterplotLayer", data=pontos[COLUNAS_DOS_FLASHES], id="flashes",
-                     get_position=["longitude", "latitude"], get_fill_color="cor", get_line_color=[40, 40, 40, 200],
-                     stroked=True, line_width_min_pixels=0.5, get_radius=1500, radius_min_pixels=2.5,
-                     radius_max_pixels=8, pickable=True, **_opacidade(opacidade))
+    return pdk.Layer("ScatterplotLayer", data=pontos[COLUNAS_DOS_FLASHES], id="flashes", get_fill_color="cor",
+                     **ESTILO_DOS_FLASHES, **_opacidade(opacidade))
+
+
+def flashes_por_tempo(pontos: pd.DataFrame, opacidade: float | None = None) -> list[pdk.Layer]:
+    # Os mesmos flashes um a um, numa camada por cor (por faixa de tempo), com a cor na camada e não
+    # em cada flash: o mapa de camadas vai inteiro ao navegador a cada minuto, e assim pesa um terço
+    # a menos (6 mil flashes: de 1,6 para 1,0 MB). As faixas mais velhas primeiro, para as mais novas
+    # ficarem por cima
+    return [pdk.Layer("ScatterplotLayer", data=dela[[coluna for coluna in COLUNAS_DOS_FLASHES if coluna != "cor"]],
+                      id=f"flashes_{indice}", get_fill_color=list(cor), **ESTILO_DOS_FLASHES, **_opacidade(opacidade))
+            for indice, (cor, dela) in enumerate(pontos.groupby(pontos["cor"].map(tuple), sort=False))]
 
 
 def deck(pilha: list[pdk.Layer], visao: pdk.ViewState, com_fundo: bool, balao: dict = interativo.BALAO) -> pdk.Deck:

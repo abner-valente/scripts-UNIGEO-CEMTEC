@@ -149,6 +149,21 @@ def test_os_flashes_um_a_um():
     assert set(camada["data"][0]) == set(camadas.COLUNAS_DOS_FLASHES)
 
 
+def test_no_mapa_de_camadas_os_flashes_vao_numa_camada_por_cor_sem_a_cor_em_cada_um():
+    # Na ordem de raios.pontos_por_idade: os mais velhos primeiro, e eles ficam por baixo
+    velho, novo = [163, 0, 125, 255], [255, 242, 0, 255]
+    pontos = pd.DataFrame({"longitude": [-54.6, -54.5, -54.4], "latitude": [-20.4] * 3, "cor": [velho, velho, novo],
+                           "titulo": ["Flash"] * 3, "detalhe": ["há 50 min", "há 40 min", "há 2 min"]})
+
+    pilha = no_navegador(*camadas.flashes_por_tempo(pontos, 0.9))
+
+    assert [camada["id"] for camada in pilha] == ["flashes_0", "flashes_1"]
+    assert [camada["getFillColor"] for camada in pilha] == [velho, novo]
+    assert [len(camada["data"]) for camada in pilha] == [2, 1]
+    assert all("cor" not in camada["data"][0] and camada["opacity"] == 0.9 for camada in pilha)
+    assert camadas.flashes_por_tempo(pontos.iloc[0:0]) == []
+
+
 def test_sem_o_mapa_de_fundo_nada_vem_da_internet():
     com_fundo = json.loads(camadas.deck([], VISAO, com_fundo=True).to_json())
     sem_fundo = json.loads(camadas.deck([], VISAO, com_fundo=False).to_json())

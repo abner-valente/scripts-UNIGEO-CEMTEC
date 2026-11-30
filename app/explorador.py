@@ -5223,6 +5223,10 @@ GRANDEZAS_DAS_CAMADAS = ["Chuva", "Temperatura", "Umidade", "Vento", "Risco de F
 # O mapa com 82% da largura e a ficha da ocorrência clicada com 18% ao lado; a altura é a de 720 px
 # do protótipo com mais 40% (pedidos de 26/11/2026)
 PROPORCAO_DO_MAPA_DE_CAMADAS = [0.82, 0.18]
+# Os raios do mapa de camadas vão sempre um a um (pedido de 30/11/2026), e não em quadradinhos acima
+# de raios.LIMITE_DE_PONTOS como no Agora da página Raios. Até este tanto, os mais novos: ~3,4 MB a
+# cada minuto no navegador. Na hora mais ativa em MS desde 05/10/2026, foram ~48 mil flashes
+LIMITE_DE_FLASHES_DAS_CAMADAS = 20_000
 # A linha acima do mapa (pedido de 30/11/2026): a data e hora, a janela de tempo, os raios, o mapa de
 # fundo e o botão "Camadas"
 PROPORCAO_DOS_CONTROLES = [1.3, 1, 1.3, 0.9, 0.9]
@@ -5446,6 +5450,17 @@ def quadro_do_imovel_nas_camadas(imovel: car.Imovel, chuva: dict | None, legenda
 
 
 @st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
+def mascara_de_hoje(hoje: pd.Timestamp) -> str:
+    # O campo da data e hora vazio mostra a data de hoje, em cinza, no lugar de "dd/mm/yyyy" (pedido de
+    # 30/11/2026); a hora fica "--:--". É só a máscara: o campo continua vazio, no agora. Os pedaços do
+    # campo são do react-aria, que marca o pedaço vazio com data-placeholder
+    vazio = '.st-key-momento_camadas [data-placeholder="true"][data-type="{}"]'
+    return "<style>" + "".join(
+        f'{vazio.format(pedaco)} {{ font-size: 0; }} {vazio.format(pedaco)}::after {{ content: "{texto}"; '
+        "font-size: 0.875rem; }"
+        for pedaco, texto in (("day", f"{hoje:%d}"), ("month", f"{hoje:%m}"), ("year", f"{hoje:%Y}"))) + "</style>"
+
+
 def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imovel: car.Imovel | None) -> None:
     # Os filtros, as camadas, o mapa e as legendas se refazem sozinhos a cada minuto, pelos raios
     # recentes; mexer neles refaz só este trecho. Cada camada só é carregada se estiver ligada
@@ -5460,10 +5475,12 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     momento_tela, janela_tela, raios_tela, fundo_tela, camadas_tela = st.columns(PROPORCAO_DOS_CONTROLES,
                                                                                   vertical_alignment="bottom")
     # A data e hora (pedido de 30/11/2026): vazia, é o agora, que se atualiza sozinho
+    st.html(mascara_de_hoje(pd.Timestamp.now(tz=recorte.fuso)))
     escolhido = momento_tela.datetime_input(
         "Data e hora", value=None, step=timedelta(hours=1), format="DD/MM/YYYY", key="momento_camadas",
         help="Para pesquisar um evento: a janela de tempo" + (" e os raios terminam" if com_raios else " termina")
-             + " na data e hora escolhidas. Vazio, o mapa fica no agora e se atualiza sozinho a cada minuto.")
+             + " na data e hora escolhidas. Vazio, com a data de hoje em cinza, o mapa fica no agora e se atualiza "
+               "sozinho a cada minuto.")
     escolha = janela_tela.selectbox(
         "Janela de tempo", list(JANELAS_DAS_CAMADAS), index=list(JANELAS_DAS_CAMADAS).index("24 h"),
         key="janela_camadas",
@@ -5623,8 +5640,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         return [camadas.quadradinhos(celulas, "densidade", opacidade)]
 
     def dos_raios_recentes(opacidade: float) -> list[pdk.Layer]:
-        # Como o Agora da página Raios: acima de raios.LIMITE_DE_PONTOS, em quadradinhos de 0,1°
-        # Com a data e hora escolhidas, os minutos contam até elas
+        # Como o Agora da página Raios, mas sempre um a um (LIMITE_DE_FLASHES_DAS_CAMADAS). Com a data e
+        # hora escolhidas, os minutos contam até elas
         minuto = datetime.now(config.FUSO_UTC) if tempo_real else _em_utc(agora)
         try:
             flashes, ultimo, instante = carregar_raios_recentes(minuto.strftime("%Y%m%d%H%M"),
@@ -5641,13 +5658,11 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         pontos = raios.pontos_por_idade(flashes, instante, janela_raios, recorte.fuso)
         dos_minutos = (f"raios dos últimos {janela_raios} min" if tempo_real
                        else f"raios dos {janela_raios} min até {agora:%d/%m %H:%M}")
-        if len(pontos) > raios.LIMITE_DE_PONTOS:
-            celulas = raios.celulas_da_janela(raios.em_celulas(flashes, instante), instante, janela_raios, recorte.fuso)
-            resumo.append(f"{dos_minutos}: {inteiro_br(len(pontos))} flashes, em quadradinhos de 0,1° na cor do mais "
-                          "novo")
-            return [camadas.quadradinhos(celulas, "raios_recentes_celulas", opacidade)]
-        resumo.append(f"{dos_minutos}: {inteiro_br(len(pontos))} flashes")
-        return [camadas.flashes(pontos, opacidade)]
+        total = len(pontos)
+        pontos = pontos.tail(LIMITE_DE_FLASHES_DAS_CAMADAS)   # os mais novos vêm no fim
+        resumo.append(f"{dos_minutos}: {inteiro_br(total)} flashes"
+                      + (f", no mapa os {inteiro_br(len(pontos))} mais novos" if len(pontos) < total else ""))
+        return camadas.flashes_por_tempo(pontos, opacidade)
 
     # Os pontos de cada serviço desenhado, para a ficha do que for clicado. A janela da barra lateral
     # vale também para eles, contada a partir de agora (ou da data e hora escolhidas) pela data da
