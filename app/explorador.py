@@ -574,7 +574,7 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
                          icon=":material/location_off:", key=f"expansor_retiradas_{onde}"):
             if automaticas:
                 st.markdown("**⚠️ Pela regra da chuva**")
-                st.markdown("\n".join(f"- {nome}: {motivo}" for nome, motivo in sorted(automaticas.items())))
+                st.markdown(lista_da_regra(automaticas, estacoes, vizinhas, cadastro_cemaden))
                 st.caption(REGRA_DA_CHUVA)
             for grandeza in grandezas:
                 opcoes = opcoes_de[grandeza]
@@ -592,6 +592,25 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
                        "interativos, enquanto o painel estiver aberto."
                        + (" Os pluviômetros do CEMADEN entram nos mapas de chuva como as estações do INMET, e "
                           "saem por esta mesma lista." if do_cemaden and "Chuva" in grandezas else ""))
+
+
+def lista_da_regra(automaticas: dict[str, str], estacoes: pd.DataFrame, vizinhas: pd.DataFrame,
+                   cadastro_cemaden: pd.DataFrame | None) -> str:
+    # As que a regra da chuva tirou, por estado (o do painel primeiro) e, em cada um, por rede (pedido
+    # de 30/11/2026). No grupo do CEMADEN, o nome sai sem o "CEMADEN · " da frente
+    cemaden = cadastro_cemaden if cadastro_cemaden is not None else estacoes.iloc[0:0]
+    cadastro = pd.concat([estacoes.assign(rede="INMET"), vizinhas.assign(rede="INMET"), cemaden.assign(rede="CEMADEN")],
+                         ignore_index=True)
+    uf = estacoes["SG_ESTADO"].mode().iat[0] if not estacoes.empty else config.UF
+    blocos = []
+    for estado, redes in chuva_calc.por_estado_e_rede(automaticas, cadastro, uf):
+        nome = f"{config.ESTADOS[estado][0]} ({estado})" if estado in config.ESTADOS else "Outras"
+        linhas = [f"**{nome}** · {sum(len(lista) for _, lista in redes)}", ""]
+        for rede, lista in redes:
+            linhas.append(f"- {rede}")
+            linhas += [f"  - {estacao.removeprefix(fonte.PREFIXO_CEMADEN)}: {motivo}" for estacao, motivo in lista]
+        blocos.append("\n".join(linhas))
+    return "\n\n".join(blocos)
 
 
 REGRA_DA_CHUVA = (f"Nas janelas de 96 h e mensal, sai sozinha do mapa e da interpolação da chuva a estação que "

@@ -215,3 +215,23 @@ def invalidas(redes: list[pd.DataFrame], comeco: datetime, fim: datetime,
         if total >= VIZINHAS_MINIMAS and choveram * todo >= total * parte:
             motivos[estacao] = f"0,0 mm, e {choveram} de {total} vizinhas a até {RAIO_DAS_VIZINHAS_KM:.0f} km choveram"
     return motivos
+
+
+REDES_DA_GAVETA = ("INMET", "CEMADEN")
+
+
+def por_estado_e_rede(motivos: dict[str, str], cadastro: pd.DataFrame,
+                      uf: str) -> list[tuple[str, list[tuple[str, list[tuple[str, str]]]]]]:
+    # As que a regra tirou, para a gaveta (pedido de 30/11/2026): por estado, o do painel (`uf`)
+    # primeiro e os outros pela sigla, e em cada um por rede, o INMET antes do CEMADEN, com o motivo.
+    # `cadastro`: as colunas "Estação", "SG_ESTADO" e "rede". A que não está no cadastro vai no fim,
+    # com o estado vazio
+    onde = cadastro.drop_duplicates("Estação").set_index("Estação")
+    grupos: dict[str, dict[str, list[tuple[str, str]]]] = {}
+    for nome, motivo in sorted(motivos.items()):
+        estado = onde["SG_ESTADO"].get(nome, "") if nome in onde.index else ""
+        rede = onde["rede"].get(nome, REDES_DA_GAVETA[0]) if nome in onde.index else REDES_DA_GAVETA[0]
+        grupos.setdefault(estado if isinstance(estado, str) else "", {}).setdefault(rede, []).append((nome, motivo))
+    ordem = sorted(grupos, key=lambda estado: (estado != uf, estado == "", estado))
+    return [(estado, [(rede, grupos[estado][rede]) for rede in REDES_DA_GAVETA if rede in grupos[estado]])
+            for estado in ordem]
