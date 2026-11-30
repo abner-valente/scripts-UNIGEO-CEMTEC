@@ -274,18 +274,18 @@ def _apelidos(longo: pd.DataFrame) -> dict[tuple[str, str], str]:
 
 def _regua(dados: pd.DataFrame, linhas_do_balao: list[tuple[str, str, str]], casas: int,
            por_dia: bool, apontar: alt.Parameter) -> alt.Chart:
-    grafico = grafico(dados).transform_pivot("chave", value="valor", groupby=["dt_local"])
+    regua = grafico(dados).transform_pivot("chave", value="valor", groupby=["dt_local"])
     balao = [alt.Tooltip("dt_local:T", title="Quando", format="%d/%m" if por_dia else "%d/%m %H:%M")]
     for nome, apelido, serie in linhas_do_balao:
         # Sem nada escolhido na legenda, tudo aparece; com uma série escolhida, só ela
         visivel = (f"!length(data('isolar_store')) "
                    f"|| vlSelectionTest('isolar_store', {{'Série': {serie!r}}})")
-        grafico = grafico.transform_calculate(**{
+        regua = regua.transform_calculate(**{
             f"t{apelido}": f"({visivel}) && isValid(datum[{apelido!r}]) "
                            f"? format(datum[{apelido!r}], '.{casas}f') : ''"})
         balao.append(alt.Tooltip(f"t{apelido}:N", title=nome))
 
-    return (grafico
+    return (regua
             .mark_rule(color="#9a9a9a", strokeWidth=1)
             .encode(x=alt.X("dt_local:T", title=None),
                     opacity=alt.condition(apontar, alt.value(0.5), alt.value(0)),

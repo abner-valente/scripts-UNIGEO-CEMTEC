@@ -113,3 +113,34 @@ def test_todo_cache_resource_tem_teto_de_entradas():
     ]
 
     assert not sem_teto, f"@st.cache_resource sem max_entries: {', '.join(sem_teto)}"
+
+
+def _do_escopo(funcao: ast.AST):
+    # Os nós da própria função, sem descer nas funções, lambdas e classes de dentro (que têm escopo seu)
+    fila = list(ast.iter_child_nodes(funcao))
+    while fila:
+        no = fila.pop()
+        yield no
+        if not isinstance(no, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            fila.extend(ast.iter_child_nodes(no))
+
+
+@pytest.mark.parametrize("caminho", sorted((RAIZ / "app").glob("*.py")), ids=lambda caminho: caminho.name)
+def test_nenhuma_funcao_esconde_uma_funcao_do_modulo_que_ela_chama(caminho):
+    # O explorador.py não é importado pelos testes, e um `grafico = grafico(dados)` dentro de uma
+    # função faz do nome uma variável local: a chamada dá UnboundLocalError na tela (a régua das
+    # séries temporais caiu assim em 30/11/2026)
+    arvore = ast.parse(caminho.read_text(encoding="utf-8"))
+    do_modulo = {no.name for no in arvore.body if isinstance(no, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    escondidas = []
+    for funcao in ast.walk(arvore):
+        if not isinstance(funcao, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        nos = list(_do_escopo(funcao))
+        globais = {nome for no in nos if isinstance(no, ast.Global) for nome in no.names}
+        locais = {no.id for no in nos if isinstance(no, ast.Name) and isinstance(no.ctx, ast.Store)} - globais
+        escondidas += [f"{funcao.name} (linha {no.lineno}): {no.func.id}" for no in nos
+                       if isinstance(no, ast.Call) and isinstance(no.func, ast.Name)
+                       and no.func.id in locais & do_modulo]
+
+    assert not escondidas, f"variável local com o nome de uma função do módulo que a função chama: {escondidas}"
