@@ -139,16 +139,6 @@ def test_os_quadradinhos_dos_raios_levam_ao_navegador_so_o_que_desenham():
     assert camada["getPolygon"] == "@@=" + camadas.quadrado(0.05)             # meia célula de 0,1°
 
 
-def test_os_flashes_um_a_um():
-    pontos = pd.DataFrame({"longitude": [-54.6], "latitude": [-20.4], "cor": [[255, 242, 0]], "titulo": ["Flash"],
-                           "detalhe": ["há 3 min"], "hora_utc": [pd.Timestamp("2026-11-26 12:00", tz="UTC")]})
-
-    camada, = no_navegador(camadas.flashes(pontos))
-
-    assert camada["id"] == "flashes" and camada["getPosition"] == "@@=[longitude, latitude]"
-    assert set(camada["data"][0]) == set(camadas.COLUNAS_DOS_FLASHES)
-
-
 def test_no_mapa_de_camadas_os_flashes_vao_numa_camada_por_cor_sem_a_cor_em_cada_um():
     # Na ordem de raios.pontos_por_idade: os mais velhos primeiro, e eles ficam por baixo
     velho, novo = [163, 0, 125, 255], [255, 242, 0, 255]

@@ -34,7 +34,7 @@ O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como
   - a chuva e a densidade de raios, que terminam na última hora que o INMET mandou;
   - os relatos do CICOE, contados a partir de agora pela data e horário da observação. O relato sem essa data vale pela data do registro.
 - **A data e hora, para pesquisar um evento**: com elas escolhidas, a janela de tempo, os relatos e os raios terminam nelas, e não agora (20/11 15:00 com 6 h mostra de 09:00 a 15:00). Vazio, o campo mostra a data de hoje em cinza e é o agora; o "x" dele volta ao agora. Uma data antes do começo dos raios no banco avisa que as camadas deles saem vazias.
-- **Os raios**: os flashes dos 15, 30 ou 60 minutos até agora ou até a data e hora escolhidas, sempre um a um, na cor do tempo desde o flash (no Agora da página Raios, acima de 5 mil eles viram quadradinhos). Numa hora muito ativa, o mapa leva os 20 mil mais novos, e a frase embaixo dele diz quantos foram ao todo.
+- **Os raios**: os flashes dos 15, 30 ou 60 minutos até agora ou até a data e hora escolhidas, um a um, na cor do tempo desde o flash, como no Agora da página Raios: até 50 mil na janela; acima disso, os mais velhos vão em quadradinhos, e a frase embaixo do mapa diz quantos.
 - **A página se atualiza sozinha a cada minuto**, sem perder as camadas ligadas, a lista aberta nem a posição do mapa.
 - **O mapa** ocupa 82% da largura, com 1.008 px de altura. Embaixo dele ficam as legendas das camadas ligadas, lado a lado, e uma frase com o que cada camada mostra: quantos relatos entraram (e quantos o serviço tem), a janela da chuva e de quantas estações ela veio.
 - **A chuva é a da página Chuva**: as mesmas estações, as vizinhas na borda, os pluviômetros do CEMADEN e o agrupamento de 15 km dos números. Aqui, o número só aparece onde choveu.
@@ -66,6 +66,10 @@ Pedido da equipe (27/11/2026): algumas estações mandam chuva errada, como 0,0 
 - ou **somou 0,0 mm com as vizinhas a até 50 km somando 10 mm ou mais** (a mediana delas, com pelo menos duas): o sensor parado em zero.
 
 As que saem vão para o botão **"Estações retiradas"**, numa seção "Pela regra da chuva" com o motivo de cada uma ("leitura em 85% das horas", "0,0 mm com as vizinhas em 38 mm"), e o botão ganha o **⚠️**. A nota embaixo do mapa as lista. Na página Chuva elas continuam nas barras e nos gráficos, como as retiradas à mão; no Mapa de camadas, a chuva da ficha dos relatos também as pula. Com os dados de 20 a 27/11/2026, saíam ~30 estações em 96 h e 16 no mensal.
+
+### Mudou: os raios um a um na página Raios
+
+- **No Agora, os flashes de MS vão um a um até 50 mil na janela** (antes, 5 mil; acima disso o estado inteiro virava quadradinhos). No alcance MS, todos os flashes do mapa vão um a um. Acima do limite, só os mais velhos vão em quadradinhos, e nenhum flash some. Cada faixa de tempo vai numa camada com a sua cor, e o mapa que o navegador recebe a cada minuto pesa um terço a menos por flash.
 
 ### Mudou: os CSV
 

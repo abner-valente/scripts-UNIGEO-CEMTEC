@@ -176,17 +176,28 @@ def test_no_circulo_o_estado_vai_um_a_um_e_o_resto_em_quadradinhos(monkeypatch):
     dentro = raios.no_estado(caixa, ESTADO)
     de_fora = pd.DataFrame({"lon_celula": [-600], "lat_celula": [-300], "faixa": [1], "flashes": [5],
                             "mais_novo": [pd.Timestamp(AGORA) - pd.Timedelta(minutes=6)]})
-    pontos, celulas, muitos = raios.agora_no_circulo(caixa, dentro, de_fora, AGORA, 60, MS)
-    assert (len(pontos), muitos) == (1, False)
+    pontos, celulas, no_resto = raios.agora_no_circulo(caixa, dentro, de_fora, AGORA, 60, MS)
+    assert (len(pontos), no_resto) == (1, 0)
     assert {(l.lon_celula, l.lat_celula): l.flashes for l in celulas.itertuples()} == {(-576, -205): 2, (-600, -300): 5}
     pontos, celulas, _ = raios.agora_no_circulo(caixa, dentro, de_fora, AGORA, 15, MS)
     assert len(pontos) + celulas["flashes"].sum() == 7
-    # Com flashes demais no estado, ele também vai em quadradinhos, e nenhum flash se perde
+    # Com flashes demais no estado, os que passam do limite vão em quadradinhos, e nenhum se perde
     monkeypatch.setattr(raios, "LIMITE_DE_PONTOS", 0)
-    pontos, celulas, muitos = raios.agora_no_circulo(caixa, dentro, de_fora, AGORA, 60, MS)
-    assert (len(pontos), muitos, celulas["flashes"].sum()) == (0, True, 8)
+    pontos, celulas, no_resto = raios.agora_no_circulo(caixa, dentro, de_fora, AGORA, 60, MS)
+    assert (len(pontos), no_resto, celulas["flashes"].sum()) == (0, 1, 8)
     vazio = raios.agora_no_circulo(caixa.iloc[:0], dentro[:0], de_fora.iloc[:0], AGORA, 60, MS)
     assert vazio[0].empty and vazio[1].empty and not vazio[2]
+
+
+def test_acima_do_limite_os_mais_novos_vao_um_a_um_e_os_mais_velhos_sobram(monkeypatch):
+    monkeypatch.setattr(raios, "LIMITE_DE_PONTOS", 2)
+    caixa = flashes((40, -54.5, -20.5), (2, -54.4, -20.5), (10, -54.3, -20.5), (90, -54.2, -20.5))
+
+    pontos, resto = raios.um_a_um_e_o_resto(caixa, AGORA, 60, MS)
+
+    assert pontos["longitude"].tolist() == [-54.3, -54.4]       # os dois mais novos, o mais novo por último
+    assert resto["longitude"].tolist() == [-54.5]               # o de 90 min ficou fora da janela
+    assert raios.um_a_um_e_o_resto(caixa.iloc[:0], AGORA, 60, MS)[0].empty
 
 
 def test_os_aneis_de_distancia_em_volta_de_campo_grande():

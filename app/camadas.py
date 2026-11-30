@@ -180,17 +180,11 @@ def juntar_no_ponto(tabelas: list[pd.DataFrame]) -> pd.DataFrame:
     return base.assign(detalhe=detalhe).reset_index()[interativo.COLUNAS_DA_CAMADA]
 
 
-def flashes(pontos: pd.DataFrame, opacidade: float | None = None) -> pdk.Layer:
-    # Os flashes um a um (raios.pontos_por_idade), na cor do tempo desde cada um
-    return pdk.Layer("ScatterplotLayer", data=pontos[COLUNAS_DOS_FLASHES], id="flashes", get_fill_color="cor",
-                     **ESTILO_DOS_FLASHES, **_opacidade(opacidade))
-
-
 def flashes_por_tempo(pontos: pd.DataFrame, opacidade: float | None = None) -> list[pdk.Layer]:
-    # Os mesmos flashes um a um, numa camada por cor (por faixa de tempo), com a cor na camada e não
-    # em cada flash: o mapa de camadas vai inteiro ao navegador a cada minuto, e assim pesa um terço
-    # a menos (6 mil flashes: de 1,6 para 1,0 MB). As faixas mais velhas primeiro, para as mais novas
-    # ficarem por cima
+    # Os flashes um a um (raios.pontos_por_idade), numa camada por cor (por faixa de tempo), com a cor
+    # na camada e não em cada flash: os mapas dos raios vão inteiros ao navegador a cada minuto, e
+    # assim pesam um terço a menos (6 mil flashes: de 1,6 para 1,0 MB). As faixas mais velhas primeiro,
+    # para as mais novas ficarem por cima
     return [pdk.Layer("ScatterplotLayer", data=dela[[coluna for coluna in COLUNAS_DOS_FLASHES if coluna != "cor"]],
                       id=f"flashes_{indice}", get_fill_color=list(cor), **ESTILO_DOS_FLASHES, **_opacidade(opacidade))
             for indice, (cor, dela) in enumerate(pontos.groupby(pontos["cor"].map(tuple), sort=False))]

@@ -4797,11 +4797,11 @@ def carregar_alcance_dos_raios() -> tuple:
     return fonte.alcance_dos_raios()
 
 
-def mapa_dos_raios(uf: str, camada: pdk.Layer, por_cima: bool) -> pdk.Deck:
+def mapa_dos_raios(uf: str, pecas: list[pdk.Layer], por_cima: bool) -> pdk.Deck:
     # O fundo, os municípios e o estado dos outros mapas navegáveis. Os flashes do Agora vão por cima
     # dos limites; as células da densidade, por baixo, como as superfícies
     limites = camadas.limites(*contornos_interativos(uf))
-    pilha = [*limites, camada] if por_cima else [camada, *limites]
+    pilha = [*limites, *pecas] if por_cima else [*pecas, *limites]
     visao = pdk.ViewState(**visao_inicial(config.recorte_de(uf)))
     return camadas.deck(pilha, visao, st.session_state.get("fundo_interativo", True))
 
@@ -4818,7 +4818,7 @@ def regiao_do_boletim() -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
     return mapas.carregar_brasil_e_vizinhos()
 
 
-def mapa_do_circulo(uf: str, celulas: pdk.Layer, pontos: pdk.Layer, com_aneis: bool = True,
+def mapa_do_circulo(uf: str, celulas: pdk.Layer, pontos: list[pdk.Layer], com_aneis: bool = True,
                     com_municipios: bool = True) -> pdk.Deck:
     # O círculo de Campo Grande: os quadradinhos por baixo dos limites, dos municípios do estado e dos
     # anéis (esses dois se podem tirar), e os flashes do estado por cima de tudo. Sem o mapa de fundo,
@@ -4853,7 +4853,7 @@ def mapa_do_circulo(uf: str, celulas: pdk.Layer, pontos: pdk.Layer, com_aneis: b
         *regiao,
         *camadas.contorno_do_estado(estado),
         *linhas_dos_aneis,
-        pontos,
+        *pontos,
         pdk.Layer("ScatterplotLayer", data=pd.DataFrame({"lon": [lon], "lat": [lat]}), id="centro",
                   get_position=["lon", "lat"], get_fill_color=[0, 0, 0], get_line_color=[255, 255, 255],
                   stroked=True, line_width_min_pixels=2, get_radius=6000, radius_min_pixels=5),
@@ -4942,8 +4942,8 @@ def raios_no_circulo(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, de
     nome = f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS}"
     try:
         if vista == VISTAS_DO_AGORA[0]:
-            pontos, celulas, muitos = raios.agora_no_circulo(flashes, dentro, carregar_celulas_do_circulo(agora),
-                                                             agora, janela, recorte.fuso)
+            pontos, celulas, no_resto = raios.agora_no_circulo(flashes, dentro, carregar_celulas_do_circulo(agora),
+                                                               agora, janela, recorte.fuso)
         else:
             png = png_do_circulo(agora, janela, uf, com_aneis, com_municipios, recorte.fuso)
     except fonte.ErroFonte as erro:
@@ -4951,16 +4951,16 @@ def raios_no_circulo(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, de
         return
     if vista == VISTAS_DO_AGORA[0]:
         st.pydeck_chart(mapa_do_circulo(uf, camadas.quadradinhos(celulas, "celulas_do_circulo"),
-                                        camadas.flashes(pontos), com_aneis, com_municipios),
+                                        camadas.flashes_por_tempo(pontos), com_aneis, com_municipios),
                         key="mapa_raios_circulo", height=ALTURA_MAPA)
         escala_no_mapa("escala_raios_circulo",
                        camadas.legenda(raios.rotulos_das_idades(), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
         total = len(pontos) + int(celulas["flashes"].sum())
-        st.caption(f"{inteiro_br(total)} flashes nos últimos {janela} min até {nome}. "
-                   + (f"Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)} flashes em {uf} na janela, o estado também "
-                      "vai em quadradinhos, para o mapa não pesar no navegador. " if muitos else
-                      f"Os de {uf} vão um a um ({inteiro_br(len(pontos))}); ")
-                   + "os de fora, em quadradinhos de 0,1° (~10 km) na cor do flash mais novo. **Passe o mouse** "
+        st.caption(f"{inteiro_br(total)} flashes nos últimos {janela} min até {nome}. Os de {uf} vão um a um "
+                   f"({inteiro_br(len(pontos))})"
+                   + (f", e os {inteiro_br(no_resto)} mais velhos, que passam de {inteiro_br(raios.LIMITE_DE_PONTOS)}, em "
+                      "quadradinhos, para o mapa não pesar no navegador" if no_resto else "")
+                   + "; os de fora, em quadradinhos de 0,1° (~10 km) na cor do flash mais novo. **Passe o mouse** "
                      "num flash ou num quadradinho para ver a hora e quantos são. Atualiza sozinho a cada minuto.")
     else:
         _, meio_da_tela, _ = st.columns([1, 3, 1])
@@ -5052,27 +5052,22 @@ def raios_no_estado(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, ago
 
 def mapa_navegavel_do_estado(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, agora: datetime,
                              janela: int) -> None:
-    # Todos os flashes um a um, até raios.LIMITE_DE_PONTOS; acima disso, em quadradinhos, como fora do
-    # estado no círculo (na hora mais ativa desde 05/10/2026, seriam ~12 MB por minuto no navegador)
-    pontos = raios.pontos_por_idade(flashes, agora, janela, recorte.fuso)
-    muitos = len(pontos) > raios.LIMITE_DE_PONTOS
-    if muitos:
-        celulas = raios.celulas_da_janela(raios.em_celulas(flashes, agora), agora, janela, recorte.fuso)
-        camada = camadas.quadradinhos(celulas, "celulas_do_estado")
-    else:
-        camada = camadas.flashes(pontos)
-    st.pydeck_chart(mapa_dos_raios(uf, camada, por_cima=True), key="mapa_raios_agora", height=ALTURA_MAPA)
+    # Os flashes um a um, como no mapa de camadas (pedido de 30/11/2026), até raios.LIMITE_DE_PONTOS;
+    # acima disso, os mais velhos vão em quadradinhos, por baixo
+    pontos, resto = raios.um_a_um_e_o_resto(flashes, agora, janela, recorte.fuso)
+    pecas = camadas.flashes_por_tempo(pontos)
+    if not resto.empty:
+        celulas = raios.celulas_da_janela(raios.em_celulas(resto, agora), agora, janela, recorte.fuso)
+        pecas = [camadas.quadradinhos(celulas, "celulas_do_estado"), *pecas]
+    st.pydeck_chart(mapa_dos_raios(uf, pecas, por_cima=True), key="mapa_raios_agora", height=ALTURA_MAPA)
     escala_no_mapa("escala_raios_agora",
                    camadas.legenda(raios.rotulos_das_idades(), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
-    if muitos:
-        st.caption(f"{inteiro_br(len(pontos))} flashes nos últimos {janela} min no mapa, de {uf} e de até ~1° em volta. "
-                   f"Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)}, eles vão em quadradinhos de 0,1° (~10 km) na cor "
-                   "do flash mais novo, para o mapa não pesar no navegador. **Passe o mouse** num quadradinho para ver "
-                   f"quantos são. As contagens acima são só de dentro de {uf}. Atualiza sozinho a cada minuto.")
-    else:
-        st.caption(f"{inteiro_br(len(pontos))} flashes nos últimos {janela} min no mapa, de {uf} e de até ~1° em volta, "
-                   "com a cor do tempo: o mais novo por cima. **Passe o mouse** num flash para ver a hora. As contagens "
-                   f"acima são só de dentro de {uf}. Atualiza sozinho a cada minuto.")
+    st.caption(f"{inteiro_br(len(pontos) + len(resto))} flashes nos últimos {janela} min no mapa, de {uf} e de até ~1° "
+               "em volta, um a um, com a cor do tempo: o mais novo por cima"
+               + (f". Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)}, os {inteiro_br(len(resto))} mais velhos vão em "
+                  "quadradinhos de 0,1° (~10 km), para o mapa não pesar no navegador" if not resto.empty else "")
+               + f". **Passe o mouse** num flash para ver a hora. As contagens acima são só de dentro de {uf}. "
+                 "Atualiza sozinho a cada minuto.")
 
 
 def espec_da_densidade(quando: str, uf: str, rodape: str) -> mapas.EspecMapa:
@@ -5161,7 +5156,7 @@ def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> No
                                  key="vista_raios_densidade") or VISTAS_DA_DENSIDADE[0]
     if vista == VISTAS_DA_DENSIDADE[0]:
         camada = camadas.quadradinhos(raios.celulas_do_mapa(por_celula), "celulas")
-        st.pydeck_chart(mapa_dos_raios(uf, camada, por_cima=False), key="mapa_raios_densidade", height=ALTURA_MAPA)
+        st.pydeck_chart(mapa_dos_raios(uf, [camada], por_cima=False), key="mapa_raios_densidade", height=ALTURA_MAPA)
         classes = list(zip(raios.CORES_DENSIDADE, raios.rotulos_das_classes()))[::-1]
         escala_no_mapa("escala_raios_densidade", camadas.legenda(classes, raios.UNIDADE_DENSIDADE, sobre_o_mapa=True))
         st.caption(f"{quando}: os flashes por km² em cada célula de 0,1° (~10 km), de {uf} e de até ~1° em volta; a "
@@ -5227,10 +5222,6 @@ GRANDEZAS_DAS_CAMADAS = ["Chuva", "Temperatura", "Umidade", "Vento", "Risco de F
 # O mapa com 82% da largura e a ficha da ocorrência clicada com 18% ao lado; a altura é a de 720 px
 # do protótipo com mais 40% (pedidos de 26/11/2026)
 PROPORCAO_DO_MAPA_DE_CAMADAS = [0.82, 0.18]
-# Os raios do mapa de camadas vão sempre um a um (pedido de 30/11/2026), e não em quadradinhos acima
-# de raios.LIMITE_DE_PONTOS como no Agora da página Raios. Até este tanto, os mais novos: ~3,4 MB a
-# cada minuto no navegador. Na hora mais ativa em MS desde 05/10/2026, foram ~48 mil flashes
-LIMITE_DE_FLASHES_DAS_CAMADAS = 20_000
 # A linha acima do mapa (pedido de 30/11/2026): a data e hora, a janela de tempo, os raios, o mapa de
 # fundo e o botão "Camadas"
 PROPORCAO_DOS_CONTROLES = [1.3, 1, 1.3, 0.9, 0.9]
@@ -5700,8 +5691,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         return [camadas.quadradinhos(celulas, "densidade", opacidade)]
 
     def dos_raios_recentes(opacidade: float) -> list[pdk.Layer]:
-        # Como o Agora da página Raios, mas sempre um a um (LIMITE_DE_FLASHES_DAS_CAMADAS). Com a data e
-        # hora escolhidas, os minutos contam até elas
+        # Como o Agora da página Raios: um a um, e acima de raios.LIMITE_DE_PONTOS os mais velhos em
+        # quadradinhos. Com a data e hora escolhidas, os minutos contam até elas
         minuto = datetime.now(config.FUSO_UTC) if tempo_real else _em_utc(agora)
         try:
             flashes, ultimo, instante = carregar_raios_recentes(minuto.strftime("%Y%m%d%H%M"),
@@ -5715,14 +5706,16 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             avisos.append(f"O GLM não chega ao banco {desde}: os raios mostram o que chegou até lá.")
         legendas["raios_recentes"] = camadas.legenda(raios.rotulos_das_idades(),
                                                      f"Raios: {raios.LEGENDA_DO_TEMPO.lower()} desde o flash")
-        pontos = raios.pontos_por_idade(flashes, instante, janela_raios, recorte.fuso)
+        pontos, resto = raios.um_a_um_e_o_resto(flashes, instante, janela_raios, recorte.fuso)
         dos_minutos = (f"raios dos últimos {janela_raios} min" if tempo_real
                        else f"raios dos {janela_raios} min até {agora:%d/%m %H:%M}")
-        total = len(pontos)
-        pontos = pontos.tail(LIMITE_DE_FLASHES_DAS_CAMADAS)   # os mais novos vêm no fim
-        resumo.append(f"{dos_minutos}: {inteiro_br(total)} flashes"
-                      + (f", no mapa os {inteiro_br(len(pontos))} mais novos" if len(pontos) < total else ""))
-        return camadas.flashes_por_tempo(pontos, opacidade)
+        resumo.append(f"{dos_minutos}: {inteiro_br(len(pontos) + len(resto))} flashes"
+                      + (f", os {inteiro_br(len(resto))} mais velhos em quadradinhos" if not resto.empty else ""))
+        pecas = camadas.flashes_por_tempo(pontos, opacidade)
+        if not resto.empty:
+            celulas = raios.celulas_da_janela(raios.em_celulas(resto, instante), instante, janela_raios, recorte.fuso)
+            pecas = [camadas.quadradinhos(celulas, "raios_recentes_celulas", opacidade), *pecas]
+        return pecas
 
     # Os pontos de cada serviço desenhado, para a ficha do que for clicado. A janela da barra lateral
     # vale também para eles, contada a partir de agora (ou da data e hora escolhidas) pela data da
