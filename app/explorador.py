@@ -135,20 +135,21 @@ ESTILO_BALAO = """<style>
 COR_DA_LINHA_DO_TEMPO = "rgba(128, 128, 128, 0.35)"   # cinza translúcido: serve ao tema claro e ao escuro
 COR_DO_RISCO_DO_DIA = "rgba(128, 128, 128, 0.75)"
 # A gaveta das estações retiradas (ver gaveta_das_retiradas): flutua à direita, por cima dos mapas,
-# e aberta vira uma barra lateral da altura da tela. O fundo é o da barra lateral do Streamlit nos
-# dois temas: light-dark() segue o color-scheme que ele põe no .stApp, e acompanha a troca de tema
-# no menu. Se um dia o Streamlit mudar esse desenho, a gaveta volta a ser um expansor no meio da
-# aba, e nada quebra.
+# e aberta vira uma barra lateral, da altura do que ela tem e no máximo da altura da tela, com a
+# rolagem por dentro. A altura não é forçada no expansor: o Streamlit anima a abertura dele até a
+# altura do conteúdo, e com uma lista maior que a tela as duas alturas brigavam e a gaveta piscava
+# sem parar (visto em 30/11/2026, com a lista da regra da chuva). O fundo é o da barra lateral do
+# Streamlit nos dois temas: light-dark() segue o color-scheme que ele põe no .stApp, e acompanha a
+# troca de tema no menu. Se um dia o Streamlit mudar esse desenho, a gaveta volta a ser um expansor
+# no meio da aba, e nada quebra.
 GAVETA = '[class*="st-key-gaveta_retiradas_"]'
 ESTILO_DA_GAVETA = f"""<style>
 {GAVETA} {{ position: fixed; top: 4.5rem; right: 1rem; z-index: 100; width: auto;
   max-width: calc(100vw - 2rem); }}
-{GAVETA}:has(details[open]) {{ width: 22rem; bottom: 1rem; }}
-{GAVETA}:has(details[open]) > *:has(details) {{ flex: 1 1 auto; min-height: 0; }}
-{GAVETA} [data-testid="stExpander"], {GAVETA} details[open] {{ height: 100%; }}
+{GAVETA}:has(details[open]) {{ width: 22rem; }}
 {GAVETA} details {{ background-color: light-dark(#f0f2f6, #262730);
   box-shadow: 0 0.25rem 1rem rgba(0, 0, 0, 0.3); }}
-{GAVETA} details[open] {{ overflow-y: auto; }}
+{GAVETA} [data-testid="stExpanderDetails"] {{ max-height: calc(100vh - 8.5rem); overflow-y: auto; }}
 [data-testid="stLayoutWrapper"]:has(> {GAVETA}) {{ display: contents; }}
 </style>"""
 
