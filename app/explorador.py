@@ -5409,9 +5409,10 @@ def ficha_do_ponto(servico: servicos.Servico, ponto: pd.Series, automaticas: tup
                                         dict(fora)["Chuva"], fora)
                      if ponto["quando"] else {})
         foto = foto_do_ponto(servico.chave, int(ponto["objectid"]))
-    st.html(servicos.ficha(servico, ponto, ponto["titulo"], condicoes))
+    # A foto em cima da ficha (pedido de 30/11/2026)
     if foto:
         st.image(foto, caption=f"Foto anexada ao registro ({servico.credito})", width="stretch")
+    st.html(servicos.ficha(servico, ponto, ponto["titulo"], condicoes))
     if st.button("Fechar a ficha", icon=":material/close:", key="fechar_ficha"):
         st.session_state.pop("ponto_aberto", None)
         st.rerun(scope="fragment")
