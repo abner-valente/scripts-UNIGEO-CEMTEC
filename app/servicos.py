@@ -155,14 +155,17 @@ def pontos_do_servico(servico: Servico, pontos: list[dict], nomes_dos_tipos: dic
     return tabela.sort_values("referencia", kind="stable").reset_index(drop=True)
 
 
-def desde(pontos: pd.DataFrame, inicio) -> pd.DataFrame:
+def desde(pontos: pd.DataFrame, inicio, ate=None) -> pd.DataFrame:
     # Os pontos com o momento de referência a partir de `inicio` (a janela de tempo da página, que
-    # conta para trás a partir de agora). Ponto sem data nenhuma fica de fora; com a data no futuro
-    # (o relógio do celular adiantado), fica
+    # conta para trás a partir de agora) e, com a data e hora escolhidas na página, até `ate`. Ponto
+    # sem data nenhuma fica de fora; com a data no futuro (o relógio do celular adiantado), fica no agora
     if pontos.empty:
         return pontos
     referencia = pd.to_datetime(pontos["referencia"].replace("", None), utc=True, format="ISO8601")
-    return pontos[(referencia >= pd.Timestamp(inicio)).to_numpy()].reset_index(drop=True)
+    dentro = referencia >= pd.Timestamp(inicio)
+    if ate is not None:
+        dentro &= referencia <= pd.Timestamp(ate)
+    return pontos[dentro.to_numpy()].reset_index(drop=True)
 
 
 def camada(servico: Servico, pontos: pd.DataFrame, opacidade: float | None = None) -> pdk.Layer:

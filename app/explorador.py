@@ -4778,10 +4778,11 @@ def contorno_do_estado(uf: str):
     return base_cartografica(uf).uf.geometry.union_all()
 
 
-@st.cache_data(ttl=ATUALIZACAO_DOS_RAIOS, show_spinner=False, max_entries=3)
-def carregar_raios_recentes(minuto: str) -> tuple[pd.DataFrame, pd.Timestamp | None, datetime]:
-    # Um cache por minuto: quem abre a página no mesmo minuto não consulta o banco de novo
-    agora = datetime.now(config.FUSO_UTC)
+@st.cache_data(ttl=ATUALIZACAO_DOS_RAIOS, show_spinner=False, max_entries=6)
+def carregar_raios_recentes(minuto: str, ate: datetime | None = None) -> tuple[pd.DataFrame, pd.Timestamp | None, datetime]:
+    # Um cache por minuto: quem abre a página no mesmo minuto não consulta o banco de novo. `ate` é a
+    # data e hora escolhidas no Mapa de camadas, no lugar de agora
+    agora = ate or datetime.now(config.FUSO_UTC)
     flashes, ultimo = fonte.raios_recentes(agora - timedelta(hours=raios.HORAS_DO_GRAFICO), agora)
     return flashes, ultimo, agora
 
@@ -5206,7 +5207,8 @@ def pagina_raios() -> None:
 # Os produtos do painel empilhados como camadas de um SIG (app/camadas.py), num grupo do menu só do
 # CICOE, que pediu o mapa (pedido de 26/11/2026). Só MS: os raios e os relatos do CICOE são do estado.
 # A janela de tempo vale para a chuva, a densidade de raios e os relatos; os raios recentes contam
-# para trás a partir de agora. As janelas são as de horas da página Chuva e os últimos 30 dias (pedido
+# para trás a partir de agora. Com a data e hora escolhidas (pedido de 30/11/2026, para pesquisar um
+# evento), tudo conta para trás a partir delas, e não de agora. As janelas são as de horas da página Chuva e os últimos 30 dias (pedido
 # de 26/11/2026), que a conta trata como 720 h para trás, e não como o mês do calendário, como o
 # "Mensal" da Chuva. A chave é o que a tela mostra; o valor, o rótulo que app/chuva.py entende
 JANELAS_DAS_CAMADAS = {**{rotulo: rotulo for rotulo in chuva_calc.rotulos() if rotulo.endswith(" h")},
@@ -5454,21 +5456,28 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     lugar_da_gaveta = st.container()
     filtros_tela, quadro_tela = st.columns(PROPORCAO_DOS_CONTROLES, gap="large")
     with filtros_tela:
-        janela_tela, raios_tela = st.columns(2)
+        # A data e hora (pedido de 30/11/2026): vazia, é o agora, que se atualiza sozinho
+        momento_tela, janela_tela = st.columns(2)
+        escolhido = momento_tela.datetime_input(
+            "Data e hora", value=None, step=timedelta(hours=1), format="DD/MM/YYYY", key="momento_camadas",
+            help="Para pesquisar um evento: a janela de tempo" + (" e os raios terminam" if com_raios else " termina")
+                 + " na data e hora escolhidas. Vazio, o mapa fica no agora e se atualiza sozinho a cada minuto.")
         escolha = janela_tela.selectbox(
             "Janela de tempo", list(JANELAS_DAS_CAMADAS), index=list(JANELAS_DAS_CAMADAS).index("24 h"),
             key="janela_camadas",
             help="A chuva" + (" e a densidade de raios contam" if com_raios else " conta")
                  + " para trás a partir da última hora com leitura do INMET; os relatos do CICOE, a partir de agora, "
-                   "pela data e horário da observação. Os 30 dias são as últimas 720 h, e não o mês do calendário, "
-                   "como o Mensal da página Chuva.")
+                   "pela data e horário da observação. Com a data e hora escolhidas, tudo conta a partir delas. Os "
+                   "30 dias são as últimas 720 h, e não o mês do calendário, como o Mensal da página Chuva.")
         rotulo = JANELAS_DAS_CAMADAS[escolha]
+        agora, tempo_real = camadas.fim_da_janela(escolhido, pd.Timestamp.now(tz=recorte.fuso))
         janela_raios = None
         if com_raios:
-            janela_raios = raios_tela.segmented_control(
-                "Raios recentes", raios.JANELAS_DO_AGORA, default=raios.JANELAS_DO_AGORA[-1],
+            janela_raios = st.segmented_control(
+                "Raios", raios.JANELAS_DO_AGORA, default=raios.JANELAS_DO_AGORA[-1],
                 format_func=lambda minutos: f"{minutos} min", key="raios_camadas",
-                help="Os flashes dos últimos minutos, contados a partir de agora.") or raios.JANELAS_DO_AGORA[-1]
+                help="Os flashes dos últimos minutos até a data e hora escolhidas, ou até agora com o campo vazio, "
+                     "com a cor pela idade.") or raios.JANELAS_DO_AGORA[-1]
         st.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
                     help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado e "
                          "dos municípios.")
@@ -5485,7 +5494,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     mapa_tela, ficha_tela = st.columns(PROPORCAO_DO_MAPA_DE_CAMADAS)
     pilha = camadas.empilhadas(quadro, catalogo)
     ligadas = {camada.chave for camada, _ in pilha}
-    hora = pd.Timestamp.now(tz=recorte.fuso).floor("h")
+    hora = agora.floor("h")
     # Com o imóvel do CAR, a chuva vem mesmo com as camadas dela desligadas: o quadro do imóvel a usa
     chuva = chuva_das_camadas(rotulo, hora) if ligadas & DAS_LEITURAS or imovel is not None else None
     automaticas = chuva["automaticas"] if chuva is not None else {}
@@ -5502,6 +5511,17 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     if ligadas & DAS_LEITURAS and chuva is None:
         avisos.append(f"Nenhuma estação do INMET mandou leitura na janela de {escolha}: o mapa sai sem as camadas "
                       "das estações.")
+    if not tempo_real and janela_raios is not None and ligadas & {"densidade_raios", "raios_recentes"}:
+        # Antes do começo da contagem dos raios no banco, as camadas deles saem vazias. A contagem dá a
+        # primeira hora pelo fim dela
+        try:
+            primeira, _ = carregar_alcance_dos_raios()
+        except fonte.ErroFonte:
+            primeira = None
+        if primeira is not None and comeco < primeira - timedelta(hours=1):
+            comeco_dos_raios = primeira.tz_convert(recorte.fuso) - timedelta(hours=1)
+            avisos.append(f"Os raios no banco começam em {comeco_dos_raios:%d/%m/%Y %H:%M}: antes disso, a densidade "
+                          "e os raios ficam vazios.")
 
     def da_chuva(opacidade: float) -> list[pdk.Layer]:
         valores = pd.concat([chuva["do_inmet"], chuva["cemaden"]]).dropna()
@@ -5601,42 +5621,49 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
 
     def dos_raios_recentes(opacidade: float) -> list[pdk.Layer]:
         # Como o Agora da página Raios: acima de raios.LIMITE_DE_PONTOS, em quadradinhos de 0,1°
+        # Com a data e hora escolhidas, os minutos contam até elas
+        minuto = datetime.now(config.FUSO_UTC) if tempo_real else _em_utc(agora)
         try:
-            flashes, ultimo, agora = carregar_raios_recentes(datetime.now(config.FUSO_UTC).strftime("%Y%m%d%H%M"))
+            flashes, ultimo, instante = carregar_raios_recentes(minuto.strftime("%Y%m%d%H%M"),
+                                                                None if tempo_real else minuto)
         except fonte.ErroFonte as erro:
-            avisos.append(f"Não foi possível ler os raios recentes no banco ({erro}).")
+            avisos.append(f"Não foi possível ler os raios no banco ({erro}).")
             return []
-        if ultimo is None or agora - ultimo > ATRASO_ACEITO_DOS_RAIOS:
+        if tempo_real and (ultimo is None or instante - ultimo > ATRASO_ACEITO_DOS_RAIOS):
             desde = (f"desde {ultimo.tz_convert(recorte.fuso):%d/%m %H:%M}" if ultimo is not None
                      else f"há mais de {raios.HORAS_DO_GRAFICO} h")
-            avisos.append(f"O GLM não chega ao banco {desde}: os raios recentes mostram o que chegou até lá.")
+            avisos.append(f"O GLM não chega ao banco {desde}: os raios mostram o que chegou até lá.")
         legendas["raios_recentes"] = camadas.legenda(raios.rotulos_das_idades(),
                                                      f"Raios: {raios.LEGENDA_DO_TEMPO.lower()} desde o flash")
-        pontos = raios.pontos_por_idade(flashes, agora, janela_raios, recorte.fuso)
+        pontos = raios.pontos_por_idade(flashes, instante, janela_raios, recorte.fuso)
+        dos_minutos = (f"raios dos últimos {janela_raios} min" if tempo_real
+                       else f"raios dos {janela_raios} min até {agora:%d/%m %H:%M}")
         if len(pontos) > raios.LIMITE_DE_PONTOS:
-            celulas = raios.celulas_da_janela(raios.em_celulas(flashes, agora), agora, janela_raios, recorte.fuso)
-            resumo.append(f"raios dos últimos {janela_raios} min: {inteiro_br(len(pontos))} flashes, em quadradinhos "
-                          "de 0,1° na cor do mais novo")
+            celulas = raios.celulas_da_janela(raios.em_celulas(flashes, instante), instante, janela_raios, recorte.fuso)
+            resumo.append(f"{dos_minutos}: {inteiro_br(len(pontos))} flashes, em quadradinhos de 0,1° na cor do mais "
+                          "novo")
             return [camadas.quadradinhos(celulas, "raios_recentes_celulas", opacidade)]
-        resumo.append(f"raios dos últimos {janela_raios} min: {inteiro_br(len(pontos))} flashes")
+        resumo.append(f"{dos_minutos}: {inteiro_br(len(pontos))} flashes")
         return [camadas.flashes(pontos, opacidade)]
 
     # Os pontos de cada serviço desenhado, para a ficha do que for clicado. A janela da barra lateral
-    # vale também para eles, contada a partir de agora pela data da observação (pedido de
-    # 26/11/2026): um relato das 07:00 ficaria de fora da janela da chuva, que termina na última hora
-    # do INMET
+    # vale também para eles, contada a partir de agora (ou da data e hora escolhidas) pela data da
+    # observação (pedido de 26/11/2026): um relato das 07:00 ficaria de fora da janela da chuva, que
+    # termina na última hora do INMET
     pontos_dos_servicos: dict[str, pd.DataFrame] = {}
-    inicio_dos_pontos, _ = chuva_calc.janela(pd.Timestamp.now(tz=recorte.fuso), rotulo)
+    inicio_dos_pontos, _ = chuva_calc.janela(agora, rotulo)
+    desde_quando = (f"desde {inicio_dos_pontos:%d/%m %H:%M}" if tempo_real
+                    else f"de {inicio_dos_pontos:%d/%m %H:%M} a {agora:%d/%m %H:%M}")
 
     def do_servico(servico: servicos.Servico, opacidade: float) -> list[pdk.Layer]:
         todos, erro = pontos_do_servico(servico.chave)
         if erro:
             avisos.append(f"{servico.nome}: {erro}. O mapa sai sem eles; a página tenta de novo no próximo minuto.")
             return []
-        pontos = servicos.desde(todos, inicio_dos_pontos)
+        pontos = servicos.desde(todos, inicio_dos_pontos, None if tempo_real else agora)
         pontos_dos_servicos[servico.chave] = pontos
         legendas[servico.chave] = servicos.legenda_dos_tipos(servico, nomes_dos_tipos(servico.chave))
-        resumo.append(f"{inteiro_br(len(pontos))} {servico.plural} observados desde {inicio_dos_pontos:%d/%m %H:%M} "
+        resumo.append(f"{inteiro_br(len(pontos))} {servico.plural} observados {desde_quando} "
                       f"({inteiro_br(len(todos))} no serviço)")
         return [servicos.camada(servico, pontos, opacidade)] if not pontos.empty else []
 
@@ -5693,7 +5720,8 @@ def pagina_camadas() -> None:
     st.title("Mapa de camadas")
     com_raios = fonte.tem_raios()
     st.caption(f"Os produtos do painel como camadas de um SIG, em {config.NOME_UF}: ligue e desligue no quadro "
-               "acima do mapa. Ele se atualiza sozinho a cada minuto."
+               "acima do mapa. Ele se atualiza sozinho a cada minuto; com uma data e hora escolhidas, mostra a "
+               "janela até elas."
                + ("" if com_raios else " Os raios só vêm do banco: lendo das APIs, as camadas deles não aparecem."))
     # A mesma gaveta das outras páginas (pedido de 26/11/2026), com uma lista por grandeza das camadas:
     # a lista é da sessão e vale em todas as páginas; a ficha dos relatos pula as da lista da chuva. Ela

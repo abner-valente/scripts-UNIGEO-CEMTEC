@@ -103,6 +103,22 @@ def test_a_janela_de_tempo_conta_a_partir_de_agora_pela_observacao():
     assert servicos.desde(tabela.iloc[0:0], agora).empty
 
 
+def test_com_a_data_escolhida_a_janela_dos_relatos_termina_nela():
+    # Pedido de 30/11: 6 h até 26/11 04:00 pegam o relato da madrugada, e não o de depois nem o da véspera
+    observado = {nome: int(momento.tz_convert("UTC").timestamp() * 1000) for nome, momento in {
+        "vespera": pd.Timestamp("2026-11-25 13:11", tz=FUSO), "madrugada": pd.Timestamp("2026-11-26 03:05", tz=FUSO),
+        "depois": pd.Timestamp("2026-11-26 04:20", tz=FUSO)}.items()}
+    tabela = servicos.pontos_do_servico(servicos.CICOE, [
+        do_servidor(1, "OUTRA_OCORRENCIA", observado["vespera"]),
+        do_servidor(2, "ALAGAMENTO_INUNDACAO", observado["madrugada"]),
+        do_servidor(3, "INCENDIO", observado["depois"]),
+    ], NOMES, FUSO)
+    fim = pd.Timestamp("2026-11-26 04:00", tz=FUSO)
+
+    assert servicos.desde(tabela, fim - pd.Timedelta(hours=6), fim)["objectid"].tolist() == [2]
+    assert servicos.desde(tabela, fim - pd.Timedelta(hours=96), fim)["objectid"].tolist() == [1, 2]
+
+
 def test_o_icone_e_um_svg_na_cor_do_tipo():
     svg = base64.b64decode(servicos.icone_uri(servicos.CICOE, "INCENDIO").split(",", 1)[1]).decode("utf-8")
 

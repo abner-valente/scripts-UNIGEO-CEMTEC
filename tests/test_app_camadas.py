@@ -1,6 +1,7 @@
 """O mapa de camadas: as peças de pydeck dos mapas navegáveis, as legendas e o quadro que liga, desliga,
 dá a opacidade e empilha as camadas."""
 import json
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
@@ -282,3 +283,28 @@ def test_so_a_camada_ligada_e_construida_com_a_sua_opacidade():
 @pytest.mark.parametrize("valor, marcado", [(True, True), (False, False), (None, False), (np.nan, False)])
 def test_a_marca_do_ver(valor, marcado):
     assert camadas._marcado(valor) is marcado
+
+
+FUSO_MS = "America/Campo_Grande"
+AGORA = pd.Timestamp("2026-11-30 10:42", tz=FUSO_MS)
+
+
+def test_sem_data_escolhida_a_janela_termina_agora():
+    assert camadas.fim_da_janela(None, AGORA) == (AGORA, True)
+
+
+def test_a_data_escolhida_vira_o_fim_da_janela_no_fuso_do_estado():
+    fim, tempo_real = camadas.fim_da_janela(datetime(2026, 11, 20, 15, 0), AGORA)
+
+    assert (fim, tempo_real) == (pd.Timestamp("2026-11-20 15:00", tz=FUSO_MS), False)
+
+
+def test_um_momento_que_ainda_nao_chegou_vale_agora():
+    assert camadas.fim_da_janela(datetime(2026, 11, 30, 23, 0), AGORA) == (AGORA, True)
+
+
+def test_a_hora_que_o_horario_de_verao_pulou_vai_para_a_seguinte():
+    # 04/11/2018: em MS, o relógio pulou da meia-noite para a 01:00
+    fim, _ = camadas.fim_da_janela(datetime(2018, 11, 4, 0, 0), AGORA)
+
+    assert fim == pd.Timestamp("2018-11-04 01:00", tz=FUSO_MS)

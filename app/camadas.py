@@ -244,6 +244,17 @@ def disponiveis(com_raios: bool, catalogo: tuple[Camada, ...] = CATALOGO) -> tup
     return tuple(camada for camada in catalogo if com_raios or not camada.dos_raios)
 
 
+def fim_da_janela(escolhido, agora: pd.Timestamp) -> tuple[pd.Timestamp, bool]:
+    # Onde a janela de tempo termina: na data e hora escolhidas (sem fuso, as de `agora`) ou, com o
+    # campo vazio ou num momento que ainda não chegou, agora. O segundo valor diz se é o tempo real
+    # (pedido de 30/11/2026). Antes de 2019 MS tinha horário de verão: a hora que não existiu vai para a
+    # seguinte e a que se repetiu fica com a segunda
+    if escolhido is None:
+        return agora, True
+    fixo = pd.Timestamp(escolhido).tz_localize(agora.tz, nonexistent="shift_forward", ambiguous=False)
+    return (agora, True) if fixo >= agora else (fixo, False)
+
+
 def quadro_inicial(catalogo: tuple[Camada, ...] = CATALOGO) -> pd.DataFrame:
     return pd.DataFrame([{"Camada": camada.nome, "Ver": camada.ligada} for camada in catalogo],
                         columns=COLUNAS_DO_QUADRO)
