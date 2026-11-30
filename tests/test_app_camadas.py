@@ -227,7 +227,8 @@ def test_o_catalogo_abre_com_a_selecao_da_equipe():
     # A densidade de raios, as variáveis do observado e o risco de fogo abrem desligados, acima da chuva
     desligadas = [camada.nome for camada in camadas.CATALOGO if not camada.ligada]
 
-    assert desligadas == ["Densidade de raios", "Temperatura máxima", "Umidade mínima", "Rajada máxima",
+    assert desligadas == ["Estações (temperatura máxima)", "Estações (umidade mínima)", "Estações (rajada máxima)",
+                          "Densidade de raios", "Temperatura máxima", "Umidade mínima", "Rajada máxima",
                           "Risco de fogo (pior nível)"]
     assert camadas.CATALOGO[-1].nome == "Chuva acumulada"
 
@@ -237,20 +238,23 @@ def test_a_lista_do_botao_vem_em_tres_grupos_na_ordem_do_catalogo():
 
     grupos = {grupo: [camada.chave for camada in dele] for grupo, dele in camadas.por_grupo(catalogo)}
 
-    assert list(grupos) == ["Ocorrências e raios", "Referência", "Superfícies"]
+    assert list(grupos) == ["Ocorrências e raios", "Referência", "Variáveis"]
     assert grupos["Ocorrências e raios"] == ["cicoe", "raios_recentes", "densidade_raios"]
-    assert grupos["Referência"] == ["estacoes_chuva", "limites"]
-    assert grupos["Superfícies"] == ["temperatura_maxima", "umidade_minima", "rajada_maxima", "risco_de_fogo",
-                                     "chuva"]
+    # Os limites ficam sempre no mapa, fora da lista (pedido de 30/11/2026)
+    assert grupos["Referência"] == ["estacoes_chuva", "estacoes_temperatura_maxima", "estacoes_umidade_minima",
+                                    "estacoes_rajada_maxima", "valor_no_ponto"]
+    assert grupos["Variáveis"] == ["temperatura_maxima", "umidade_minima", "rajada_maxima", "risco_de_fogo", "chuva"]
 
 
 def test_sem_os_raios_do_banco_as_camadas_deles_saem_do_catalogo():
     sem_raios = camadas.disponiveis(com_raios=False)
 
-    assert [camada.chave for camada in sem_raios] == ["estacoes_chuva", "limites", "temperatura_maxima",
-                                                      "umidade_minima", "rajada_maxima", "risco_de_fogo", "chuva"]
+    assert [camada.chave for camada in sem_raios] == ["estacoes_chuva", "estacoes_temperatura_maxima",
+                                                      "estacoes_umidade_minima", "estacoes_rajada_maxima", "limites",
+                                                      "valor_no_ponto", "temperatura_maxima", "umidade_minima",
+                                                      "rajada_maxima", "risco_de_fogo", "chuva"]
     assert camadas.disponiveis(com_raios=True) == camadas.CATALOGO
-    assert [grupo for grupo, _ in camadas.por_grupo(sem_raios)] == ["Referência", "Superfícies"]
+    assert [grupo for grupo, _ in camadas.por_grupo(sem_raios)] == ["Referência", "Variáveis"]
 
 
 def chaves(pilha) -> list[str]:
@@ -264,17 +268,33 @@ def ao_abrir() -> set[str]:
 def test_as_camadas_vao_ao_mapa_de_baixo_para_cima():
     pilha = camadas.empilhadas(ao_abrir())
 
-    assert chaves(pilha) == ["chuva", "limites", "estacoes_chuva", "raios_recentes"]
+    assert chaves(pilha) == ["chuva", "valor_no_ponto", "limites", "estacoes_chuva", "raios_recentes"]
     assert all(opacidade == 1.0 for _, opacidade in pilha)
 
 
 def test_desligada_a_camada_sai_do_mapa_e_a_ligada_entra_com_a_opacidade_do_catalogo():
-    ligadas = ao_abrir() - {"raios_recentes", "limites"} | {"densidade_raios"}
+    ligadas = ao_abrir() - {"raios_recentes"} | {"densidade_raios", "estacoes_temperatura_maxima"}
 
     pilha = camadas.empilhadas(ligadas)
 
-    assert chaves(pilha) == ["chuva", "densidade_raios", "estacoes_chuva"]
+    # O balão do mouse fica por cima das variáveis e por baixo da densidade, que tem o seu
+    assert chaves(pilha) == ["chuva", "valor_no_ponto", "densidade_raios", "limites", "estacoes_temperatura_maxima",
+                             "estacoes_chuva"]
     assert dict((camada.chave, opacidade) for camada, opacidade in pilha)["densidade_raios"] == 0.8
+
+
+def test_os_limites_ficam_sempre_no_mapa():
+    assert "limites" in chaves(camadas.empilhadas(set()))
+    assert chaves(camadas.empilhadas({"chuva"})) == ["chuva", "limites"]
+
+
+def test_o_valor_da_estacao_pode_ir_para_outro_lado_do_ponto():
+    escritas = pd.DataFrame({"Longitude": [-54.6], "Latitude": [-20.4], "rotulo": ["31,2 °C"]})
+
+    em_cima, = no_navegador(*camadas.rotulos_dos_valores(escritas))
+    embaixo, = no_navegador(*camadas.rotulos_dos_valores(escritas, deslocamento=[0, 18]))
+
+    assert em_cima["getPixelOffset"] == [0, -18] and embaixo["getPixelOffset"] == [0, 18]
 
 
 def test_uma_chave_que_o_catalogo_nao_tem_e_ignorada():
@@ -321,3 +341,32 @@ def test_a_hora_que_o_horario_de_verao_pulou_vai_para_a_seguinte():
     fim, _ = camadas.fim_da_janela(datetime(2018, 11, 4, 0, 0), AGORA)
 
     assert fim == pd.Timestamp("2018-11-04 01:00", tz=FUSO_MS)
+
+
+def celulas_de(nome: str, valores: list[float], mais_proxima: str) -> pd.DataFrame:
+    # Como interativo.celulas_do_ponto: o valor na primeira linha do balão e a estação na última
+    return pd.DataFrame({"celula": [7, 8], "Longitude": [-54.6, -54.5], "Latitude": [-20.4, -20.4],
+                         "titulo": ["Campo Grande", "Ponto no mapa"],
+                         "detalhe": [f"{nome}: {valor} (interpolado){interativo.QUEBRA}Estação mais próxima: "
+                                     f"{mais_proxima}" for valor in valores]})
+
+
+def test_o_balao_do_mouse_junta_as_variaveis_ligadas():
+    chuva = celulas_de("Chuva 24 h", [26.0, 3.0], "Nhumirim, a 24 km")
+    temperatura = celulas_de("Temperatura máxima", [31.2, 30.0], "Corumbá, a 40 km")
+
+    juntas = camadas.juntar_no_ponto([chuva, temperatura])
+
+    assert list(juntas.columns) == interativo.COLUNAS_DA_CAMADA
+    assert juntas.loc[0, "detalhe"].split(interativo.QUEBRA) == [
+        "Chuva 24 h: 26.0 (interpolado)", "Temperatura máxima: 31.2 (interpolado)",
+        "Estação mais próxima: Nhumirim, a 24 km"]
+    assert juntas["titulo"].tolist() == ["Campo Grande", "Ponto no mapa"]
+
+
+def test_a_grade_do_mouse_e_quase_transparente_e_responde_ao_mouse():
+    camada, = no_navegador(camadas.grade_do_mouse(celulas_de("Chuva 24 h", [1.0, 2.0], "X"), camadas.quadrado(0.05)))
+
+    # Sem id, o clique num ponto vazio não vira escolha do Streamlit, que apagaria as outras camadas
+    assert camada["id"] == "" and camada["pickable"] is True
+    assert camada["getFillColor"][3] == 2 and set(camada["data"][0]) == set(interativo.COLUNAS_DA_CAMADA)

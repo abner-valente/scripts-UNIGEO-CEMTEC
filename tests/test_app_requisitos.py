@@ -116,6 +116,18 @@ def test_todo_cache_resource_tem_teto_de_entradas():
     assert not sem_teto, f"@st.cache_resource sem max_entries: {', '.join(sem_teto)}"
 
 
+def test_as_partes_que_se_atualizam_sozinhas_seguem_fragmentos():
+    # O Agora da página Raios e o corpo do Mapa de camadas se refazem a cada minuto sem refazer a
+    # página. Uma função posta entre o decorador e o corpo levaria o fragmento para ela (aconteceu em
+    # 30/11/2026, com a máscara da data)
+    arvore = ast.parse((RAIZ / "app" / "explorador.py").read_text(encoding="utf-8"))
+
+    fragmentos = {no.name for no in ast.walk(arvore) if isinstance(no, ast.FunctionDef)
+                  for enfeite in no.decorator_list if "fragment" in ast.unparse(enfeite)}
+
+    assert {"raios_agora", "corpo_das_camadas"} <= fragmentos
+
+
 def _do_escopo(funcao: ast.AST):
     # Os nós da própria função, sem descer nas funções, lambdas e classes de dentro (que têm escopo seu)
     fila = list(ast.iter_child_nodes(funcao))

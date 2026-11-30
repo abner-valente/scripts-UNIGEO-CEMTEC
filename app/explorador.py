@@ -5217,8 +5217,12 @@ JANELAS_DAS_CAMADAS = {**{rotulo: rotulo for rotulo in chuva_calc.rotulos() if r
 # Mapas aplicada à janela: a maior das máximas horárias, a menor das mínimas, a maior rajada
 VARIAVEIS_DAS_CAMADAS = {"temperatura_maxima": "Temperatura máxima", "umidade_minima": "Umidade mínima",
                          "rajada_maxima": "Rajada máxima"}
+# As estações de cada variável (pedido de 30/11/2026), com o valor escrito ao lado do ponto: cada uma
+# num lado, para não se cobrirem com as da chuva (em cima) quando várias estão ligadas
+ESTACOES_DAS_VARIAVEIS = {f"estacoes_{chave}": chave for chave in VARIAVEIS_DAS_CAMADAS}
+LADO_DO_VALOR = {"temperatura_maxima": [0, 18], "umidade_minima": [-40, 0], "rajada_maxima": [40, 0]}
 # As camadas que precisam das leituras das estações na janela
-DAS_LEITURAS = {"chuva", "estacoes_chuva", "risco_de_fogo", *VARIAVEIS_DAS_CAMADAS}
+DAS_LEITURAS = {"chuva", "estacoes_chuva", "risco_de_fogo", *VARIAVEIS_DAS_CAMADAS, *ESTACOES_DAS_VARIAVEIS}
 GRANDEZAS_DAS_CAMADAS = ["Chuva", "Temperatura", "Umidade", "Vento", "Risco de Fogo"]
 # O mapa com 82% da largura e a ficha da ocorrência clicada com 18% ao lado; a altura é a de 720 px
 # do protótipo com mais 40% (pedidos de 26/11/2026)
@@ -5449,7 +5453,15 @@ def quadro_do_imovel_nas_camadas(imovel: car.Imovel, chuva: dict | None, legenda
                         uf, conta="Cada célula leva o IDW das estações, o mesmo que pinta o mapa.")
 
 
-@st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
+# No mapa de camadas, a seta ao passar o mouse e a mão só com o botão apertado, arrastando (pedido de
+# 30/11/2026). O deck.gl põe o cursor no estilo do próprio canvas (a mão em todo o mapa, e o dedo em
+# cima do que responde ao mouse); o !important passa por cima
+CURSOR_DO_MAPA_DE_CAMADAS = """<style>
+[class*="st-key-mapa_de_camadas"] canvas { cursor: default !important; }
+[class*="st-key-mapa_de_camadas"] canvas:active { cursor: grabbing !important; }
+</style>"""
+
+
 def mascara_de_hoje(hoje: pd.Timestamp) -> str:
     # O campo da data e hora vazio mostra a data de hoje, em cinza, no lugar de "dd/mm/yyyy" (pedido de
     # 30/11/2026); a hora fica "--:--". É só a máscara: o campo continua vazio, no agora. Os pedaços do
@@ -5461,6 +5473,7 @@ def mascara_de_hoje(hoje: pd.Timestamp) -> str:
         for pedaco, texto in (("day", f"{hoje:%d}"), ("month", f"{hoje:%m}"), ("year", f"{hoje:%Y}"))) + "</style>"
 
 
+@st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
 def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imovel: car.Imovel | None) -> None:
     # Os filtros, as camadas, o mapa e as legendas se refazem sozinhos a cada minuto, pelos raios
     # recentes; mexer neles refaz só este trecho. Cada camada só é carregada se estiver ligada
@@ -5502,12 +5515,13 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                              "e dos municípios.")
     # O botão diz quantas estão ligadas antes de a lista ser desenhada: a conta vem do estado das
     # chaves (o clique já está nele quando o trecho se refaz) ou, na primeira vez, do catálogo
-    ligadas = {camada.chave for camada in catalogo if st.session_state.get(f"camada_{camada.chave}", camada.ligada)}
+    ligadas = {camada.chave for camada in catalogo
+               if not camada.sempre and st.session_state.get(f"camada_{camada.chave}", camada.ligada)}
     with camadas_tela.popover(f"Camadas · {len(ligadas)} ligada{'' if len(ligadas) == 1 else 's'}",
                               icon=":material/layers:", width="stretch",
-                              help="Liga e desliga as camadas do mapa. Os relatos, os raios, as estações e os limites "
-                                   "ficam por cima das superfícies; entre as superfícies, a de cima na lista fica por "
-                                   "cima no mapa."):
+                              help="Liga e desliga as camadas do mapa; os limites do estado e dos municípios ficam "
+                                   "sempre. Os relatos, os raios e as estações ficam por cima das variáveis; entre as "
+                                   "variáveis, a de cima na lista fica por cima no mapa."):
         for grupo, do_grupo in camadas.por_grupo(catalogo):
             st.caption(f"**{grupo}**")
             for camada in do_grupo:
@@ -5577,12 +5591,28 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             return dados
         return dados[(dados["dt_local"] > chuva["comeco"]) & (dados["dt_local"] <= chuva["ate"])]
 
+    calculadas: dict[str, tuple] = {}
+
+    def da_janela(chave: str) -> tuple:
+        # A variável na janela, por estação (as do estado e as vizinhas), sem as da lista das retiradas
+        # dela. A superfície e as estações da variável usam a mesma conta, feita uma vez
+        if chave not in calculadas:
+            variavel = variaveis.por_nome(VARIAVEIS_DAS_CAMADAS[chave])
+            fora = retiradas_da_variavel(variavel.grandeza)
+            valores, apoio = (retiradas.retirar(variaveis.por_estacao(variavel, na_janela(dados)), fora).dropna()
+                              for dados in (chuva["leituras"], chuva["leituras_apoio"]))
+            calculadas[chave] = (variavel, fora, valores, apoio)
+        return calculadas[chave]
+
+    def resumo_da_variavel(variavel: variaveis.Produto, fora: set[str], valores: pd.Series) -> str:
+        # A regra do catálogo, sem o que fala da seta da rajada: aqui não há seta
+        return (f"{variavel.nome.lower()} de {quando} ({variavel.regra.split(';')[0]}), de {estacoes_no_mapa(valores)}"
+                + (f", sem {', '.join(sorted(fora))}" if fora else ""))
+
     def da_variavel(chave: str, opacidade: float) -> list[pdk.Layer]:
-        # A superfície da variável na janela, com as vizinhas na borda, e as estações com o valor no balão
-        variavel = variaveis.por_nome(VARIAVEIS_DAS_CAMADAS[chave])
-        fora = retiradas_da_variavel(variavel.grandeza)
-        valores, apoio = (retiradas.retirar(variaveis.por_estacao(variavel, na_janela(dados)), fora).dropna()
-                          for dados in (chuva["leituras"], chuva["leituras_apoio"]))
+        # A superfície da variável na janela, com as vizinhas na borda. As estações com o valor vêm na
+        # camada delas, em Referência (pedido de 30/11/2026)
+        variavel, fora, valores, apoio = da_janela(chave)
         if len(valores) < config.MIN_ESTACOES_INTERPOLACAO:
             avisos.append(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram {variavel.nome.lower()} "
                           f"em {quando}.")
@@ -5591,15 +5621,45 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         if niveis is not None:
             legendas[chave] = camadas.legenda(camadas.itens_da_faixa(niveis, variavel.paleta, variavel.unidade)[::-1],
                                               f"{variavel.nome} ({variavel.unidade})")
-        # A regra do catálogo, sem o que fala da seta da rajada: aqui não há seta
-        resumo.append(f"{variavel.nome.lower()} de {quando} ({variavel.regra.split(';')[0]}), de "
-                      f"{estacoes_no_mapa(valores)}"
-                      + (f", sem {', '.join(sorted(fora))}" if fora else ""))
+        resumo.append(resumo_da_variavel(variavel, fora, valores))
         imagem = camada_superficie(valores, variavel.nome, quando, uf, niveis, apoio)
+        return [camadas.imagem(imagem, superficie.limites(recorte), id=chave, opacidade=opacidade)]
+
+    def das_estacoes_da_variavel(chave: str, opacidade: float) -> list[pdk.Layer]:
+        # As estações do estado com o valor da variável na janela escrito ao lado (com a unidade, para
+        # não se confundir com a chuva) e no balão
+        variavel, fora, valores, _ = da_janela(chave)
+        if valores.empty:
+            avisos.append(f"Nenhuma estação mediu {variavel.nome.lower()} em {quando}.")
+            return []
+        if chave not in ligadas:   # sem a superfície, a frase da variável vem daqui
+            resumo.append(resumo_da_variavel(variavel, fora, valores))
+        if "estacoes_chuva" not in ligadas:
+            legendas.setdefault("estacoes_chuva", camadas.legenda(LEGENDA_DAS_ESTACOES[:1], "Estações"))
         pontos = interativo.pontos_de_valores(_com_coordenadas(valores, variavel.nome, uf), variavel.nome,
                                               f"{variavel.nome} ({escolha})", variavel.unidade, variavel.decimais)
-        return [camadas.imagem(imagem, superficie.limites(recorte), id=chave, opacidade=opacidade),
-                camadas.estacoes(pontos, id=f"estacoes_{chave}", opacidade=opacidade)]
+        pontos["rotulo"] = pontos["rotulo"] + f" {variavel.unidade}"
+        return [camadas.estacoes(pontos, id=f"estacoes_{chave}", opacidade=opacidade),
+                *camadas.rotulos_dos_valores(pontos, opacidade=opacidade, deslocamento=LADO_DO_VALOR[chave])]
+
+    def do_valor_no_ponto(_opacidade: float) -> list[pdk.Layer]:
+        # O balão do valor interpolado no ponto do mouse, com uma linha para cada variável ligada (a
+        # chuva primeiro), pela mesma conta e pelas mesmas estações da superfície dela
+        tabelas = []
+        if "chuva" in ligadas:
+            valores = pd.concat([chuva["do_inmet"], chuva["cemaden"]]).dropna()
+            if len(valores) >= config.MIN_ESTACOES_INTERPOLACAO:
+                tabelas.append(celulas_do_ponto(valores, chuva["apoio"], produto.nome, quando, uf,
+                                                nome=legenda_da_chuva))
+        for chave in VARIAVEIS_DAS_CAMADAS:
+            if chave in ligadas:
+                variavel, _, valores, apoio = da_janela(chave)
+                if len(valores) >= config.MIN_ESTACOES_INTERPOLACAO:
+                    tabelas.append(celulas_do_ponto(valores, apoio, variavel.nome, quando, uf))
+        tabelas = [tabela for tabela in tabelas if not tabela.empty]
+        if not tabelas:
+            return []
+        return [camadas.grade_do_mouse(camadas.juntar_no_ponto(tabelas), camadas.quadrado(*grade_do_ponto(uf).meio_passo))]
 
     def do_risco(opacidade: float) -> list[pdk.Layer]:
         # A regra 30-30-30 hora a hora, como na página Risco de Fogo, com o pior nível da janela em cada
@@ -5692,6 +5752,9 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         construtores |= {"chuva": da_chuva, "estacoes_chuva": das_estacoes, "risco_de_fogo": do_risco}
         construtores |= {chave: (lambda opacidade, chave=chave: da_variavel(chave, opacidade))
                          for chave in VARIAVEIS_DAS_CAMADAS}
+        construtores |= {da_lista: (lambda opacidade, chave=chave: das_estacoes_da_variavel(chave, opacidade))
+                         for da_lista, chave in ESTACOES_DAS_VARIAVEIS.items()}
+        construtores["valor_no_ponto"] = do_valor_no_ponto
     if janela_raios is not None:
         construtores |= {"densidade_raios": da_densidade, "raios_recentes": dos_raios_recentes}
     # O imóvel do CAR vai por cima de todas as camadas, fora da lista, e o mapa abre nele
@@ -5700,6 +5763,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     deck = camadas.deck(camadas.montar(pilha, construtores) + do_imovel, pdk.ViewState(**visao),
                         st.session_state.get("fundo_interativo", True))
     with mapa_tela:
+        st.html(CURSOR_DO_MAPA_DE_CAMADAS)
         evento = st.pydeck_chart(deck, key=chave_do_mapa("mapa_de_camadas", imovel=imovel),
                                  height=ALTURA_DO_MAPA_DE_CAMADAS, on_select="rerun", selection_mode="single-object")
         if legendas:

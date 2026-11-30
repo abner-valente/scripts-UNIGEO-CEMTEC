@@ -92,29 +92,34 @@ def rotulos(dados: pd.DataFrame, coluna: str, posicao: list[str], deslocamento: 
     puros = {chave: extras.pop(chave) for chave in TEXTOS_PUROS_DO_ROTULO if chave in extras}
     camada = pdk.Layer("TextLayer", data=dados, get_position=posicao, get_text=coluna, get_pixel_offset=deslocamento,
                        **{**ESTILO_DOS_ROTULOS, **extras})
-    # Como a imagem: passados no construtor, a fonte e os textos puros virariam expressões
+    # Como a imagem: passados no construtor, a fonte e os textos puros virariam expressões. Os
+    # caracteres da fonte saem do próprio dado: no padrão, o deck.gl só desenha os do ASCII, e o "°" do
+    # "°C" das estações da temperatura saía em branco (30/11/2026)
     camada.font_family = FONTE_DO_PAINEL
+    camada.character_set = "auto"
     for chave, valor in puros.items():
         setattr(camada, chave, valor)
     return camada
 
 
 def rotulos_dos_valores(escritas: pd.DataFrame, posicao: list[str] | None = None, opacidade: float | None = None,
-                        **extras) -> list[pdk.Layer]:
-    # O número sobre cada estação (a coluna "rotulo" de interativo.pontos_de_valores). Com a coluna
+                        deslocamento: list[int] | None = None, **extras) -> list[pdk.Layer]:
+    # O número sobre cada estação (a coluna "rotulo" de interativo.pontos_de_valores); `deslocamento`
+    # o põe em outro lado do ponto, em pixels (em cima, se não vier). Com a coluna
     # "maior_do_grupo" (a chuva), quem não é o maior do seu grupo de 15 km vem antes, por baixo, com o
     # número em metros: cresce ao aproximar o mapa. O CollisionFilterExtension do deck.gl, que
     # esconderia os números que se encostam, apaga todos no Streamlit 1.64 (testado em 24/11/2026)
     posicao = posicao or ["Longitude", "Latitude"]
+    deslocamento = deslocamento or [0, -18]
     extras = {**_opacidade(opacidade), **extras}
     pilha = []
     if "maior_do_grupo" in escritas:
         maior = escritas["maior_do_grupo"].astype(bool)
-        pilha.append(rotulos(escritas[~maior], "rotulo", posicao, [0, -18], get_size=TAMANHO_DOS_ESCONDIDOS_M,
+        pilha.append(rotulos(escritas[~maior], "rotulo", posicao, deslocamento, get_size=TAMANHO_DOS_ESCONDIDOS_M,
                              size_units="meters", size_min_pixels=0, size_max_pixels=ESTILO_DOS_ROTULOS["get_size"],
                              **extras))
         escritas = escritas[maior]
-    pilha.append(rotulos(escritas, "rotulo", posicao, [0, -18], **extras))
+    pilha.append(rotulos(escritas, "rotulo", posicao, deslocamento, **extras))
     return pilha
 
 
@@ -148,6 +153,31 @@ def quadradinhos(celulas: pd.DataFrame, id: str, opacidade: float | None = None)
 ESTILO_DOS_FLASHES = dict(get_position=["longitude", "latitude"], get_line_color=[40, 40, 40, 200], stroked=True,
                           line_width_min_pixels=0.5, get_radius=1500, radius_min_pixels=2.5, radius_max_pixels=8,
                           pickable=True)
+
+
+def grade_do_mouse(celulas: pd.DataFrame, quadrado: str) -> pdk.Layer:
+    # A grade invisível que responde ao mouse com o balão de cada célula (juntar_no_ponto), como a do
+    # mapa navegável da Chuva. Quase transparente, e não de todo: com alfa zero o deck.gl não a escolhe.
+    # Sem id: o Streamlit guarda o clique pelo id da camada e, com algo escolhido, apaga para 40% as
+    # outras camadas (as estações, os raios) até o clique seguinte. Sem id ele não acha a camada, e o
+    # clique num ponto vazio do mapa não apaga nada (visto no código do Streamlit 1.64, em 30/11/2026)
+    camada = pdk.Layer("PolygonLayer", data=celulas[interativo.COLUNAS_DA_CAMADA], filled=True, stroked=False,
+                       get_fill_color=[*interativo.COR_DO_PONTO_ESCOLHIDO, 2], opacity=0.5, pickable=True,
+                       get_polygon=quadrado)
+    camada.id = ""
+    return camada
+
+
+def juntar_no_ponto(tabelas: list[pd.DataFrame]) -> pd.DataFrame:
+    # As células de várias variáveis (interativo.celulas_do_ponto, todas da mesma grade) num balão só:
+    # a linha do valor interpolado de cada uma, na ordem dada, e a estação mais próxima da primeira
+    base = tabelas[0].set_index("celula")
+    partes = [tabela.set_index("celula")["detalhe"].reindex(base.index).str.split(interativo.QUEBRA)
+              for tabela in tabelas]
+    linhas = pd.concat([parte.str[0] for parte in partes] + [partes[0].str[-1]], axis=1)
+    detalhe = linhas.apply(lambda linha: interativo.QUEBRA.join(texto for texto in linha if isinstance(texto, str)),
+                           axis=1)
+    return base.assign(detalhe=detalhe).reset_index()[interativo.COLUNAS_DA_CAMADA]
 
 
 def flashes(pontos: pd.DataFrame, opacidade: float | None = None) -> pdk.Layer:
@@ -227,8 +257,8 @@ def itens_da_faixa(niveis, paleta: str, unidade: str, quantos: int = 6) -> list[
 # =====================================================
 # A lista do botão "Camadas" (pedido de 30/11/2026, a alternativa C do protótipo) vem em três grupos.
 # Eles só arrumam a lista: a ordem do mapa é a do catálogo
-OCORRENCIAS, REFERENCIA, SUPERFICIES = "Ocorrências e raios", "Referência", "Superfícies"
-GRUPOS = (OCORRENCIAS, REFERENCIA, SUPERFICIES)
+OCORRENCIAS, REFERENCIA, VARIAVEIS = "Ocorrências e raios", "Referência", "Variáveis"
+GRUPOS = (OCORRENCIAS, REFERENCIA, VARIAVEIS)
 
 
 @dataclass(frozen=True)
@@ -238,20 +268,30 @@ class Camada:
     opacidade: int = 100   # %
     ligada: bool = True
     dos_raios: bool = False   # os raios só vêm do banco: com a fonte "apis", a camada não aparece
-    grupo: str = SUPERFICIES
+    grupo: str = VARIAVEIS
     icone: str = "layers"     # um Material Symbol, ao lado do nome na lista
+    sempre: bool = False      # sempre no mapa, fora da lista (os limites, pedido de 30/11/2026)
 
 
 # Na ordem do mapa, de cima para baixo: o que é ponto por cima, o que é superfície por baixo, como se
 # empilha num SIG. A densidade de raios a 80% deixa ver a chuva por baixo. As variáveis do observado e
 # o risco de fogo (pedido de 26/11/2026) ficam acima da chuva: ligados, aparecem por cima dela. Abrem
-# desligados, com a densidade de raios (a seleção da equipe, 27/11/2026)
+# desligados, com a densidade de raios (a seleção da equipe, 27/11/2026). As estações de cada variável
+# (pedido de 30/11/2026) escrevem o valor dela, como as da chuva; os limites ficam sempre no mapa
 CATALOGO = (
     Camada("raios_recentes", "Raios da última hora", dos_raios=True, grupo=OCORRENCIAS, icone="bolt"),
     Camada("estacoes_chuva", "Estações (chuva)", grupo=REFERENCIA, icone="location_on"),
-    Camada("limites", "Limites (estado e municípios)", grupo=REFERENCIA, icone="border_outer"),
+    Camada("estacoes_temperatura_maxima", "Estações (temperatura máxima)", ligada=False, grupo=REFERENCIA,
+           icone="location_on"),
+    Camada("estacoes_umidade_minima", "Estações (umidade mínima)", ligada=False, grupo=REFERENCIA,
+           icone="location_on"),
+    Camada("estacoes_rajada_maxima", "Estações (rajada máxima)", ligada=False, grupo=REFERENCIA, icone="location_on"),
+    Camada("limites", "Limites (estado e municípios)", grupo=REFERENCIA, icone="border_outer", sempre=True),
     Camada("densidade_raios", "Densidade de raios", opacidade=80, ligada=False, dos_raios=True, grupo=OCORRENCIAS,
            icone="grid_on"),
+    # Por cima das variáveis e por baixo do resto: o balão do valor interpolado de cada variável ligada
+    # no ponto do mouse (pedido de 30/11/2026)
+    Camada("valor_no_ponto", "Valor no ponto (mouse)", grupo=REFERENCIA, icone="arrow_selector_tool"),
     Camada("temperatura_maxima", "Temperatura máxima", ligada=False, icone="thermostat"),
     Camada("umidade_minima", "Umidade mínima", ligada=False, icone="humidity_low"),
     Camada("rajada_maxima", "Rajada máxima", ligada=False, icone="air"),
@@ -276,15 +316,17 @@ def fim_da_janela(escolhido, agora: pd.Timestamp) -> tuple[pd.Timestamp, bool]:
 
 
 def por_grupo(catalogo: tuple[Camada, ...] = CATALOGO) -> list[tuple[str, list[Camada]]]:
-    # A lista do botão: os grupos na ordem de GRUPOS e, em cada um, as camadas na ordem do catálogo.
-    # Grupo sem camada (os raios, lendo das APIs) não aparece
-    return [(grupo, dele) for grupo in GRUPOS if (dele := [camada for camada in catalogo if camada.grupo == grupo])]
+    # A lista do botão: os grupos na ordem de GRUPOS e, em cada um, as camadas na ordem do catálogo,
+    # sem as que ficam sempre no mapa. Grupo sem camada (os raios, lendo das APIs) não aparece
+    return [(grupo, dele) for grupo in GRUPOS
+            if (dele := [camada for camada in catalogo if camada.grupo == grupo and not camada.sempre])]
 
 
 def empilhadas(ligadas, catalogo: tuple[Camada, ...] = CATALOGO) -> list[tuple[Camada, float]]:
-    # As camadas ligadas (pela chave), de baixo para cima (a ordem em que o deck.gl desenha: a de cima
-    # no catálogo por último, por cima de todas), com a opacidade do catálogo, de 0 a 1
-    marcadas = [camada for camada in catalogo if camada.chave in set(ligadas)]
+    # As camadas ligadas (pela chave) e as que ficam sempre no mapa, de baixo para cima (a ordem em que
+    # o deck.gl desenha: a de cima no catálogo por último, por cima de todas), com a opacidade do
+    # catálogo, de 0 a 1
+    marcadas = [camada for camada in catalogo if camada.chave in set(ligadas) or camada.sempre]
     return [(camada, camada.opacidade / 100) for camada in reversed(marcadas)]
 
 
