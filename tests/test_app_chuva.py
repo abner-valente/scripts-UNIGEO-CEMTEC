@@ -290,9 +290,11 @@ def test_sem_leituras_a_cascata_do_estado_sai_vazia_e_nao_quebra():
 # =====================================================
 INICIO, HORAS = "2026-11-24 01:00", 96
 COMECO, FIM = instante("2026-11-24 00:00"), instante("2026-11-28 00:00")
-# Estações a ~20-35 km umas das outras, perto de Campo Grande, e uma longe de todas
+# Estações a ~20-35 km umas das outras, perto de Campo Grande, uma a 1 km de A (os dois
+# pluviômetros do CEMADEN em Nioaque), uma a ~80 km de A e uma longe de todas
 LUGARES = pd.DataFrame([("A", -54.62, -20.47), ("B", -54.45, -20.40), ("C", -54.80, -20.55), ("D", -54.60, -20.70),
-                        ("LONGE", -57.65, -19.01)], columns=["Estação", "Longitude", "Latitude"])
+                        ("GEMEA", -54.625, -20.465), ("A_80_KM", -55.38, -20.47), ("LONGE", -57.65, -19.01)],
+                       columns=["Estação", "Longitude", "Latitude"])
 
 
 def rede(*estacoes) -> pd.DataFrame:
@@ -360,12 +362,25 @@ def test_sai_o_zero_com_as_vizinhas_molhadas():
 
     motivos = chuva.invalidas([leituras_], COMECO, FIM, LUGARES)
 
-    # As vizinhas de A somam 19,2, 14,4 e 0 mm: a mediana, 14 mm. A de D tem as mesmas três
-    assert motivos == {"A": "0,0 mm com as vizinhas em 14 mm", "D": "0,0 mm com as vizinhas em 14 mm"}
+    # As vizinhas de A somam 19,2, 14,4 e 0 mm: duas de três choveram. As de D são as mesmas três
+    assert motivos == {"A": "0,0 mm, e 2 de 3 vizinhas a até 100 km choveram",
+                       "D": "0,0 mm, e 2 de 3 vizinhas a até 100 km choveram"}
+
+
+def test_sai_o_zero_sem_vizinha_a_50_km_e_o_par_que_zera_junto():
+    # Corumbá (Faz. Xaraes): a vizinha mais perto a 66 km. Nioaque: dois pluviômetros a 1 km, zerados
+    sem_vizinha_perto = rede(com_buracos("A_80_KM", 0, 0.0), com_buracos("A", 0, 0.02), com_buracos("C", 0, 0.1))
+    par = rede(com_buracos("A", 0, 0.0), com_buracos("GEMEA", 0, 0.0), com_buracos("B", 0, 0.5),
+               com_buracos("C", 0, 0.1))
+
+    assert chuva.invalidas([sem_vizinha_perto], COMECO, FIM, LUGARES) == {
+        "A_80_KM": "0,0 mm, e 2 de 2 vizinhas a até 100 km choveram"}
+    assert set(chuva.invalidas([par], COMECO, FIM, LUGARES)) == {"A", "GEMEA"}
 
 
 def test_fica_o_zero_com_as_vizinhas_secas_ou_sem_vizinhas_que_bastem():
-    secas = rede(com_buracos("A", 0, 0.0), com_buracos("B", 0, 0.05), com_buracos("C", 0, 0.0))
+    # Em `secas`, B somou 0,5 mm (menos de 1 mm) e C, zero: nenhuma vizinha de A choveu
+    secas = rede(com_buracos("A", 0, 0.0), com_buracos("B", 0, 0.005), com_buracos("C", 0, 0.0))
     so_uma = rede(com_buracos("A", 0, 0.0), com_buracos("B", 0, 1.0))
     longe = rede(com_buracos("LONGE", 0, 0.0), com_buracos("B", 0, 1.0), com_buracos("C", 0, 1.0))
 
@@ -388,7 +403,15 @@ def test_as_redes_contam_as_horas_separadas_e_as_vizinhas_juntas():
     cemaden = rede(com_buracos("B", 48, 0.5), com_buracos("C", 48, 0.5))
 
     assert chuva.invalidas([inmet, cemaden], COMECO, FIM, LUGARES) == {
-        "A": "0,0 mm com as vizinhas em 24 mm", "D": "0,0 mm com as vizinhas em 24 mm"}
+        "A": "0,0 mm, e 2 de 3 vizinhas a até 100 km choveram",
+        "D": "0,0 mm, e 2 de 3 vizinhas a até 100 km choveram"}
+
+
+def test_uma_vizinha_com_chuva_em_tres_nao_basta():
+    leituras_ = rede(com_buracos("A", 0, 0.0), com_buracos("B", 0, 0.5), com_buracos("C", 0, 0.0),
+                     com_buracos("D", 0, 0.005))
+
+    assert "A" not in chuva.invalidas([leituras_], COMECO, FIM, LUGARES)
 
 
 def test_sem_leitura_na_janela_ninguem_sai():
