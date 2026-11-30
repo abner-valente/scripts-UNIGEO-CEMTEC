@@ -605,8 +605,9 @@ REGRA_DA_CHUVA = (f"Nas janelas de 96 h e mensal, sai sozinha do mapa e da inter
 
 REGRA_DA_CHUVA_NO_CICOE = (f"Nas janelas de 96 h e 30 dias, sai sozinha da chuva do mapa e da ficha dos relatos a "
                            f"estação que mandou leitura em menos de {chuva_calc.FRACAO_MINIMA:.0%} das horas (o zero "
-                           f"conta como leitura), ou que somou 0,0 mm com as vizinhas a até "
-                           f"{chuva_calc.RAIO_DAS_VIZINHAS_KM:.0f} km somando {chuva_calc.CHUVA_DAS_VIZINHAS_MM:.0f} mm "
+                           f"conta como leitura), ou que somou 0,0 mm enquanto pelo menos "
+                           f"{'/'.join(map(str, chuva_calc.VIZINHAS_COM_CHUVA))} das vizinhas a até "
+                           f"{chuva_calc.RAIO_DAS_VIZINHAS_KM:.0f} km mediram {chuva_calc.CHUVA_DAS_VIZINHAS_MM:.0f} mm "
                            "ou mais.")
 
 

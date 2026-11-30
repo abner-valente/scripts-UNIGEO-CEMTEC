@@ -63,9 +63,9 @@ O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como
 Pedido da equipe (27/11/2026): algumas estações mandam chuva errada, como 0,0 mm, e o CICOE é para o público, que não tira estação na mão. Nas janelas de **96 h e mensal** da página **Chuva**, e de **96 h e 30 dias** do **Mapa de camadas**, sai sozinha do mapa e da interpolação da chuva a estação (do estado, vizinha ou do CEMADEN) que:
 
 - mandou leitura em **menos de 90% das horas** da janela. O zero conta como leitura, porque é a hora sem chuva; só contam as horas que pelo menos metade da rede já mandou, para a hora que ainda está chegando e um buraco da rede inteira não tirarem ninguém;
-- ou **somou 0,0 mm com as vizinhas a até 50 km somando 10 mm ou mais** (a mediana delas, com pelo menos duas): o sensor parado em zero.
+- ou **somou 0,0 mm enquanto pelo menos 2/3 das vizinhas a até 100 km mediram 1 mm ou mais** (com pelo menos duas vizinhas): o sensor parado em zero. A primeira versão (a mediana das vizinhas a até 50 km com 10 mm ou mais) deixava passar a estação sem vizinha a 50 km e os dois pluviômetros vizinhos que zeram juntos; a equipe escolheu esta em 30/11/2026.
 
-As que saem vão para o botão **"Estações retiradas"**, numa seção "Pela regra da chuva" com o motivo de cada uma ("leitura em 85% das horas", "0,0 mm com as vizinhas em 38 mm"), e o botão ganha o **⚠️**. A nota embaixo do mapa as lista. Na página Chuva elas continuam nas barras e nos gráficos, como as retiradas à mão; no Mapa de camadas, a chuva da ficha dos relatos também as pula. Com os dados de 20 a 27/11/2026, saíam ~30 estações em 96 h e 16 no mensal.
+As que saem vão para o botão **"Estações retiradas"**, numa seção "Pela regra da chuva" com o motivo de cada uma ("leitura em 85% das horas", "0,0 mm, e 4 de 5 vizinhas a até 100 km choveram"), e o botão ganha o **⚠️**. A nota embaixo do mapa as lista. Na página Chuva elas continuam nas barras e nos gráficos, como as retiradas à mão; no Mapa de camadas, a chuva da ficha dos relatos também as pula. Com os dados de 20 a 27/11/2026, saíam ~30 estações em 96 h e 16 no mensal.
 
 ### Mudou: os raios um a um na página Raios
 
