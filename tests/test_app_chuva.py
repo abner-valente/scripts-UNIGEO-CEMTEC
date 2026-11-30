@@ -414,6 +414,24 @@ def test_uma_vizinha_com_chuva_em_tres_nao_basta():
     assert "A" not in chuva.invalidas([leituras_], COMECO, FIM, LUGARES)
 
 
+def test_a_gaveta_separa_por_estado_e_por_rede():
+    motivos = {"Lins": "leitura em 38% das horas", "Corumba (Faz. Xaraes)": "0,0 mm, e 5 de 5 vizinhas",
+               "CEMADEN · Nioaque (G2)": "0,0 mm, e 11 de 12 vizinhas", "Cuiaba": "leitura em 84% das horas",
+               "Aquidauana": "leitura em 70% das horas", "Sem cadastro": "leitura em 10% das horas"}
+    cadastro = pd.DataFrame([("Lins", "SP", "INMET"), ("Corumba (Faz. Xaraes)", "MS", "INMET"),
+                             ("CEMADEN · Nioaque (G2)", "MS", "CEMADEN"), ("Cuiaba", "MT", "INMET"),
+                             ("Aquidauana", "MS", "INMET")], columns=["Estação", "SG_ESTADO", "rede"])
+
+    grupos = chuva.por_estado_e_rede(motivos, cadastro, "MS")
+
+    # O estado do painel primeiro, os outros pela sigla, e quem não está no cadastro no fim
+    assert [estado for estado, _ in grupos] == ["MS", "MT", "SP", ""]
+    assert grupos[0][1] == [("INMET", [("Aquidauana", "leitura em 70% das horas"),
+                                       ("Corumba (Faz. Xaraes)", "0,0 mm, e 5 de 5 vizinhas")]),
+                            ("CEMADEN", [("CEMADEN · Nioaque (G2)", "0,0 mm, e 11 de 12 vizinhas")])]
+    assert grupos[-1][1] == [("INMET", [("Sem cadastro", "leitura em 10% das horas")])]
+
+
 def test_sem_leitura_na_janela_ninguem_sai():
     assert chuva.invalidas([leituras("A", INICIO, 0, []), pd.DataFrame(columns=["Estação", "dt_local"])],
                            COMECO, FIM, LUGARES) == {}
