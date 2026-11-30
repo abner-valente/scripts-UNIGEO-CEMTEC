@@ -104,7 +104,8 @@ def por_chave(chave: str, servicos: tuple[Servico, ...] = SERVICOS) -> Servico:
 
 
 def camadas_dos_servicos(servicos: tuple[Servico, ...] = SERVICOS) -> tuple[camadas.Camada, ...]:
-    return tuple(camadas.Camada(servico.chave, servico.nome) for servico in servicos)
+    return tuple(camadas.Camada(servico.chave, servico.nome, grupo=camadas.OCORRENCIAS, icone="campaign")
+                 for servico in servicos)
 
 
 def cor_e_desenho(servico: Servico, tipo: str) -> tuple[str, str]:

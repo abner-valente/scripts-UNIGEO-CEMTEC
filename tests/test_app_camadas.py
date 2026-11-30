@@ -8,7 +8,7 @@ import pandas as pd
 import pydeck as pdk
 import pytest
 
-from app import camadas, interativo, superficie
+from app import camadas, interativo, servicos, superficie
 
 VISAO = pdk.ViewState(latitude=-20.5, longitude=-54.6, zoom=5.5)
 
@@ -208,17 +208,25 @@ def test_a_escala_que_comeca_no_zero_nao_tem_o_branco():
                                               "acima de 1,5 flashes/km²"]
 
 
-def test_o_quadro_abre_com_o_catalogo_de_cima_para_baixo():
-    quadro = camadas.quadro_inicial()
+def test_o_catalogo_abre_com_a_selecao_da_equipe():
+    # A densidade de raios, as variáveis do observado e o risco de fogo abrem desligados, acima da chuva
+    desligadas = [camada.nome for camada in camadas.CATALOGO if not camada.ligada]
 
-    assert list(quadro.columns) == ["Camada", "Ver"]
-    assert quadro["Camada"].tolist() == [camada.nome for camada in camadas.CATALOGO]
-    # A seleção da equipe: a densidade de raios, as variáveis do observado e o risco de fogo abrem
-    # desligados, acima da chuva
-    desligadas = ["Densidade de raios", "Temperatura máxima", "Umidade mínima", "Rajada máxima",
-                  "Risco de fogo (pior nível)"]
-    assert quadro.loc[~quadro["Ver"], "Camada"].tolist() == desligadas
-    assert quadro["Camada"].tolist().index("Chuva acumulada") == len(quadro) - 1
+    assert desligadas == ["Densidade de raios", "Temperatura máxima", "Umidade mínima", "Rajada máxima",
+                          "Risco de fogo (pior nível)"]
+    assert camadas.CATALOGO[-1].nome == "Chuva acumulada"
+
+
+def test_a_lista_do_botao_vem_em_tres_grupos_na_ordem_do_catalogo():
+    catalogo = servicos.camadas_dos_servicos() + camadas.CATALOGO
+
+    grupos = {grupo: [camada.chave for camada in dele] for grupo, dele in camadas.por_grupo(catalogo)}
+
+    assert list(grupos) == ["Ocorrências e raios", "Referência", "Superfícies"]
+    assert grupos["Ocorrências e raios"] == ["cicoe", "raios_recentes", "densidade_raios"]
+    assert grupos["Referência"] == ["estacoes_chuva", "limites"]
+    assert grupos["Superfícies"] == ["temperatura_maxima", "umidade_minima", "rajada_maxima", "risco_de_fogo",
+                                     "chuva"]
 
 
 def test_sem_os_raios_do_banco_as_camadas_deles_saem_do_catalogo():
@@ -227,37 +235,35 @@ def test_sem_os_raios_do_banco_as_camadas_deles_saem_do_catalogo():
     assert [camada.chave for camada in sem_raios] == ["estacoes_chuva", "limites", "temperatura_maxima",
                                                       "umidade_minima", "rajada_maxima", "risco_de_fogo", "chuva"]
     assert camadas.disponiveis(com_raios=True) == camadas.CATALOGO
-    assert len(camadas.quadro_inicial(sem_raios)) == 7
+    assert [grupo for grupo, _ in camadas.por_grupo(sem_raios)] == ["Referência", "Superfícies"]
 
 
 def chaves(pilha) -> list[str]:
     return [camada.chave for camada, _ in pilha]
 
 
+def ao_abrir() -> set[str]:
+    return {camada.chave for camada in camadas.CATALOGO if camada.ligada}
+
+
 def test_as_camadas_vao_ao_mapa_de_baixo_para_cima():
-    pilha = camadas.empilhadas(camadas.quadro_inicial())
+    pilha = camadas.empilhadas(ao_abrir())
 
     assert chaves(pilha) == ["chuva", "limites", "estacoes_chuva", "raios_recentes"]
     assert all(opacidade == 1.0 for _, opacidade in pilha)
 
 
-def test_desmarcada_a_camada_sai_do_mapa_e_a_marcada_entra_com_a_opacidade_do_catalogo():
-    # Como a tabela do Streamlit devolve uma marca apagada: vazia
-    quadro = camadas.quadro_inicial().astype({"Ver": object}).set_index("Camada")
-    quadro.loc["Raios da última hora", "Ver"] = False
-    quadro.loc["Limites (estado e municípios)", "Ver"] = None
-    quadro.loc["Densidade de raios", "Ver"] = True
+def test_desligada_a_camada_sai_do_mapa_e_a_ligada_entra_com_a_opacidade_do_catalogo():
+    ligadas = ao_abrir() - {"raios_recentes", "limites"} | {"densidade_raios"}
 
-    pilha = camadas.empilhadas(quadro.reset_index())
+    pilha = camadas.empilhadas(ligadas)
 
     assert chaves(pilha) == ["chuva", "densidade_raios", "estacoes_chuva"]
     assert dict((camada.chave, opacidade) for camada, opacidade in pilha)["densidade_raios"] == 0.8
 
 
-def test_um_nome_que_o_catalogo_nao_tem_e_ignorado():
-    quadro = pd.concat([camadas.quadro_inicial(), pd.DataFrame([{"Camada": "Outra", "Ver": True}])])
-
-    assert "Outra" not in [camada.nome for camada, _ in camadas.empilhadas(quadro)]
+def test_uma_chave_que_o_catalogo_nao_tem_e_ignorada():
+    assert "outra" not in chaves(camadas.empilhadas(ao_abrir() | {"outra"}))
 
 
 def test_so_a_camada_ligada_e_construida_com_a_sua_opacidade():
@@ -269,20 +275,12 @@ def test_so_a_camada_ligada_e_construida_com_a_sua_opacidade():
             return [f"{chave}_1", f"{chave}_2"] if chave == "limites" else [chave]
         return construir
 
-    quadro = camadas.quadro_inicial().set_index("Camada")
-    quadro.loc["Chuva acumulada", "Ver"] = False
-    quadro.loc["Densidade de raios", "Ver"] = True
-    pilha = camadas.empilhadas(quadro.reset_index())
+    pilha = camadas.empilhadas(ao_abrir() - {"chuva"} | {"densidade_raios"})
 
     montadas = camadas.montar(pilha, {chave: construtor(chave) for chave in ("chuva", "densidade_raios", "limites")})
 
     assert montadas == ["densidade_raios", "limites_1", "limites_2"]   # de baixo para cima; sem construtor, fora
     assert chamadas == [("densidade_raios", 0.8), ("limites", 1.0)]    # a chuva desligada nem foi construída
-
-
-@pytest.mark.parametrize("valor, marcado", [(True, True), (False, False), (None, False), (np.nan, False)])
-def test_a_marca_do_ver(valor, marcado):
-    assert camadas._marcado(valor) is marcado
 
 
 FUSO_MS = "America/Campo_Grande"

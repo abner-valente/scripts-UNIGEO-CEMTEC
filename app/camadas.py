@@ -1,9 +1,9 @@
 """O mapa de camadas: os produtos do painel empilhados como num SIG, e as peças de pydeck que os mapas
 navegáveis dividem.
 
-Cada item do catálogo é uma ou mais camadas do deck.gl com um nome só no quadro: ligar e desligar
-valem para o item inteiro. A ordem e a opacidade são as do catálogo: a camada de cima no quadro fica
-por cima no mapa, como no painel de camadas do QGIS. As peças (os limites, as estações, a imagem da superfície, os quadradinhos dos raios) são as
+Cada item do catálogo é uma ou mais camadas do deck.gl com um nome só na lista do botão "Camadas":
+ligar e desligar valem para o item inteiro. A ordem e a opacidade são as do catálogo: a camada de cima
+no catálogo fica por cima no mapa, como no painel de camadas do QGIS. As peças (os limites, as estações, a imagem da superfície, os quadradinhos dos raios) são as
 mesmas dos Mapas, da Chuva e dos Raios: uma camada desenhada num lugar sai igual no outro.
 
 Sem tela: o que é Streamlit fica no explorador.
@@ -210,34 +210,41 @@ def itens_da_faixa(niveis, paleta: str, unidade: str, quantos: int = 6) -> list[
 
 
 # =====================================================
-# O CATÁLOGO E O QUADRO DE CAMADAS
+# O CATÁLOGO E A LISTA DE CAMADAS
 # =====================================================
+# A lista do botão "Camadas" (pedido de 30/11/2026, a alternativa C do protótipo) vem em três grupos.
+# Eles só arrumam a lista: a ordem do mapa é a do catálogo
+OCORRENCIAS, REFERENCIA, SUPERFICIES = "Ocorrências e raios", "Referência", "Superfícies"
+GRUPOS = (OCORRENCIAS, REFERENCIA, SUPERFICIES)
+
+
 @dataclass(frozen=True)
 class Camada:
     chave: str
-    nome: str            # o que o quadro mostra
+    nome: str            # o que a lista mostra
     opacidade: int = 100   # %
     ligada: bool = True
     dos_raios: bool = False   # os raios só vêm do banco: com a fonte "apis", a camada não aparece
+    grupo: str = SUPERFICIES
+    icone: str = "layers"     # um Material Symbol, ao lado do nome na lista
 
 
-# Na ordem do quadro e do mapa, de cima para baixo: o que é ponto por cima, o que é superfície por
-# baixo, como se empilha num SIG. A densidade de raios a 80% deixa ver a chuva por baixo. As variáveis
-# do observado e o risco de fogo (pedido de 26/11/2026) ficam acima da chuva: ligados, aparecem por
-# cima dela. Abrem desligados, com a densidade de raios (a seleção da equipe, 27/11/2026)
+# Na ordem do mapa, de cima para baixo: o que é ponto por cima, o que é superfície por baixo, como se
+# empilha num SIG. A densidade de raios a 80% deixa ver a chuva por baixo. As variáveis do observado e
+# o risco de fogo (pedido de 26/11/2026) ficam acima da chuva: ligados, aparecem por cima dela. Abrem
+# desligados, com a densidade de raios (a seleção da equipe, 27/11/2026)
 CATALOGO = (
-    Camada("raios_recentes", "Raios da última hora", dos_raios=True),
-    Camada("estacoes_chuva", "Estações (chuva)"),
-    Camada("limites", "Limites (estado e municípios)"),
-    Camada("densidade_raios", "Densidade de raios", opacidade=80, ligada=False, dos_raios=True),
-    Camada("temperatura_maxima", "Temperatura máxima", ligada=False),
-    Camada("umidade_minima", "Umidade mínima", ligada=False),
-    Camada("rajada_maxima", "Rajada máxima", ligada=False),
-    Camada("risco_de_fogo", "Risco de fogo (pior nível)", ligada=False),
-    Camada("chuva", "Chuva acumulada"),
+    Camada("raios_recentes", "Raios da última hora", dos_raios=True, grupo=OCORRENCIAS, icone="bolt"),
+    Camada("estacoes_chuva", "Estações (chuva)", grupo=REFERENCIA, icone="location_on"),
+    Camada("limites", "Limites (estado e municípios)", grupo=REFERENCIA, icone="border_outer"),
+    Camada("densidade_raios", "Densidade de raios", opacidade=80, ligada=False, dos_raios=True, grupo=OCORRENCIAS,
+           icone="grid_on"),
+    Camada("temperatura_maxima", "Temperatura máxima", ligada=False, icone="thermostat"),
+    Camada("umidade_minima", "Umidade mínima", ligada=False, icone="humidity_low"),
+    Camada("rajada_maxima", "Rajada máxima", ligada=False, icone="air"),
+    Camada("risco_de_fogo", "Risco de fogo (pior nível)", ligada=False, icone="local_fire_department"),
+    Camada("chuva", "Chuva acumulada", icone="rainy"),
 )
-# A Opacidade e a Ordem saíram do quadro em 27/11/2026, a pedido da equipe: ficaram só as camadas
-COLUNAS_DO_QUADRO = ["Camada", "Ver"]
 
 
 def disponiveis(com_raios: bool, catalogo: tuple[Camada, ...] = CATALOGO) -> tuple[Camada, ...]:
@@ -255,21 +262,16 @@ def fim_da_janela(escolhido, agora: pd.Timestamp) -> tuple[pd.Timestamp, bool]:
     return (agora, True) if fixo >= agora else (fixo, False)
 
 
-def quadro_inicial(catalogo: tuple[Camada, ...] = CATALOGO) -> pd.DataFrame:
-    return pd.DataFrame([{"Camada": camada.nome, "Ver": camada.ligada} for camada in catalogo],
-                        columns=COLUNAS_DO_QUADRO)
+def por_grupo(catalogo: tuple[Camada, ...] = CATALOGO) -> list[tuple[str, list[Camada]]]:
+    # A lista do botão: os grupos na ordem de GRUPOS e, em cada um, as camadas na ordem do catálogo.
+    # Grupo sem camada (os raios, lendo das APIs) não aparece
+    return [(grupo, dele) for grupo in GRUPOS if (dele := [camada for camada in catalogo if camada.grupo == grupo])]
 
 
-def _marcado(valor) -> bool:
-    return bool(valor) if pd.notna(valor) else False
-
-
-def empilhadas(quadro: pd.DataFrame, catalogo: tuple[Camada, ...] = CATALOGO) -> list[tuple[Camada, float]]:
-    # As camadas marcadas no quadro, de baixo para cima (a ordem em que o deck.gl desenha: a de cima
-    # no quadro por último, por cima de todas), com a opacidade do catálogo, de 0 a 1
-    por_nome = {camada.nome: camada for camada in catalogo}
-    marcadas = [por_nome[linha.Camada] for linha in quadro.itertuples(index=False)
-                if linha.Camada in por_nome and _marcado(linha.Ver)]
+def empilhadas(ligadas, catalogo: tuple[Camada, ...] = CATALOGO) -> list[tuple[Camada, float]]:
+    # As camadas ligadas (pela chave), de baixo para cima (a ordem em que o deck.gl desenha: a de cima
+    # no catálogo por último, por cima de todas), com a opacidade do catálogo, de 0 a 1
+    marcadas = [camada for camada in catalogo if camada.chave in set(ligadas)]
     return [(camada, camada.opacidade / 100) for camada in reversed(marcadas)]
 
 

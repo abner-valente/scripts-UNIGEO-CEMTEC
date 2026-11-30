@@ -5223,8 +5223,9 @@ GRANDEZAS_DAS_CAMADAS = ["Chuva", "Temperatura", "Umidade", "Vento", "Risco de F
 # O mapa com 82% da largura e a ficha da ocorrência clicada com 18% ao lado; a altura é a de 720 px
 # do protótipo com mais 40% (pedidos de 26/11/2026)
 PROPORCAO_DO_MAPA_DE_CAMADAS = [0.82, 0.18]
-# A faixa acima do mapa: os filtros de tempo à esquerda e o quadro de camadas à direita
-PROPORCAO_DOS_CONTROLES = [0.4, 0.6]
+# A linha acima do mapa (pedido de 30/11/2026): a data e hora, a janela de tempo, os raios, o mapa de
+# fundo e o botão "Camadas"
+PROPORCAO_DOS_CONTROLES = [1.3, 1, 1.3, 0.9, 0.9]
 ALTURA_DO_MAPA_DE_CAMADAS = 1008
 LEGENDA_DAS_ESTACOES = [("rgb({}, {}, {})".format(*interativo.COR_DA_ESTACAO[:3]), "Estação do INMET"),
                         ("rgb({}, {}, {})".format(*interativo.COR_DO_CEMADEN), "Pluviômetro do CEMADEN")]
@@ -5446,57 +5447,58 @@ def quadro_do_imovel_nas_camadas(imovel: car.Imovel, chuva: dict | None, legenda
 
 @st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
 def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imovel: car.Imovel | None) -> None:
-    # Os filtros, o quadro, o mapa e as legendas se refazem sozinhos a cada minuto, pelos raios
+    # Os filtros, as camadas, o mapa e as legendas se refazem sozinhos a cada minuto, pelos raios
     # recentes; mexer neles refaz só este trecho. Cada camada só é carregada se estiver ligada
-    # (camadas.montar). Pedidos de 26/11/2026: os filtros e o quadro numa faixa acima do mapa, como na
-    # página Raios; ao lado do mapa, só a ficha da ocorrência clicada; embaixo, as legendas lado a lado
+    # (camadas.montar). Pedidos de 26/11/2026: ao lado do mapa, só a ficha da ocorrência clicada;
+    # embaixo, as legendas lado a lado. De 30/11/2026: os filtros numa linha só acima do mapa e, no
+    # lugar do quadro de camadas, o botão "Camadas" com a lista (a alternativa C do protótipo)
     uf = config.UF
     recorte = config.recorte_de(uf)
     # A gaveta das retiradas flutua por cima da página; ela sai depois da chuva da janela escolhida,
     # com as que a regra da chuva tirar, mas aqui no começo
     lugar_da_gaveta = st.container()
-    filtros_tela, quadro_tela = st.columns(PROPORCAO_DOS_CONTROLES, gap="large")
-    with filtros_tela:
-        # A data e hora (pedido de 30/11/2026): vazia, é o agora, que se atualiza sozinho
-        momento_tela, janela_tela = st.columns(2)
-        escolhido = momento_tela.datetime_input(
-            "Data e hora", value=None, step=timedelta(hours=1), format="DD/MM/YYYY", key="momento_camadas",
-            help="Para pesquisar um evento: a janela de tempo" + (" e os raios terminam" if com_raios else " termina")
-                 + " na data e hora escolhidas. Vazio, o mapa fica no agora e se atualiza sozinho a cada minuto.")
-        escolha = janela_tela.selectbox(
-            "Janela de tempo", list(JANELAS_DAS_CAMADAS), index=list(JANELAS_DAS_CAMADAS).index("24 h"),
-            key="janela_camadas",
-            help="A chuva" + (" e a densidade de raios contam" if com_raios else " conta")
-                 + " para trás a partir da última hora com leitura do INMET; os relatos do CICOE, a partir de agora, "
-                   "pela data e horário da observação. Com a data e hora escolhidas, tudo conta a partir delas. Os "
-                   "30 dias são as últimas 720 h, e não o mês do calendário, como o Mensal da página Chuva.")
-        rotulo = JANELAS_DAS_CAMADAS[escolha]
-        agora, tempo_real = camadas.fim_da_janela(escolhido, pd.Timestamp.now(tz=recorte.fuso))
-        janela_raios = None
-        if com_raios:
-            janela_raios = st.segmented_control(
-                "Raios", raios.JANELAS_DO_AGORA, default=raios.JANELAS_DO_AGORA[-1],
-                format_func=lambda minutos: f"{minutos} min", key="raios_camadas",
-                help="Os flashes dos últimos minutos até a data e hora escolhidas, ou até agora com o campo vazio, "
-                     "com a cor pela idade.") or raios.JANELAS_DO_AGORA[-1]
-        st.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
-                    help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado e "
-                         "dos municípios.")
-        st.caption("No quadro ao lado, marque **Ver** para ligar ou desligar a camada. A de cima no quadro fica "
-                   "por cima no mapa, como no QGIS.")
-    with quadro_tela:
-        quadro = st.data_editor(
-            camadas.quadro_inicial(catalogo), key="quadro_de_camadas", hide_index=True, width="stretch",
-            disabled=["Camada"],
-            column_config={
-                "Camada": st.column_config.TextColumn(width="medium"),
-                "Ver": st.column_config.CheckboxColumn(width="small"),
-            })
+    momento_tela, janela_tela, raios_tela, fundo_tela, camadas_tela = st.columns(PROPORCAO_DOS_CONTROLES,
+                                                                                  vertical_alignment="bottom")
+    # A data e hora (pedido de 30/11/2026): vazia, é o agora, que se atualiza sozinho
+    escolhido = momento_tela.datetime_input(
+        "Data e hora", value=None, step=timedelta(hours=1), format="DD/MM/YYYY", key="momento_camadas",
+        help="Para pesquisar um evento: a janela de tempo" + (" e os raios terminam" if com_raios else " termina")
+             + " na data e hora escolhidas. Vazio, o mapa fica no agora e se atualiza sozinho a cada minuto.")
+    escolha = janela_tela.selectbox(
+        "Janela de tempo", list(JANELAS_DAS_CAMADAS), index=list(JANELAS_DAS_CAMADAS).index("24 h"),
+        key="janela_camadas",
+        help="A chuva" + (" e a densidade de raios contam" if com_raios else " conta")
+             + " para trás a partir da última hora com leitura do INMET; os relatos do CICOE, a partir de agora, "
+               "pela data e horário da observação. Com a data e hora escolhidas, tudo conta a partir delas. Os "
+               "30 dias são as últimas 720 h, e não o mês do calendário, como o Mensal da página Chuva.")
+    rotulo = JANELAS_DAS_CAMADAS[escolha]
+    agora, tempo_real = camadas.fim_da_janela(escolhido, pd.Timestamp.now(tz=recorte.fuso))
+    janela_raios = None
+    if com_raios:
+        janela_raios = raios_tela.segmented_control(
+            "Raios", raios.JANELAS_DO_AGORA, default=raios.JANELAS_DO_AGORA[-1],
+            format_func=lambda minutos: f"{minutos} min", key="raios_camadas",
+            help="Os flashes dos últimos minutos até a data e hora escolhidas, ou até agora com o campo vazio, "
+                 "com a cor pela idade.") or raios.JANELAS_DO_AGORA[-1]
+    fundo_tela.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
+                        help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado "
+                             "e dos municípios.")
+    # O botão diz quantas estão ligadas antes de a lista ser desenhada: a conta vem do estado das
+    # chaves (o clique já está nele quando o trecho se refaz) ou, na primeira vez, do catálogo
+    ligadas = {camada.chave for camada in catalogo if st.session_state.get(f"camada_{camada.chave}", camada.ligada)}
+    with camadas_tela.popover(f"Camadas · {len(ligadas)} ligada{'' if len(ligadas) == 1 else 's'}",
+                              icon=":material/layers:", width="stretch",
+                              help="Liga e desliga as camadas do mapa. Os relatos, os raios, as estações e os limites "
+                                   "ficam por cima das superfícies; entre as superfícies, a de cima na lista fica por "
+                                   "cima no mapa."):
+        for grupo, do_grupo in camadas.por_grupo(catalogo):
+            st.caption(f"**{grupo}**")
+            for camada in do_grupo:
+                st.toggle(f":material/{camada.icone}: {camada.nome}", value=camada.ligada, key=f"camada_{camada.chave}")
     mapa_tela, ficha_tela = st.columns(PROPORCAO_DO_MAPA_DE_CAMADAS)
-    pilha = camadas.empilhadas(quadro, catalogo)
-    ligadas = {camada.chave for camada, _ in pilha}
+    pilha = camadas.empilhadas(ligadas, catalogo)
     hora = agora.floor("h")
-    # Com o imóvel do CAR, a chuva vem mesmo com as camadas dela desligadas: o quadro do imóvel a usa
+    # Com o imóvel do CAR, a chuva vem mesmo com as camadas dela desligadas: o resumo do imóvel a usa
     chuva = chuva_das_camadas(rotulo, hora) if ligadas & DAS_LEITURAS or imovel is not None else None
     automaticas = chuva["automaticas"] if chuva is not None else {}
     with lugar_da_gaveta:
@@ -5677,7 +5679,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                          for chave in VARIAVEIS_DAS_CAMADAS}
     if janela_raios is not None:
         construtores |= {"densidade_raios": da_densidade, "raios_recentes": dos_raios_recentes}
-    # O imóvel do CAR vai por cima de todas as camadas, fora do quadro, e o mapa abre nele
+    # O imóvel do CAR vai por cima de todas as camadas, fora da lista, e o mapa abre nele
     do_imovel = camadas_do_imovel_nas_camadas(imovel, uf) if imovel is not None else []
     visao = visao_inicial(recorte) if imovel is None else visao_do_imovel(imovel, False)
     deck = camadas.deck(camadas.montar(pilha, construtores) + do_imovel, pdk.ViewState(**visao),
@@ -5720,9 +5722,9 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
 def pagina_camadas() -> None:
     st.title("Mapa de camadas")
     com_raios = fonte.tem_raios()
-    st.caption(f"Os produtos do painel como camadas de um SIG, em {config.NOME_UF}: ligue e desligue no quadro "
-               "acima do mapa. Ele se atualiza sozinho a cada minuto; com uma data e hora escolhidas, mostra a "
-               "janela até elas."
+    st.caption(f"Os produtos do painel como camadas de um SIG, em {config.NOME_UF}: ligue e desligue no botão "
+               "**Camadas**, acima do mapa. Ele se atualiza sozinho a cada minuto; com uma data e hora escolhidas, "
+               "mostra a janela até elas."
                + ("" if com_raios else " Os raios só vêm do banco: lendo das APIs, as camadas deles não aparecem."))
     # A mesma gaveta das outras páginas (pedido de 26/11/2026), com uma lista por grandeza das camadas:
     # a lista é da sessão e vale em todas as páginas; a ficha dos relatos pula as da lista da chuva. Ela
