@@ -9,6 +9,89 @@ Cada versão separa as mudanças em até quatro grupos:
 
 Para atualizar a sua cópia, veja [Como atualizar](README.md#como-atualizar).
 
+## [0.5.1] — 01/12/2026
+
+O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como num SIG, com os relatos que chegam pelo formulário do CICOE no PIN MS por cima. Fica num grupo novo do menu, **CICOE (em desenvolvimento)**, no painel da `main`: a página vai seguir mudando. O Streamlit Cloud continua na 0.3.9.
+
+### Atenção ao atualizar
+
+- **Os CSV do painel mudaram de formato**: o separador é o **"|"** (barra vertical), as casas decimais vão com **vírgula** e os números têm no máximo **2 casas** (as coordenadas ficam como vieram). Vale para os botões "Baixar CSV" (as leituras, a tabela do risco de fogo, a previsão diária e o novo, ao lado da chuva por estação). Uma planilha ou um processo que lia o CSV com vírgula precisa trocar o separador.
+- **O menu ganhou o grupo CICOE (em desenvolvimento)**, com a página **Mapa de camadas** (`…/cicoe-camadas`). As outras páginas não mudaram de lugar.
+- **A página consulta o PIN MS** (`www.pinms.ms.gov.br`), o portal de mapas do estado, para os relatos do CICOE, no máximo a cada 10 minutos. Sem acesso a ele, o mapa sai sem os relatos, com um aviso, e o resto da página funciona.
+- **Os raios do painel vêm agora da nossa tabela, a `glm_rt`**, que o nosso coletor do GLM alimenta (abaixo). No servidor: `python coletar.py esquema` (cria a `glm_rt` e o `controle_glm_rt`), uma vez `python ferramentas/recorte_glm.py copiar` (traz da tabela do colega o que cai a até 1.500 km de Campo Grande) e de novo o `servidor\criar_tarefas.ps1`, que agora cria sete tarefas. Para voltar a ler a tabela do colega, `FONTE_GLM=colega` no `.env`.
+- **Uma dependência nova, o `netCDF4`**, para o coletor dos raios (`python coletar.py glm`): rode `pip install -r requirements.txt` antes de reiniciar. Quem roda o painel na própria máquina precisa reiniciá-lo (Ctrl+C e `streamlit run app/explorador.py`): o Streamlit não carrega módulos novos sozinho.
+- **Na chuva de 96 h e na mensal, algumas estações saem sozinhas do mapa** (a regra da chuva, abaixo). A gaveta "Estações retiradas" ganha o ⚠️ quando isso acontece.
+
+### Novo: o mapa de camadas
+
+- **As camadas**: os relatos do CICOE, os raios da última hora, a densidade de raios, as estações com a chuva, com a temperatura máxima, com a umidade mínima e com a rajada máxima, o valor no ponto do mouse e a chuva acumulada. Os limites do estado e dos municípios ficam sempre no mapa. Lendo das APIs, as duas dos raios saem da lista, porque os raios só vêm do banco.
+- **As estações de cada variável**: o valor da janela escrito ao lado de cada estação, a chuva em cima (só onde choveu), a temperatura embaixo, a umidade à esquerda e a rajada à direita, com a unidade, para não se cobrirem quando várias estão ligadas.
+- **O valor no ponto**: passando o mouse em qualquer ponto do estado, um balão mostra o município, o valor interpolado de cada variável ligada, pela mesma conta e pelas mesmas estações da superfície, e a estação mais próxima. O clique num ponto vazio não apaga as outras camadas, e no mapa o cursor é a seta, que vira a mão só com o botão apertado, arrastando.
+- **A temperatura máxima, a umidade mínima, a rajada máxima e o risco de fogo**, que abrem desligados, acima da chuva:
+  - as três variáveis com a regra "do período" da página Mapas, aplicada à janela de tempo (a maior das máximas horárias, a menor das mínimas, a maior rajada), cada uma com a sua superfície (as estações com o valor ficam em Referência);
+  - o risco de fogo com a regra 30-30-30 hora a hora, como na página Risco de Fogo, e o **pior nível da janela** em cada célula e em cada estação. Em 30 dias são 720 horas: a avaliação leva perto de um minuto, com uma barra de progresso, e se refaz a cada hora cheia, quando a janela anda.
+- **O botão "Camadas"**, na linha dos filtros acima do mapa: diz quantas camadas estão ligadas e abre a lista, com uma chave por camada, em três grupos (ocorrências e raios, referência e variáveis). Os relatos, os raios e as estações ficam por cima das variáveis; entre as variáveis, a de cima na lista fica por cima no mapa, como no painel de camadas do QGIS. Abrem ligados os relatos do CICOE, os raios da última hora, as estações da chuva, o valor no ponto e a chuva acumulada (a seleção da equipe). Uma camada desligada nem é carregada.
+- **A janela de tempo**, de 3 a 96 horas e os **últimos 30 dias** (720 horas para trás, e não o mês do calendário, como o "Mensal" da página Chuva). Ela vale para:
+  - a chuva e a densidade de raios, que terminam na última hora que o INMET mandou;
+  - os relatos do CICOE, contados a partir de agora pela data e horário da observação. O relato sem essa data vale pela data do registro.
+- **A data e hora, para pesquisar um evento**: com elas escolhidas, a janela de tempo, os relatos e os raios terminam nelas, e não agora (20/11 15:00 com 6 h mostra de 09:00 a 15:00). Vazio, o campo mostra a data de hoje em cinza e é o agora; o "x" dele volta ao agora. Uma data antes do começo dos raios no banco avisa que as camadas deles saem vazias.
+- **Os raios**: os flashes dos 15, 30 ou 60 minutos até agora ou até a data e hora escolhidas, um a um, na cor do tempo desde o flash, como no Agora da página Raios: até 50 mil na janela; acima disso, os mais velhos vão em quadradinhos, e a frase embaixo do mapa diz quantos.
+- **A página se atualiza sozinha a cada minuto**, sem perder as camadas ligadas, a lista aberta nem a posição do mapa.
+- **O mapa** ocupa 82% da largura, com 1.008 px de altura. Embaixo dele ficam as legendas das camadas ligadas, lado a lado, e uma frase com o que cada camada mostra: quantos relatos entraram (e quantos o serviço tem), a janela da chuva e de quantas estações ela veio.
+- **A chuva é a da página Chuva**: as mesmas estações, as vizinhas na borda, os pluviômetros do CEMADEN e o agrupamento de 15 km dos números. Aqui, o número só aparece onde choveu.
+- **O botão "Estações retiradas"**, o mesmo das outras páginas, com uma lista para a chuva, a temperatura, a umidade, o vento e o risco de fogo, que valem também nas outras páginas.
+- **O imóvel do CAR**, o mesmo das outras páginas, na barra lateral: o mapa abre no imóvel, com o contorno e as células que ele toca por cima das camadas, e embaixo do mapa vai a chuva da janela no imóvel (a média e a faixa das células).
+
+### Novo: os relatos do CICOE
+
+- **Os relatos do formulário do CICOE (Survey123) no PIN MS**, com um ícone por tipo de ocorrência: alagamento ou inundação, ponte danificada, rodovia interditada, queda de árvores, vendaval ou granizo, deslizamento de terra, incêndio e outra. Os nomes dos tipos vêm do próprio serviço.
+- **O clique num ícone abre a ficha da ocorrência**, ao lado do mapa: em cima, a **foto anexada**, reduzida e sem os dados da câmera (como a posição de GPS); embaixo, o tipo, a descrição, a data e horário da observação e a última atualização no serviço. A ficha fica aberta até outro clique num ícone ou o botão "Fechar a ficha".
+- **O tempo na hora da observação**, na ficha:
+  - as medidas **no local do relato**, interpoladas pelo mesmo IDW do mapa: a temperatura, a umidade e a rajada da leitura mais recente até a hora da observação que já chegou da maioria das estações (as do INMET e as vizinhas), e a chuva na hora e nas 24 horas antes (com os pluviômetros do CEMADEN). Cada medida pula as estações da lista dela na gaveta;
+  - a leitura do INMET que cobre aquele horário, na estação mais próxima: temperatura, umidade, rajada, chuva na hora e nas 24 horas antes;
+  - o pluviômetro do CEMADEN mais próximo que tenha leitura, a até 50 km: chuva na hora e nas 24 horas antes. Sem nenhum nessa distância, a ficha diz isso;
+  - os flashes do GLM a até 20 km, nas 3 horas antes.
+
+  As estações retiradas ficam de fora: a ficha vai à seguinte.
+- **O contato de quem respondeu o formulário e quem criou ou editou o registro nunca são pedidos ao servidor**, nem aparecem no painel.
+
+### Novo: a trava da gravação dos raios (servidor)
+
+- **O `ferramentas/trava_glm.py`** liga e desliga uma trava que recusa a gravação na tabela de raios do colega (`relampagos_glm_rt`), enquanto ela não é recortada (o `recorte_glm.py`, abaixo): o script dele grava o disco inteiro do GOES-19, uns 7 GB por dia com a carga do histórico. Para o script dele, é como se o banco recusasse a gravação; o painel e o nosso coletor de raios continuam lendo a tabela. Quem roda é quem administra o banco, com a conexão de gravação: `python ferramentas/trava_glm.py estado`, `parar` ou `retomar`.
+
+### Novo: o nosso coletor dos raios (servidor)
+
+O tempo real do colega parou em 26/11/2026 (os arquivos estão no bucket da NOAA, mas o script dele deixou de achá-los), e o painel ficou sem raios. Desde 27/11, a tabela dos raios é alimentada por nós:
+
+- **`python coletar.py glm`**, a cada minuto: busca no bucket público da NOAA os arquivos de 20 s do GLM (GOES-19) da hora corrente e da anterior e grava na `glm_rt` os flashes a até 1.500 km de Campo Grande, o círculo do Agora. O arquivo que não aparece no bucket 15 minutos depois de a hora fechar vira "sem cena", como no controle do colega.
+- **`python coletar.py glm --dia DATA`** (pode repetir o `--dia`): um dia inteiro que ficou para trás, quando a máquina ou a rede ficam fora por mais de uma hora. Busca só o que falta, 8 arquivos por vez, em uns 10 minutos.
+- **O painel e o `coletar.py raios` leem a `glm_rt`** (`FONTE_GLM`, "nossa" por padrão, ou "colega").
+- **O `ferramentas/recorte_glm.py`**, para a tabela do colega, que guardava o disco inteiro do GOES-19 (em dois meses, 104 milhões de flashes e 69 GB): `estimar` (quanto fica e quanto sai), `copiar` (leva para a `glm_rt` os flashes a até 1.500 km, sem a coluna jsonb que repete as outras), `cortar` (apaga da tabela do colega os de além disso; com `--simular`, só conta) e `compactar` (o VACUUM FULL que devolve ao disco o espaço do corte; trava a tabela por dezenas de minutos, melhor de noite). Em 27/11/2026 foram copiados 44 milhões de flashes (10 GB) e apagados 60 milhões.
+- **A sétima tarefa agendada**, "UNIGEO - coletor GLM", a cada minuto, que para em 10 minutos.
+
+### Novo: a regra da chuva
+
+Pedido da equipe (27/11/2026): algumas estações mandam chuva errada, como 0,0 mm, e o CICOE é para o público, que não tira estação na mão. Nas janelas de **96 h e mensal** da página **Chuva**, e de **96 h e 30 dias** do **Mapa de camadas**, sai sozinha do mapa e da interpolação da chuva a estação (do estado, vizinha ou do CEMADEN) que:
+
+- mandou leitura em **menos de 90% das horas** da janela. O zero conta como leitura, porque é a hora sem chuva; só contam as horas que pelo menos metade da rede já mandou, para a hora que ainda está chegando e um buraco da rede inteira não tirarem ninguém;
+- ou **somou 0,0 mm enquanto pelo menos 2/3 das vizinhas a até 100 km mediram 1 mm ou mais** (com pelo menos duas vizinhas): o sensor parado em zero. A primeira versão (a mediana das vizinhas a até 50 km com 10 mm ou mais) deixava passar a estação sem vizinha a 50 km e os dois pluviômetros vizinhos que zeram juntos; a equipe escolheu esta em 30/11/2026.
+
+As que saem vão para o botão **"Estações retiradas"**, numa seção "Pela regra da chuva" com o motivo de cada uma, separadas por estado (MS primeiro) e, dentro de cada estado, por rede (INMET e CEMADEN) ("leitura em 85% das horas", "0,0 mm, e 4 de 5 vizinhas a até 100 km choveram"), e o botão ganha o **⚠️**. A nota embaixo do mapa as lista. Na página Chuva elas continuam nas barras e nos gráficos, como as retiradas à mão; no Mapa de camadas, a chuva da ficha dos relatos também as pula. Com os dados de 20 a 27/11/2026, saíam ~30 estações em 96 h e 16 no mensal.
+
+### Mudou: os raios um a um na página Raios
+
+- **No Agora, os flashes de MS vão um a um até 50 mil na janela** (antes, 5 mil; acima disso o estado inteiro virava quadradinhos). No alcance MS, todos os flashes do mapa vão um a um. Acima do limite, só os mais velhos vão em quadradinhos, e nenhum flash some. Cada faixa de tempo vai numa camada com a sua cor, e o mapa que o navegador recebe a cada minuto pesa um terço a menos por flash.
+
+### Mudou: os CSV
+
+- **O formato dos processos internos da equipe** (pedido de 26/11/2026): separado por "|", com a vírgula nas casas decimais, no máximo 2 casas e com BOM, para o Excel abrir os acentos certos. As coordenadas mantêm todas as casas: com 2, uma estação andaria até 1 km.
+- **A chuva por estação**, embaixo da página Chuva, ganha o seu "Baixar CSV": todas as estações com registro na janela, da que mais choveu à que menos choveu.
+- **O "Download as CSV" que o próprio Streamlit põe nas tabelas e no "Show data" dos gráficos** continua separado por vírgula: o Streamlit não deixa trocar. Ali, as tabelas e os dados dos gráficos passam a ir com no máximo 2 casas, sem rabichos como 66.60000000000001.
+
+### Corrigido
+
+- **Na chuva do mapa navegável, os números escondidos do agrupamento de 15 km saíam inteiros** desde a 0.4.1, embolados atrás do maior do grupo. Com o estado inteiro à vista, eles voltam a ficar pequenos, e crescem ao aproximar o mapa.
+
 ## [0.4.1] — 25/11/2026
 
 A maior versão até aqui, com duas frentes:
@@ -16,11 +99,11 @@ A maior versão até aqui, com duas frentes:
 - **O banco da UNIGEO** (fase 2 de `docs/plano_arquitetura.md`). Os coletores guardam nele as leituras do INMET, a previsão, os pluviômetros do CEMADEN e a contagem dos raios do GOES. O painel e o `main.py` podem ler dele.
 - **O painel**, reorganizado numa página por assunto, cada uma com o mapa navegável ou o do boletim.
 
-No Streamlit Cloud, que lê das APIs, tudo funciona, menos o que só existe no banco: os pluviômetros do CEMADEN e os raios.
+É a versão da `main` e do painel da equipe na rede da unidade. O Streamlit Cloud fica na 0.3.9, pela branch `streamlit`, só com as APIs e com o painel antigo (veja abaixo).
 
 ### Atenção ao atualizar
 
-- **O Streamlit Cloud publica da branch `streamlit`, e não mais da `main`** (desde 25/11/2026). O merge desta versão na `main` não muda o painel da nuvem: ele recebe a 0.4.1 quando a `streamlit` avançar até ela. Como fazer está no [guia de manutenção](docs/guia_de_manutencao.md#9-versões-branches-e-publicação).
+- **O Streamlit Cloud publica da branch `streamlit`, e não mais da `main`** (desde 25/11/2026), e ali fica a 0.3.9, só com as APIs. A 0.4.1 não vai para a nuvem: os dois painéis seguem em linhas separadas, como explica o [guia de manutenção](docs/guia_de_manutencao.md#9-versões-branches-e-publicação).
 - **As páginas do painel mudaram de lugar.** O menu tem dois grupos:
   - **Observado**: Mapas, Chuva, Risco de Fogo e, no painel que lê do banco, Raios;
   - **Previsão (MS)**: Mapas, Chuva, Risco de Fogo e Semanas.
@@ -36,7 +119,6 @@ No Streamlit Cloud, que lê das APIs, tudo funciona, menos o que só existe no b
 - **Os downloads de cada mapa estão num menu "Baixar"**, ao lado do mapa.
 - **O painel ganhou uma dependência**, o `psycopg` (~4 MB), que lê o banco.
   - Quem roda o painel na própria máquina: `pip install -r app/requirements.txt` e reiniciar (Ctrl+C e `streamlit run app/explorador.py`).
-  - No Streamlit Cloud, a instalação acontece sozinha quando a `streamlit` avança, e depois vale o Reboot.
   - Quem só roda o `main.py`: `pip install -r requirements.txt`.
 - **O mapa navegável busca o fundo na internet**, no Carto: países, cidades, estradas e rios. Sem rede, ou com a caixa **"Mapa de fundo"** da barra lateral desligada, ficam só os limites do estado e dos municípios.
 - **`main.py`:** os produtos não mudam. Com `FONTE_DADOS=banco` no `.env`, as leituras vêm do banco, e não da API do INMET.

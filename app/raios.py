@@ -25,10 +25,13 @@ IDADES = [(5, "#fff200"), (15, "#ff9900"), (30, "#ff2a00"), (60, "#a3007d")]
 # O título da legenda dessas cores: "Tempo", e não "Idade do flash" (pedido da equipe, 24/11/2026)
 LEGENDA_DO_TEMPO = "Tempo"
 JANELAS_DO_AGORA = [15, 30, 60]   # minutos no mapa (cada uma termina numa das idades)
-# No círculo, os flashes de dentro do estado vão um a um até este tanto na janela (~1,5 MB no
-# navegador, que recebe o mapa de novo a cada minuto); acima disso o estado também vai em
-# quadradinhos. Na hora mais ativa em MS desde 05/10/2026, foram ~48 mil flashes
-LIMITE_DE_PONTOS = 5_000
+# Os flashes de MS (e, no alcance do estado e no mapa de camadas, os da caixa) vão um a um até este
+# tanto na janela (pedido de 30/11/2026: até ali era 5 mil, e acima disso viravam quadradinhos).
+# Acima dele, os mais novos vão um a um e os mais velhos em quadradinhos (um_a_um_e_o_resto). Cada
+# flash leva ~170 bytes ao navegador, que recebe o mapa de novo a cada minuto (com a cor na camada,
+# camadas.flashes_por_tempo): 50 mil são ~8,5 MB. Na hora mais ativa em MS desde 05/10/2026, foram
+# ~48 mil flashes
+LIMITE_DE_PONTOS = 50_000
 COLUNAS_DAS_CELULAS = ["lon_celula", "lat_celula", "faixa", "flashes", "mais_novo"]
 HORAS_DO_GRAFICO = 3
 MINUTOS_POR_BARRA = 5
@@ -129,19 +132,27 @@ def _ha(minutos: float) -> str:
     return f"há {int(minutos)} min" if minutos >= 1 else "há menos de 1 min"
 
 
+def um_a_um_e_o_resto(flashes: pd.DataFrame, agora: datetime, minutos: int,
+                      fuso) -> tuple[pd.DataFrame, pd.DataFrame]:
+    # Os flashes dos últimos `minutos`: os LIMITE_DE_PONTOS mais novos um a um (pontos_por_idade) e os
+    # mais velhos que passam disso como vieram, para os quadradinhos (em_celulas)
+    idade = idade_em_minutos(flashes["hora_utc"], agora) if not flashes.empty else pd.Series(dtype=float)
+    na_janela = flashes[((idade >= 0) & (idade < minutos)).to_numpy()].sort_values("hora_utc", kind="stable")
+    sobra = max(len(na_janela) - LIMITE_DE_PONTOS, 0)
+    return pontos_por_idade(na_janela.iloc[sobra:], agora, minutos, fuso), na_janela.iloc[:sobra]
+
+
 def agora_no_circulo(flashes: pd.DataFrame, dentro: np.ndarray, de_fora: pd.DataFrame, agora: datetime,
-                     minutos: int, fuso) -> tuple[pd.DataFrame, pd.DataFrame, bool]:
-    # O mapa do círculo: os flashes de dentro do estado um a um, e o resto em quadradinhos (os da
-    # caixa que ficam fora do estado, contados aqui, e os de fora da caixa, já contados no banco).
-    # Com mais de LIMITE_DE_PONTOS no estado, ele também vai em quadradinhos (o True do fim)
-    pontos = pontos_por_idade(flashes[dentro], agora, minutos, fuso)
-    muitos = len(pontos) > LIMITE_DE_PONTOS
-    da_caixa = flashes if muitos else flashes[~dentro]
-    if muitos:
-        pontos = pontos.iloc[:0]
+                     minutos: int, fuso) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+    # O mapa do círculo: os flashes de dentro do estado um a um (até LIMITE_DE_PONTOS, os mais novos)
+    # e o resto em quadradinhos: os da caixa que ficam fora do estado e os do estado que passam do
+    # limite, contados aqui, e os de fora da caixa, já contados no banco. O número do fim é quantos do
+    # estado foram para os quadradinhos
+    pontos, resto = um_a_um_e_o_resto(flashes[dentro], agora, minutos, fuso)
+    da_caixa = pd.concat([flashes[~dentro], resto], ignore_index=True) if not resto.empty else flashes[~dentro]
     contadas = [tabela for tabela in (em_celulas(da_caixa, agora), de_fora) if not tabela.empty]
     celulas = pd.concat(contadas, ignore_index=True) if contadas else pd.DataFrame(columns=COLUNAS_DAS_CELULAS)
-    return pontos, celulas_da_janela(celulas, agora, minutos, fuso), muitos
+    return pontos, celulas_da_janela(celulas, agora, minutos, fuso), len(resto)
 
 
 def aneis(centro: tuple[float, float] = config.CENTRO_DOS_RAIOS,

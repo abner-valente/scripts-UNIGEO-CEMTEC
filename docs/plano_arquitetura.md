@@ -221,10 +221,11 @@ está rodando na VM).
   reinicia se cair. A tarefa chama o **`servidor\iniciar_painel.bat`** (pronto desde 07/10), que
   sobe o painel com o observador de arquivos desligado e grava a saída em `logs\painel.log`.
 - **Os coletores** também vão pelo Agendador de Tarefas, pelo `servidor\coletar.bat`, com
-  "Não iniciar uma nova instância". O `servidor\criar_tarefas.ps1` cria as seis tarefas: o
+  "Não iniciar uma nova instância". O `servidor\criar_tarefas.ps1` cria as sete tarefas: o
   INMET de hora em hora aos 50 minutos (a leitura de cada hora chega aos poucos, ao longo de uns
   40 minutos), os extras às 03:00, a revisão de 30 dias aos domingos à 01:05, a previsão de hora
-  em hora aos 15 minutos, o CEMADEN de hora em hora aos 5 minutos e os raios de 10 em 10 minutos.
+  em hora aos 15 minutos, o CEMADEN de hora em hora aos 5 minutos, o GLM a cada minuto e os raios
+  de 10 em 10 minutos.
   Antes da primeira coleta, `python coletar.py esquema` cria as tabelas no `climageo`.
 - **Para atualizar**, o mesmo caminho de sempre (`git fetch`, mudar para a tag escolhida, instalar
   o que faltar) e reiniciar a tarefa do painel, porque o Streamlit não recarrega os módulos sozinho.
@@ -252,6 +253,9 @@ enquanto só dentro da rede.
 **11. A publicação para fora**, se a gerência e a TI aprovarem: HTTPS, um endereço próprio e a
 regra no firewall ou no proxy. Feita ela, o app do Streamlit Cloud troca de fonte só nos Secrets,
 sem mexer no código. **Até lá, a nuvem segue indo direto às APIs.**
+- *Revisto em 25/11/2026:* a nuvem ficou na 0.3.9 (branch `streamlit`), que só conhece as APIs e
+  tem o painel antigo. Para ela ler da API de leitura, será preciso decidir antes qual painel vai
+  para a nuvem: a 0.3.x com uma fonte nova, ou a linha da `main`.
 
 ## Onde entra a página de previsão
 
@@ -269,10 +273,11 @@ nuvem** elas continuam sob demanda, a 0,5°, até a publicação da API (passo 1
 
 | Versão | O que entra |
 |---|---|
-| **v0.3.x** | a fase 1 e a página de previsão sob demanda |
+| **v0.3.x** | a fase 1 e a página de previsão sob demanda. A 0.3.9 é a do Streamlit Cloud, na branch `streamlit`, só com as APIs |
 | **v0.4.x** | o banco, os coletores e o servidor interno no Windows (fases 2 e 3); a página de previsão passa a ler do banco no servidor; o produto de previsão do `main.py` (decidido em 09/10/2026), lendo do banco. **A 0.4.1 trouxe** o banco, os coletores do INMET, da previsão, do CEMADEN e dos raios, e a fonte "banco"; **falta** a instalação na VM (passo 8) e o produto de previsão |
-| **v0.5.x** | a API de leitura e a versão externa (fase 4) |
+| **v0.5.x** | o mapa de camadas do CICOE, fora das fases deste plano: os produtos do painel como camadas de um SIG, com os relatos do CICOE no PIN MS. **A 0.5.1 trouxe** a página, no grupo CICOE (em desenvolvimento) do menu |
+| **v0.6.x** | a API de leitura e a versão externa (fase 4). Até a 0.4.1, este plano a reservava para a v0.5.x |
 
-Cada versão entra na `main` por PR, como de costume. O Streamlit Cloud acompanha a branch
-`streamlit`, que avança até a tag de uma versão quando se decide (desde 25/11/2026); o
-servidor interno roda a tag que for escolhida.
+Cada versão da linha 0.4 em diante entra na `main` por PR, como de costume, e o servidor interno
+roda a tag que for escolhida. O Streamlit Cloud fica na branch `streamlit`, com a 0.3.9 (desde
+25/11/2026): a `main` não vai para lá, porque os dois painéis são diferentes demais.
