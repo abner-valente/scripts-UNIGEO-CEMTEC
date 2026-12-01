@@ -628,7 +628,9 @@ No servidor da unidade, os coletores guardam os dados no banco da UNIGEO (Postgr
 | `python coletar.py previsao` | As rodadas das 00Z e das 12Z do ECMWF, do GFS e do ICON (grade de 0,25° e pontos das estações) e o EC46. A conferência que não acha rodada nova não gasta cota | De hora em hora |
 | `python coletar.py cemaden` | O cadastro e a chuva dos pluviômetros do CEMADEN em MS, dos últimos 3 dias (veja [Conta da PED do CEMADEN](#conta-da-ped-do-cemaden-só-no-servidor)) | De hora em hora, aos 5 minutos |
 | `python coletar.py cemaden --historico 2015-03-01` | A carga do histórico do CEMADEN, em umas 8 horas, retomável | Uma vez só |
-| `python coletar.py raios` | Conta os flashes do GLM (GOES-19) do estado por hora e por célula de 0,1°, a partir das tabelas que o script de um colega grava no mesmo banco. A primeira execução conta o que já está lá e leva uns 20 minutos | De 10 em 10 minutos |
+| `python coletar.py glm` | Os flashes do GLM (GOES-19) da hora corrente e da anterior, do bucket público da NOAA para a `glm_rt`, a até 1.500 km de Campo Grande | A cada minuto |
+| `python coletar.py glm --dia 2026-11-26` | Um dia inteiro que ficou para trás (a máquina ou a rede fora por mais de uma hora), só o que falta, em uns 10 minutos. Pode repetir o `--dia` | Quando precisar |
+| `python coletar.py raios` | Conta os flashes do GLM do estado por hora e por célula de 0,1°, a partir da `glm_rt` (ou das tabelas que o script de um colega grava no mesmo banco, com `FONTE_GLM=colega`). A primeira execução conta o que já está lá e leva uns 20 minutos | De 10 em 10 minutos |
 
 **A trava da gravação dos raios.** O script do colega grava o disco inteiro do GOES-19 na tabela dele (`relampagos_glm_rt`), uns 7 GB por dia com a carga do histórico. Até a tabela ser recortada a 2.500 km de Campo Grande, o [`ferramentas/trava_glm.py`](ferramentas/trava_glm.py) liga e desliga um gatilho que recusa essa gravação, sem renomear a tabela: o painel e o `coletar.py raios` continuam lendo. Roda com a conexão de gravação:
 
@@ -638,9 +640,23 @@ python ferramentas/trava_glm.py parar      # liga a trava
 python ferramentas/trava_glm.py retomar    # desliga a trava (o gatilho fica, desligado)
 ```
 
+**O recorte da tabela do colega.** O [`ferramentas/recorte_glm.py`](ferramentas/recorte_glm.py) leva para a `glm_rt` o que a tabela do colega tem a até 1.500 km de Campo Grande, sem a coluna jsonb que repete as outras, e apaga dela o resto. Também roda com a conexão de gravação, um dia por transação, sem fazer esperar quem lê:
+
+```bash
+python coletar.py esquema                       # antes de copiar: cria a glm_rt e o controle_glm_rt
+python ferramentas/recorte_glm.py estimar       # quanto fica e quanto sai, por uma amostra
+python ferramentas/recorte_glm.py copiar        # pode rodar de novo: só copia o que falta
+python ferramentas/recorte_glm.py cortar --simular
+python ferramentas/recorte_glm.py cortar
+python ferramentas/recorte_glm.py compactar --simular
+python ferramentas/recorte_glm.py compactar     # VACUUM FULL: trava a tabela por dezenas de minutos
+```
+
+O corte não diminui o arquivo da tabela: o espaço apagado fica para ela reaproveitar. O `compactar` o devolve ao disco, mas enquanto roda ninguém lê nem grava na tabela, nem o ArcGIS.
+
 Com `--teste`, qualquer um deles grava no `climageo_teste`, com a conexão `BANCO_TESTE`, e não no banco de verdade. O coletor sai com código 1 quando o banco ou alguma consulta falham, para o Agendador marcar a falha.
 
-**No Windows, quem chama os coletores é o Agendador de Tarefas.** O [`servidor\criar_tarefas.ps1`](servidor/criar_tarefas.ps1) cria (ou recria) as seis tarefas, com os horários da tabela acima. Elas rodam com o usuário conectado ou não, por isso o script pede a senha do Windows, que vai direto para o Agendador:
+**No Windows, quem chama os coletores é o Agendador de Tarefas.** O [`servidor\criar_tarefas.ps1`](servidor/criar_tarefas.ps1) cria (ou recria) as sete tarefas, com os horários da tabela acima. Elas rodam com o usuário conectado ou não, por isso o script pede a senha do Windows, que vai direto para o Agendador:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File servidor\criar_tarefas.ps1
@@ -936,6 +952,8 @@ Cada produto ganha a sua seção em [Como usar](#como-usar), sempre com as mesma
 │   ├── cemaden.py        # Acesso à PED do CEMADEN (os pluviômetros): cadastro e chuva de um dia do estado
 │   ├── coletor_cemaden.py # O coletor do CEMADEN: o cadastro e as leituras de chuva, da PED para o banco
 │   ├── coletor_previsao.py # O coletor da previsão: as rodadas das 00Z e 12Z e o EC46, do Open-Meteo para o banco
+│   ├── glm.py            # Os arquivos do GLM (GOES-19) no bucket público da NOAA: a lista de uma hora e a leitura do netCDF
+│   ├── coletor_glm.py    # O coletor do GLM: os flashes a até 1.500 km de Campo Grande, do bucket para a glm_rt
 │   ├── coletor_raios.py  # O coletor dos raios: a contagem dos flashes do GLM por hora e por célula de 0,1°
 │   ├── calculos.py       # Recorte no tempo, extremos, acumulados e interpolação IDW
 │   ├── mapas.py          # Mapas pontuais, interpolados e de classes (níveis de risco)

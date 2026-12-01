@@ -9,7 +9,7 @@ Cada versão separa as mudanças em até quatro grupos:
 
 Para atualizar a sua cópia, veja [Como atualizar](README.md#como-atualizar).
 
-## [0.5.1] — 26/11/2026
+## [0.5.1] — 01/12/2026
 
 O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como num SIG, com os relatos que chegam pelo formulário do CICOE no PIN MS por cima. Fica num grupo novo do menu, **CICOE (em desenvolvimento)**, no painel da `main`: a página vai seguir mudando. O Streamlit Cloud continua na 0.3.9.
 
@@ -18,6 +18,7 @@ O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como
 - **Os CSV do painel mudaram de formato**: o separador é o **"|"** (barra vertical), as casas decimais vão com **vírgula** e os números têm no máximo **2 casas** (as coordenadas ficam como vieram). Vale para os botões "Baixar CSV" (as leituras, a tabela do risco de fogo, a previsão diária e o novo, ao lado da chuva por estação). Uma planilha ou um processo que lia o CSV com vírgula precisa trocar o separador.
 - **O menu ganhou o grupo CICOE (em desenvolvimento)**, com a página **Mapa de camadas** (`…/cicoe-camadas`). As outras páginas não mudaram de lugar.
 - **A página consulta o PIN MS** (`www.pinms.ms.gov.br`), o portal de mapas do estado, para os relatos do CICOE, no máximo a cada 10 minutos. Sem acesso a ele, o mapa sai sem os relatos, com um aviso, e o resto da página funciona.
+- **Os raios do painel vêm agora da nossa tabela, a `glm_rt`**, que o nosso coletor do GLM alimenta (abaixo). No servidor: `python coletar.py esquema` (cria a `glm_rt` e o `controle_glm_rt`), uma vez `python ferramentas/recorte_glm.py copiar` (traz da tabela do colega o que cai a até 1.500 km de Campo Grande) e de novo o `servidor\criar_tarefas.ps1`, que agora cria sete tarefas. Para voltar a ler a tabela do colega, `FONTE_GLM=colega` no `.env`.
 - **Uma dependência nova, o `netCDF4`**, para o coletor dos raios (`python coletar.py glm`): rode `pip install -r requirements.txt` antes de reiniciar. Quem roda o painel na própria máquina precisa reiniciá-lo (Ctrl+C e `streamlit run app/explorador.py`): o Streamlit não carrega módulos novos sozinho.
 - **Na chuva de 96 h e na mensal, algumas estações saem sozinhas do mapa** (a regra da chuva, abaixo). A gaveta "Estações retiradas" ganha o ⚠️ quando isso acontece.
 
@@ -56,7 +57,17 @@ O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como
 
 ### Novo: a trava da gravação dos raios (servidor)
 
-- **O `ferramentas/trava_glm.py`** liga e desliga uma trava que recusa a gravação na tabela de raios do colega (`relampagos_glm_rt`), enquanto ela não é recortada a 2.500 km de Campo Grande: o script dele grava o disco inteiro do GOES-19, uns 7 GB por dia com a carga do histórico. Para o script dele, é como se o banco recusasse a gravação; o painel e o nosso coletor de raios continuam lendo a tabela. Quem roda é quem administra o banco, com a conexão de gravação: `python ferramentas/trava_glm.py estado`, `parar` ou `retomar`.
+- **O `ferramentas/trava_glm.py`** liga e desliga uma trava que recusa a gravação na tabela de raios do colega (`relampagos_glm_rt`), enquanto ela não é recortada (o `recorte_glm.py`, abaixo): o script dele grava o disco inteiro do GOES-19, uns 7 GB por dia com a carga do histórico. Para o script dele, é como se o banco recusasse a gravação; o painel e o nosso coletor de raios continuam lendo a tabela. Quem roda é quem administra o banco, com a conexão de gravação: `python ferramentas/trava_glm.py estado`, `parar` ou `retomar`.
+
+### Novo: o nosso coletor dos raios (servidor)
+
+O tempo real do colega parou em 26/11/2026 (os arquivos estão no bucket da NOAA, mas o script dele deixou de achá-los), e o painel ficou sem raios. Desde 27/11, a tabela dos raios é alimentada por nós:
+
+- **`python coletar.py glm`**, a cada minuto: busca no bucket público da NOAA os arquivos de 20 s do GLM (GOES-19) da hora corrente e da anterior e grava na `glm_rt` os flashes a até 1.500 km de Campo Grande, o círculo do Agora. O arquivo que não aparece no bucket 15 minutos depois de a hora fechar vira "sem cena", como no controle do colega.
+- **`python coletar.py glm --dia DATA`** (pode repetir o `--dia`): um dia inteiro que ficou para trás, quando a máquina ou a rede ficam fora por mais de uma hora. Busca só o que falta, 8 arquivos por vez, em uns 10 minutos.
+- **O painel e o `coletar.py raios` leem a `glm_rt`** (`FONTE_GLM`, "nossa" por padrão, ou "colega").
+- **O `ferramentas/recorte_glm.py`**, para a tabela do colega, que guardava o disco inteiro do GOES-19 (em dois meses, 104 milhões de flashes e 69 GB): `estimar` (quanto fica e quanto sai), `copiar` (leva para a `glm_rt` os flashes a até 1.500 km, sem a coluna jsonb que repete as outras), `cortar` (apaga da tabela do colega os de além disso; com `--simular`, só conta) e `compactar` (o VACUUM FULL que devolve ao disco o espaço do corte; trava a tabela por dezenas de minutos, melhor de noite). Em 27/11/2026 foram copiados 44 milhões de flashes (10 GB) e apagados 60 milhões.
+- **A sétima tarefa agendada**, "UNIGEO - coletor GLM", a cada minuto, que para em 10 minutos.
 
 ### Novo: a regra da chuva
 

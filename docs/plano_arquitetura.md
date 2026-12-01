@@ -221,10 +221,11 @@ está rodando na VM).
   reinicia se cair. A tarefa chama o **`servidor\iniciar_painel.bat`** (pronto desde 07/10), que
   sobe o painel com o observador de arquivos desligado e grava a saída em `logs\painel.log`.
 - **Os coletores** também vão pelo Agendador de Tarefas, pelo `servidor\coletar.bat`, com
-  "Não iniciar uma nova instância". O `servidor\criar_tarefas.ps1` cria as seis tarefas: o
+  "Não iniciar uma nova instância". O `servidor\criar_tarefas.ps1` cria as sete tarefas: o
   INMET de hora em hora aos 50 minutos (a leitura de cada hora chega aos poucos, ao longo de uns
   40 minutos), os extras às 03:00, a revisão de 30 dias aos domingos à 01:05, a previsão de hora
-  em hora aos 15 minutos, o CEMADEN de hora em hora aos 5 minutos e os raios de 10 em 10 minutos.
+  em hora aos 15 minutos, o CEMADEN de hora em hora aos 5 minutos, o GLM a cada minuto e os raios
+  de 10 em 10 minutos.
   Antes da primeira coleta, `python coletar.py esquema` cria as tabelas no `climageo`.
 - **Para atualizar**, o mesmo caminho de sempre (`git fetch`, mudar para a tag escolhida, instalar
   o que faltar) e reiniciar a tarefa do painel, porque o Streamlit não recarrega os módulos sozinho.
