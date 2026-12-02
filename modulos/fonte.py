@@ -36,7 +36,7 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import psycopg
 
-from . import ana, banco, calculos, cemaden, config, inmet, openmeteo, retiradas
+from . import ana, banco, cemaden, config, inmet, openmeteo, retiradas
 
 # As fontes que esta versão sabe usar
 FONTES = ("apis", "banco")
@@ -246,18 +246,6 @@ def ana_sem_pluviometro(dias: int = config.ANA_SEM_PLUVIOMETRO_DIAS) -> set[str]
         return set()
     with _conexao() as conexao:
         return {str(codigo) for codigo in banco.ler_ana_sem_chuva(conexao, dias)}
-
-
-def sem_as_repetidas(estacoes: pd.DataFrame, outras: pd.DataFrame, km: float = config.ANA_REPETIDA_KM) -> pd.DataFrame:
-    # As da ANA a mais de `km` de todas as `outras` (as do INMET e as do CEMADEN, nas colunas do
-    # INMET). Só para a chuva: no rio, a estação da ANA é a única
-    outras = outras.dropna(subset=["VL_LATITUDE", "VL_LONGITUDE"])
-    if estacoes.empty or outras.empty:
-        return estacoes
-    distancias = calculos.distancia_km(estacoes["VL_LONGITUDE"].to_numpy()[:, None],
-                                       estacoes["VL_LATITUDE"].to_numpy()[:, None],
-                                       outras["VL_LONGITUDE"].to_numpy()[None, :], outras["VL_LATITUDE"].to_numpy()[None, :])
-    return estacoes[distancias.min(axis=1) > km].reset_index(drop=True)
 
 
 def chuva_ana(estacoes: pd.DataFrame, inicio: datetime, fim: datetime,

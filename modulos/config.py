@@ -238,11 +238,6 @@ FUSO_ANA = ZoneInfo("America/Sao_Paulo")
 # coleta, para a borda dos mapas (decidido em 02/12/2026: são 271 vizinhas, além das 239 de MS). A
 # margem retangular do INMET (MARGEM_RECORTE) traria 1.533 estações, quase o Paraná inteiro
 FAIXA_ANA_KM = 100
-# O pluviômetro da ANA a até esta distância de uma estação do INMET ou do CEMADEN fica fora dos mapas
-# da chuva, que já têm a outra (decidido em 02/12/2026). Na chuva de novembro de 2026 eram quatro, todos
-# do SGB-CPRM: Porto Murtinho (a 0,8 km do INMET), Diamante do Norte/PR (0,03 km), Coxim e Nioaque
-# (0,5 km do CEMADEN). O coletor guarda todos, e a cota de Coxim e de Porto Murtinho fica para os rios
-ANA_REPETIDA_KM = 1.0
 # A telemétrica da ANA que nunca passou de 0,0 mm no banco, com leitura de chuva em pelo menos tantos
 # dias, fica fora dos mapas da chuva (decidido em 02/12/2026): é régua sem pluviômetro, quase sempre no
 # barramento de uma PCH, que manda o campo da chuva zerado, e na chuva puxaria a superfície para o zero.

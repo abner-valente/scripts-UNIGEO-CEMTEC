@@ -385,19 +385,6 @@ def test_o_rio_da_ana_traz_a_cota_e_a_vazao_boas_e_so_das_fluviometricas(ana_no_
     assert "ANA: 2 de 4 fluviométricas com cota ou vazão no período" in capsys.readouterr().out
 
 
-def test_o_pluviometro_da_ana_junto_de_uma_estacao_do_inmet_ou_do_cemaden_sai_da_chuva():
-    estacoes = CADASTRO_ANA.rename(columns={"codigo": "CD_ESTACAO", "latitude": "VL_LATITUDE",
-                                            "longitude": "VL_LONGITUDE"})
-    # Uma a ~0,5 km de Coxim e outra a ~1,5 km da de Três Lagoas; a sem coordenada não conta
-    outras = pd.DataFrame({"VL_LATITUDE": [-18.5055, -21.0135, np.nan], "VL_LONGITUDE": [-54.76, -51.8, -52.6]})
-
-    ficam = fonte.sem_as_repetidas(estacoes, outras)
-
-    assert 66870000 not in set(ficam["CD_ESTACAO"]) and 2152000 in set(ficam["CD_ESTACAO"])
-    assert len(ficam) == len(estacoes) - 1
-    assert fonte.sem_as_repetidas(estacoes, outras.iloc[:0]) is estacoes
-
-
 @pytest.mark.parametrize("municipio, nome, esperado", [
     ("TRÊS LAGOAS", "PORTO VELHO", "ANA · Três Lagoas (Porto Velho)"),
     ("COXIM", "COXIM", "ANA · Coxim"),

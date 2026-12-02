@@ -271,16 +271,13 @@ def _cadastro_da_chuva_ana(uf: str) -> tuple[pd.DataFrame, pd.DataFrame]:
 
 def estacoes_da_ana(uf: str) -> pd.DataFrame:
     # As telemétricas da ANA dos mapas de chuva: as de MS e as dos vizinhos a até 100 km da divisa, que
-    # seguram a borda como as vizinhas do INMET. Só MS tem a faixa (o coletor é dele). Sem as que ficam
-    # a até 1 km de uma estação do INMET ou do CEMADEN (fonte.sem_as_repetidas) e sem as réguas que
-    # nunca mediram chuva (ana_sem_pluviometro). Vazio com a fonte "apis" e com o banco fora do ar, como
-    # o CEMADEN
-    cadastro, _ = _cadastro_da_chuva_ana(uf)
-    if cadastro.empty:
-        return cadastro
-    outras = pd.concat([carregar_estacoes(uf), estacoes_vizinhas(uf, avisar=False), estacoes_do_cemaden(uf)],
-                       ignore_index=True)
-    return fonte.sem_as_repetidas(cadastro, outras)
+    # seguram a borda como as vizinhas do INMET. Só MS tem a faixa (o coletor é dele). Sem as réguas que
+    # nunca mediram chuva (ana_sem_pluviometro). A que fica junto de uma estação do INMET ou do CEMADEN
+    # entra também (pedido da equipe, 02/12/2026: em Porto Murtinho a do INMET está parada desde
+    # 09/10, e a da ANA era tirada por estar a 0,8 km dela): com o estado inteiro na tela, o agrupamento
+    # de 15 km mostra o maior valor, e aproximando aparece o de cada uma. Vazio com a fonte "apis" e
+    # com o banco fora do ar, como o CEMADEN
+    return _cadastro_da_chuva_ana(uf)[0]
 
 
 def ana_sem_pluviometro(uf: str) -> list[str]:
