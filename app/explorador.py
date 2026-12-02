@@ -22,6 +22,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pydeck as pdk
+import shapely
 import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 from matplotlib import colormaps
@@ -113,7 +114,7 @@ PONTOS_NO_RELEVO = "pontos_no_relevo"     # a grade que responde ao mouse no 3D 
 # O imóvel do CAR: magenta não se confunde com o azul da chuva, com as cores do risco nem com o
 # vermelho e o ciano da célula clicada
 COR_DO_IMOVEL = [255, 0, 255]
-ACIMA_DO_BLOCO = 1500           # metros: no 3D, o topo das células do imóvel fica à vista
+ACIMA_DO_BLOCO = 1500           # metros: no 3D, o contorno do imóvel fica acima dos blocos
 LADO_MINIMO_DO_IMOVEL = 0.15    # graus: um imóvel pequeno (ou um ponto) abre com as células em volta
 FOLGA_DO_IMOVEL = 2.5
 ZOOM_DO_IMOVEL_EM_3D = 7.0
@@ -1707,23 +1708,22 @@ def visao_do_imovel(imovel: car.Imovel, em_3d: bool) -> dict:
             "zoom": round(min(zoom, ZOOM_DO_IMOVEL_EM_3D) if em_3d else zoom, 1)}
 
 
-def camadas_do_imovel(imovel: car.Imovel, quadrados: pd.DataFrame, quadrado: str,
-                      em_3d: bool = False) -> list[pdk.Layer]:
-    # As células que o imóvel toca (`quadrados`, com Longitude, Latitude e a altura no 3D), em magenta
-    # translúcido, e o contorno dele com uma borda clara por baixo. Nada disso responde ao mouse
-    contorno = gpd.GeoDataFrame(geometry=[imovel.forma], crs="EPSG:4326").__geo_interface__
+def camadas_do_imovel(imovel: car.Imovel, altura: float = 0.0) -> list[pdk.Layer]:
+    # O contorno do imóvel (ou o ponto) em magenta, com uma borda clara por baixo. As células da
+    # grade que ele toca fazem a conta do painel embaixo do mapa, mas não aparecem: os quadrados
+    # confundiam quem não conhece a grade (pedido de 02/12/2026). No 3D, o contorno sobe à `altura`,
+    # acima dos blocos, e fica sempre na frente. Nada disso responde ao mouse
+    forma = shapely.force_3d(imovel.forma, altura) if altura else imovel.forma
+    contorno = gpd.GeoDataFrame(geometry=[forma], crs="EPSG:4326").__geo_interface__
     ponto = imovel.forma.geom_type == "Point"
+    na_frente = {"parameters": {"depthCompare": "always"}} if altura else {}
     return [
-        pdk.Layer("PolygonLayer", data=quadrados, id="celulas_do_imovel", get_polygon=quadrado, filled=True,
-                  stroked=True, extruded=em_3d, wireframe=em_3d, get_elevation="altura",
-                  get_fill_color=[*COR_DO_IMOVEL, 70], get_line_color=[*COR_DO_IMOVEL, 230], line_width_min_pixels=1.5,
-                  pickable=False),
         pdk.Layer("GeoJsonLayer", data=contorno, id="imovel_borda", stroked=True, filled=ponto,
                   get_fill_color=[*COR_DO_IMOVEL, 255], get_line_color=[255, 255, 255, 230],
-                  line_width_min_pixels=4, point_radius_min_pixels=7, pickable=False),
+                  line_width_min_pixels=4, point_radius_min_pixels=7, pickable=False, **na_frente),
         pdk.Layer("GeoJsonLayer", data=contorno, id="imovel", stroked=True, filled=False,
                   get_line_color=[*COR_DO_IMOVEL, 255], line_width_min_pixels=2, point_radius_min_pixels=7,
-                  pickable=False),
+                  pickable=False, **na_frente),
     ]
 
 
@@ -1775,14 +1775,13 @@ def mapa_interativo(imagem: str | None, pontos: pd.DataFrame, uf: str, escritos:
             "PolygonLayer", data=celulas[interativo.COLUNAS_DA_CAMADA], id="pontos", filled=True,
             stroked=False, get_fill_color=[*escolhido, 2], opacity=0.5, pickable=True, get_polygon=quadrado))
     if imovel is not None and com_celulas:
-        # O imóvel do CAR: as células que ele toca em magenta translúcido (no 3D, um pouco acima dos
-        # blocos, para o topo delas aparecer) e o contorno dele com uma borda clara por baixo. Nada
-        # disso responde ao mouse: o balão continua sendo o da célula. Translúcidas, as células não
-        # mudam quando o Streamlit apaga as camadas no clique (ele só baixa o que passa de 40%)
-        dele = celulas["celula"].isin(celulas_do_imovel(imovel, imovel.chave, uf)).to_numpy()
-        quadrados = celulas.loc[dele, ["Longitude", "Latitude"]].assign(
-            altura=relevo["altura"].to_numpy()[dele] + ACIMA_DO_BLOCO if em_3d else 0.0)
-        pilha += camadas_do_imovel(imovel, quadrados, quadrado, em_3d)
+        # O contorno do imóvel do CAR (veja camadas_do_imovel); no 3D, acima do bloco mais alto das
+        # células que ele toca. O balão continua sendo o da célula
+        altura = 0.0
+        if em_3d:
+            dele = celulas["celula"].isin(celulas_do_imovel(imovel, imovel.chave, uf)).to_numpy()
+            altura = (float(relevo["altura"].to_numpy()[dele].max()) if dele.any() else 0.0) + ACIMA_DO_BLOCO
+        pilha += camadas_do_imovel(imovel, altura)
     # No 3D, as estações e os números ficam no alto e sempre na frente: no chão, sumiriam dentro dos blocos
     posicao, na_frente = ((["Longitude", "Latitude", "altura"], {"parameters": {"depthCompare": "always"}})
                           if em_3d and "altura" in pontos else (["Longitude", "Latitude"], {}))
@@ -2166,8 +2165,7 @@ def cabecalho_do_imovel(imovel: car.Imovel, dele: pd.DataFrame, linha_do_valor: 
     # Na previsão a célula não sai das estações, e a mais próxima não entra
     estacao = (f" Estação mais próxima {de_onde}: **{perto['mais_proxima']}**, a {perto['km']:.0f} km."
                if "mais_proxima" in perto else "")
-    st.caption(" · ".join(parte for parte in (imovel.detalhe, quantas) if parte)
-               + f", em magenta no mapa.{estacao} {conta}")
+    st.caption(" · ".join(parte for parte in (imovel.detalhe, quantas) if parte) + f".{estacao} {conta}")
 
 
 def painel_do_imovel(produto: variaveis.Produto, celulas: pd.DataFrame, imovel: car.Imovel, leituras: pd.DataFrame,
@@ -2272,11 +2270,12 @@ def camadas_do_car(arquivos: tuple[tuple[str, bytes], ...]) -> tuple[dict[str, t
 def imovel_da_barra() -> car.Imovel | None:
     # Na barra lateral: as coordenadas de um ponto ou os arquivos do imóvel (um imóvel por vez), com
     # o tipo de cada arquivo reconhecido pelo conteúdo. O arquivo fica só na memória: não é gravado
-    entrada = st.radio("Imóvel do CAR", ["Nenhum", "Coordenadas", "Arquivos"], horizontal=True,
+    # O nome na barra é "Geolocalização" (pedido de 02/12/2026), para o ponto e para o imóvel do CAR
+    entrada = st.radio("Geolocalização", ["Nenhum", "Coordenadas", "Arquivos"], horizontal=True,
                        key="imovel_entrada",
-                       help="Para ver as condições num imóvel: nos três mapas aparecem o contorno dele e as células "
-                            "da grade que ele toca, e o painel do imóvel abre embaixo do mapa. O arquivo fica só "
-                            "na memória: não é gravado.")
+                       help="Para ver as condições num ponto ou num imóvel do CAR: nos mapas aparece o ponto ou o "
+                            "contorno do imóvel, e o painel dele abre embaixo do mapa. O arquivo fica só na "
+                            "memória: não é gravado.")
     imovel = None
     if entrada == "Arquivos":
         # Sem filtro de extensão: o tipo sai do conteúdo, e o que não for mapa fica de fora com aviso
@@ -5439,15 +5438,6 @@ def ficha_do_ponto(servico: servicos.Servico, ponto: pd.Series, automaticas: tup
         st.rerun(scope="fragment")
 
 
-def camadas_do_imovel_nas_camadas(imovel: car.Imovel, uf: str) -> list[pdk.Layer]:
-    # As mesmas células magenta e o mesmo contorno dos outros mapas navegáveis (camadas_do_imovel)
-    grade = grade_do_ponto(uf)
-    indices = celulas_do_imovel(imovel, imovel.chave, uf)
-    quadrados = pd.DataFrame({"Longitude": np.ravel(grade.lon)[indices], "Latitude": np.ravel(grade.lat)[indices],
-                              "altura": 0.0})
-    return camadas_do_imovel(imovel, quadrados, camadas.quadrado(*grade.meio_passo))
-
-
 def quadro_do_imovel_nas_camadas(imovel: car.Imovel, chuva: dict | None, legenda: str, quando: str, uf: str) -> None:
     # Embaixo do mapa, como nas outras páginas: a chuva da janela no imóvel, a média e a faixa das
     # células que ele toca, com o IDW das mesmas estações da superfície
@@ -5772,7 +5762,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     if janela_raios is not None:
         construtores |= {"densidade_raios": da_densidade, "raios_recentes": dos_raios_recentes}
     # O imóvel do CAR vai por cima de todas as camadas, fora da lista, e o mapa abre nele
-    do_imovel = camadas_do_imovel_nas_camadas(imovel, uf) if imovel is not None else []
+    do_imovel = camadas_do_imovel(imovel) if imovel is not None else []
     visao = visao_inicial(recorte) if imovel is None else visao_do_imovel(imovel, False)
     deck = camadas.deck(camadas.montar(pilha, construtores) + do_imovel, pdk.ViewState(**visao),
                         st.session_state.get("fundo_interativo", True))

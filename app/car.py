@@ -140,7 +140,9 @@ def fontes(arquivos: list[tuple[str, bytes]]) -> tuple[dict[str, Fonte], list[st
                 return
             for camada in nomes:
                 rotulo = f"{base} ({formato})" if len(nomes) == 1 else f"{base} ({formato}: {camada})"
-                achadas[rotulo] = Fonte(rotulo, formato, (("", conteudo),), camada)
+                # O GeoJSON tem uma camada só, e o nome dela é o "name" do arquivo; sem ele, é o do
+                # arquivo temporário da leitura, que muda a cada vez, e a leitura seguinte não o acharia
+                achadas[rotulo] = Fonte(rotulo, formato, (("", conteudo),), None if tipo == "geojson" else camada)
         else:
             de_fora.append(f"{caminho.name}: não é um formato de mapa")
 
