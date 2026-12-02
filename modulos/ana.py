@@ -34,8 +34,9 @@ COLUNAS_DAS_LEITURAS = ["codigo", "leitura_utc", *MEDIDAS, *(f"{medida}_situacao
 CASAS = 2            # a ANA manda duas casas, e a conta em float dá 13.999999999999998
 SEM_RIO = "N/A"      # o rio da estação pluviométrica
 # Os parâmetros, com os nomes como a ANA os escreve (com espaço e acento)
-UF, CODIGOS, FILTRO, DIA, FAIXA = ("Unidade Federativa", "Codigos_Estacoes", "Tipo Filtro Data",
-                                   "Data de Busca (yyyy-MM-dd)", "Range Intervalo de busca")
+UF, ESTACAO, CODIGOS, FILTRO, DIA, FAIXA = ("Unidade Federativa", "Código da Estação", "Codigos_Estacoes",
+                                            "Tipo Filtro Data", "Data de Busca (yyyy-MM-dd)",
+                                            "Range Intervalo de busca")
 PELA_LEITURA, PELA_ATUALIZACAO = "DATA_LEITURA", "DATA_ULTIMA_ATUALIZACAO"
 # As janelas que a ANA aceita: de 1 a 24 horas, e estes dias. Num dia que já passou, a de 30 dias
 # vai da 00:00 de 29 dias antes até o fim do dia; no dia de hoje, conta para trás a partir de agora
@@ -147,12 +148,22 @@ def _consultar(rota: str, parametros: dict) -> list:
 def cadastro(uf: str = config.UF) -> pd.DataFrame:
     # As estações telemétricas do estado. As datas vêm na hora de Brasília e ficam como vieram. A
     # área de drenagem (km²) é a da fluviométrica
-    itens = _consultar("HidroInventarioEstacoes/v1", {UF: uf})
+    return _do_inventario(_consultar("HidroInventarioEstacoes/v1", {UF: uf}), so_telemetricas=True)
+
+
+def estacao(codigo: int) -> pd.DataFrame:
+    # Uma estação pelo código, telemétrica ou não: a do código que voltou nas leituras sem estar no
+    # cadastro (a fluviométrica que a ANA não marca como telemétrica e traz a série da pluviométrica)
+    return _do_inventario(_consultar("HidroInventarioEstacoes/v1", {ESTACAO: int(codigo)}), so_telemetricas=False)
+
+
+def _do_inventario(itens: list, so_telemetricas: bool) -> pd.DataFrame:
     if not itens:
         return pd.DataFrame(columns=COLUNAS_DO_CADASTRO)
     tabela = pd.DataFrame(itens)
     try:
-        tabela = tabela[tabela["Tipo_Estacao_Telemetrica"].astype(str) == "1"]
+        if so_telemetricas:
+            tabela = tabela[tabela["Tipo_Estacao_Telemetrica"].astype(str) == "1"]
         estacoes = pd.DataFrame({
             "codigo": _como_numero(tabela["codigoestacao"]),
             "nome": tabela["Estacao_Nome"].str.strip(),

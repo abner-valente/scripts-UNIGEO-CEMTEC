@@ -285,3 +285,14 @@ def test_o_cadastro_fica_com_as_telemetricas_e_as_colunas_do_projeto(monkeypatch
     assert tabela.loc[0, "rio"] == "RIO PARAGUAI" and pd.isna(tabela.loc[1, "rio"])
     assert tabela.loc[0, "telemetrica_desde"] == pd.Timestamp("1996-04-01")
     assert bool(tabela.loc[0, "operando"])
+
+
+def test_a_estacao_pelo_codigo_vem_mesmo_sem_ser_telemetrica(monkeypatch):
+    servico = ANA(monkeypatch, ok([estacao("66825001", "LADÁRIO (RÉGUA)", telemetrica="0")]), ok([]))
+
+    tabela = ana.estacao(66825001)
+
+    _, parametros, _ = servico.consultas[0]
+    assert parametros == {"Código da Estação": 66825001}
+    assert tabela["codigo"].tolist() == [66825001] and list(tabela.columns) == ana.COLUNAS_DO_CADASTRO
+    assert ana.estacao(99999999).empty

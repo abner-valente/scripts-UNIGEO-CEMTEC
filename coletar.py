@@ -14,6 +14,9 @@ Feitos para o Agendador de Tarefas do Windows, pelo servidor\\coletar.bat, e rod
     python coletar.py raios                          # de 10 em 10 minutos: a contagem dos raios do GOES por hora e célula
     python coletar.py glm                            # a cada minuto: os flashes do GOES, do bucket da NOAA para a glm_rt
     python coletar.py glm --dia 2026-11-26           # quando precisar: um dia de MS inteiro, só o que falta (pode repetir)
+    python coletar.py ana                            # de hora em hora: o que a ANA gravou nas telemétricas desde a última leitura
+    python coletar.py ana --cadastro                 # uma vez por dia: as telemétricas de MS e dos vizinhos perto da divisa
+    python coletar.py ana --historico 2015-01-01     # uma vez só: os dias desde a data, retomando de onde parou
 
 A conexão é a BANCO_GRAVACAO do .env, no schema BANCO_SCHEMA (padrão: climageo). Com --teste
 (`python coletar.py inmet --teste`), é a BANCO_TESTE, no schema climageo_teste, que os testes
@@ -31,13 +34,13 @@ from datetime import datetime, timedelta, timezone
 
 import psycopg
 
-from modulos import (banco, cemaden, coletor_cemaden, coletor_glm, coletor_inmet, coletor_previsao, coletor_raios,
-                     config, glm, inmet)
+from modulos import (ana, banco, cemaden, coletor_ana, coletor_cemaden, coletor_glm, coletor_inmet, coletor_previsao,
+                     coletor_raios, config, glm, inmet)
 
 SCHEMA_DE_TESTE = "climageo_teste"
-# A carga do histórico leva horas sem ninguém olhando (~22 a do INMET, ~8 a do CEMADEN). Se a conexão
-# cair (o servidor derruba a parada por 10 minutos, e a API pode demorar isso numa fase ruim; a
-# máquina pode dormir), ela reconecta e retoma pelo que falta, até tantas vezes
+# A carga do histórico leva horas sem ninguém olhando (~22 a do INMET, ~8 a do CEMADEN, ~4 a da
+# ANA). Se a conexão cair (o servidor derruba a parada por 10 minutos, e a API pode demorar isso numa
+# fase ruim; a máquina pode dormir), ela reconecta e retoma pelo que falta, até tantas vezes
 RECONEXOES_NO_HISTORICO = 5
 ESPERA_PARA_RECONECTAR = 60    # segundos
 # Com a API fora do ar, a carga do histórico espera e retoma sozinha, por até 2 horas
@@ -102,6 +105,16 @@ def argumentos(linha: list[str] | None = None) -> argparse.Namespace:
     do_glm.add_argument("--dia", type=ler_data, action="append", metavar="DATA",
                         help="em vez do tempo real, o dia DATA inteiro, no horário de MS (das 00h às 24h), só os "
                              "arquivos que faltam; pode repetir: --dia 2026-11-26 --dia 2026-11-27")
+    do_ana = trabalhos.add_parser("ana", parents=[comum],
+                                  help="as leituras das telemétricas da ANA em MS e na faixa da divisa (de hora em hora)")
+    modo_ana = do_ana.add_mutually_exclusive_group()
+    modo_ana.add_argument("--cadastro", action="store_true",
+                          help=f"o inventário de MS e dos vizinhos, com as telemétricas a até {config.FAIXA_ANA_KM:g} km "
+                               "da divisa (uma vez por dia)")
+    modo_ana.add_argument("--historico", type=ler_data, metavar="DATA",
+                          help="os dias desde DATA (dias de Brasília), pulando os que já estão no banco")
+    do_ana.add_argument("--ate", type=ler_data, metavar="DATA",
+                        help="com --historico: até o dia DATA, inclusive (padrão: hoje)")
     opcoes = parser.parse_args(linha)
     if getattr(opcoes, "ate", None) and not opcoes.historico:
         parser.error("--ate só vale com --historico")
@@ -152,6 +165,10 @@ def executar(opcoes: argparse.Namespace) -> int:
         print("❌ A conta da PED do CEMADEN não está configurada no .env (CEMADEN_EMAIL e CEMADEN_SENHA; "
               "modelo: .env.example).")
         return 1
+    if opcoes.trabalho == "ana" and not (config.ANA_IDENTIFICADOR and config.ANA_SENHA):
+        print("❌ A conta do HidroWebService da ANA não está configurada no .env (ANA_IDENTIFICADOR e ANA_SENHA; "
+              "modelo: .env.example).")
+        return 1
     papel, schema = ("teste", SCHEMA_DE_TESTE) if opcoes.teste else ("gravacao", config.BANCO_SCHEMA)
     try:
         if opcoes.trabalho == "inmet" and opcoes.historico:
@@ -163,6 +180,10 @@ def executar(opcoes: argparse.Namespace) -> int:
             ate = opcoes.ate.date() if opcoes.ate else None
             carga = lambda conexao: coletor_cemaden.carregar_historico(conexao, opcoes.historico.date(), ate)
             return 1 if carregar_historico(papel, schema, carga, "a PED").falhas else 0
+        if opcoes.trabalho == "ana" and opcoes.historico:
+            ate = opcoes.ate.date() if opcoes.ate else None
+            carga = lambda conexao: coletor_ana.carregar_historico(conexao, opcoes.historico.date(), ate)
+            return 1 if carregar_historico(papel, schema, carga, "a ANA").falhas else 0
         if opcoes.trabalho == "previsao":
             coleta = coletor_previsao.coletar(lambda: banco.conectar(papel, schema=schema))
             return 1 if coleta.falhas else 0
@@ -178,7 +199,11 @@ def executar(opcoes: argparse.Namespace) -> int:
                 coleta = (coletor_glm.coletar_dias(conexao, [dia.date() for dia in opcoes.dia]) if opcoes.dia
                           else coletor_glm.coletar(conexao))
                 return 1 if coleta.falhas else 0
-            if opcoes.trabalho == "cemaden":
+            if opcoes.trabalho == "ana" and opcoes.cadastro:
+                return 1 if coletor_ana.atualizar_cadastro(conexao).falhas else 0
+            if opcoes.trabalho == "ana":
+                coleta = coletor_ana.coletar_ultimas(conexao)
+            elif opcoes.trabalho == "cemaden":
                 coleta = coletor_cemaden.coletar_ultimos(conexao)
             elif opcoes.extras:
                 coleta = coletor_inmet.coletar_extras(conexao)
@@ -197,6 +222,9 @@ def executar(opcoes: argparse.Namespace) -> int:
         return 1
     except glm.ErroGLM as erro:
         print(f"❌ GLM: {erro}")
+        return 1
+    except ana.ErroANA as erro:
+        print(f"❌ ANA: {erro}")
         return 1
     return 1 if coleta.falhas else 0
 

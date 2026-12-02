@@ -566,6 +566,32 @@ def ler_ana_leituras(conexao: psycopg.Connection, inicio, fim, codigos: Iterable
 
 
 @_sem_deixar_transacao
+def ultima_leitura_ana(conexao: psycopg.Connection, ate) -> datetime | None:
+    # A leitura mais recente até `ate`: a de uma estação com o relógio adiantado não conta
+    (ultima,) = conexao.execute("SELECT max(leitura_utc) FROM ana_telemetria WHERE leitura_utc <= %s",
+                                (_em_utc(ate),)).fetchone()
+    return None if ultima is None else ultima.astimezone(timezone.utc)
+
+
+@_sem_deixar_transacao
+def dias_ana_guardados(conexao: psycopg.Connection, desde: date, ate: date) -> set[date]:
+    # Os dias de Brasília, de desde a ate inclusive, que estão no banco: com leitura nas duas primeiras
+    # horas e nas duas últimas (a consulta à ANA é por dia de Brasília). O dia pela metade não conta: o
+    # de hoje, o primeiro da coleta pelos últimos dias (que conta as horas para trás a partir de agora)
+    # e o dia antigo só com a leitura que a ANA corrigiu. Um dia por vez, pelo índice da leitura,
+    # porque o DISTINCT dos dias leria a tabela inteira, de dezenas de milhões de leituras
+    parametros = {"desde": desde, "ate": ate, "fuso": str(config.FUSO_ANA), "borda": timedelta(hours=2)}
+    linhas = conexao.execute(
+        "SELECT dia::date FROM generate_series(%(desde)s::timestamp, %(ate)s::timestamp, interval '1 day') AS dia "
+        "WHERE EXISTS (SELECT 1 FROM ana_telemetria WHERE leitura_utc >= dia AT TIME ZONE %(fuso)s "
+        "AND leitura_utc < (dia + %(borda)s) AT TIME ZONE %(fuso)s) "
+        "AND EXISTS (SELECT 1 FROM ana_telemetria WHERE leitura_utc >= (dia + interval '1 day' - %(borda)s) "
+        "AT TIME ZONE %(fuso)s AND leitura_utc < (dia + interval '1 day') AT TIME ZONE %(fuso)s)",
+        parametros).fetchall()
+    return {dia for (dia,) in linhas}
+
+
+@_sem_deixar_transacao
 def ler_inmet(conexao: psycopg.Connection, inicio, fim, estacoes: list[str] | None = None) -> pd.DataFrame:
     colunas = ["estacao", "hora_utc", *COLUNAS_INMET, *COLUNAS_INMET_EXTRAS]
     filtro = sql.SQL(" AND estacao = ANY(%s)") if estacoes is not None else sql.SQL("")
