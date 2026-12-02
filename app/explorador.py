@@ -10,6 +10,7 @@ import base64
 import io
 import math
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -1713,9 +1714,11 @@ def camadas_do_imovel(imovel: car.Imovel, altura: float = 0.0) -> list[pdk.Layer
     # grade que ele toca fazem a conta do painel embaixo do mapa, mas não aparecem: os quadrados
     # confundiam quem não conhece a grade (pedido de 02/12/2026). No 3D, o contorno sobe à `altura`,
     # acima dos blocos, e fica sempre na frente. Nada disso responde ao mouse
-    forma = shapely.force_3d(imovel.forma, altura) if altura else imovel.forma
-    contorno = gpd.GeoDataFrame(geometry=[forma], crs="EPSG:4326").__geo_interface__
-    ponto = imovel.forma.geom_type == "Point"
+    # Vários imóveis juntos (car.juntos) vêm numa coleção: um desenho por imóvel
+    formas = list(imovel.forma.geoms) if imovel.forma.geom_type == "GeometryCollection" else [imovel.forma]
+    formas = [shapely.force_3d(forma, altura) for forma in formas] if altura else formas
+    contorno = gpd.GeoDataFrame(geometry=formas, crs="EPSG:4326").__geo_interface__
+    ponto = all(forma.geom_type in ("Point", "MultiPoint") for forma in formas)
     na_frente = {"parameters": {"depthCompare": "always"}} if altura else {}
     return [
         pdk.Layer("GeoJsonLayer", data=contorno, id="imovel_borda", stroked=True, filled=ponto,
@@ -1988,7 +1991,9 @@ def mapa_navegavel_da_variavel(produto: variaveis.Produto, modo: str, momento, r
     # A série do ponto e a do imóvel são o IDW refeito a cada instante: sem as retiradas, como o mapa
     do_mapa = retiradas.retirar(pd.concat([leituras, apoio], ignore_index=True), fora)
     if imovel is not None:
-        painel_do_imovel(produto, celulas, imovel, do_mapa, uf, modo_serie, marca)
+        paineis_dos_imoveis(imovel, celulas, uf, produto.nome, na_tabela(produto.decimais, produto.unidade),
+                            lambda escolhido: painel_do_imovel(produto, celulas, escolhido, do_mapa, uf, modo_serie,
+                                                               marca), "imovel_do_grafico_variavel")
     objetos = evento.selection.get("objects", {}) if evento is not None else {}
     if objetos.get("estacoes"):
         st.session_state["escolha_mapa_interativo"] = ("estacao", objetos["estacoes"][0]["titulo"])
@@ -2133,6 +2138,43 @@ def painel_da_chuva_no_ponto(celulas: pd.DataFrame, celula: int, leituras: pd.Da
 # O imóvel do CAR (ou o ponto informado) na barra lateral: nos três mapas, o painel dele abre
 # embaixo do mapa, com as células que ele toca. Nas variáveis e na chuva, a média das células;
 # no risco, o pior nível delas
+def na_tabela(decimais: int, unidade: str) -> Callable[[pd.DataFrame], str]:
+    return lambda dele: car.resumo_curto(dele["valor"], decimais, unidade)
+
+
+def risco_na_tabela(dele: pd.DataFrame) -> str:
+    pior = int(dele["nivel"].max())
+    return f"{config.ROTULOS_RISCO[pior]} ({pior} de 3)"
+
+
+def horas_na_tabela(dele: pd.DataFrame) -> str:
+    return f"{int(dele['valor'].max())} h"
+
+
+def paineis_dos_imoveis(imovel: car.Imovel, celulas: pd.DataFrame, uf: str, nome_do_valor: str,
+                        valor: Callable[[pd.DataFrame], str], painel: Callable[[car.Imovel], None], chave: str,
+                        com_grafico: bool = True) -> None:
+    # Um imóvel (ou o ponto): o painel dele. Vários (car.juntos): uma tabela com o valor de cada um no
+    # mapa e, embaixo, o painel do que for escolhido na lista (no mapa de camadas, sem gráfico)
+    if not imovel.partes:
+        painel(imovel)
+        return
+    linhas = []
+    for parte in imovel.partes:
+        dele = celulas[celulas["celula"].isin(celulas_do_imovel(parte, parte.chave, uf))]
+        linhas.append({"Imóvel": parte.titulo, "Município": parte.municipio, "Área": parte.detalhe,
+                       nome_do_valor: valor(dele) if not dele.empty else f"fora de {uf}"})
+    st.subheader(f"{len(imovel.partes)} imóveis")
+    st.dataframe(pd.DataFrame(linhas), hide_index=True, width="stretch")
+    st.caption("O valor de cada imóvel no mapa: nas células da grade que ele toca, a média e, entre parênteses, a "
+               "faixa (no risco, o pior nível)." + (" O gráfico vai embaixo, do imóvel escolhido na lista." if com_grafico
+                                                  else ""))
+    posicao = st.selectbox("Gráfico do imóvel" if com_grafico else "Imóvel em detalhe", range(len(imovel.partes)),
+                           key=f"{chave}_{imovel.chave}",
+                           format_func=lambda indice: imovel.partes[indice].titulo)
+    painel(imovel.partes[posicao])
+
+
 def celulas_dele(celulas: pd.DataFrame, imovel: car.Imovel, uf: str) -> pd.DataFrame | None:
     dele = celulas[celulas["celula"].isin(celulas_do_imovel(imovel, imovel.chave, uf))]
     if dele.empty:
@@ -2268,8 +2310,9 @@ def camadas_do_car(arquivos: tuple[tuple[str, bytes], ...]) -> tuple[dict[str, t
 
 
 def imovel_da_barra() -> car.Imovel | None:
-    # Na barra lateral: as coordenadas de um ponto ou os arquivos do imóvel (um imóvel por vez), com
-    # o tipo de cada arquivo reconhecido pelo conteúdo. O arquivo fica só na memória: não é gravado
+    # Na barra lateral: as coordenadas de um ponto ou os arquivos do imóvel (um ou vários imóveis do
+    # mesmo arquivo, car.juntos), com o tipo de cada arquivo reconhecido pelo conteúdo. O arquivo fica
+    # só na memória: não é gravado
     # O nome na barra é "Geolocalização" (pedido de 02/12/2026), para o ponto e para o imóvel do CAR
     entrada = st.radio("Geolocalização", ["Nenhum", "Coordenadas", "Arquivos"], horizontal=True,
                        key="imovel_entrada",
@@ -2305,10 +2348,15 @@ def imovel_da_barra() -> car.Imovel | None:
                         help="Uma por arquivo (o GeoPackage e o KML podem ter várias), com o tipo reconhecido entre "
                              "parênteses. Do SICAR, a da área do imóvel vem primeiro.")
                 tabela, rotulos = lidas[camada]
-                posicao = 0 if len(tabela) == 1 else st.selectbox(
-                    f"Imóvel ({len(tabela)} no arquivo)", range(len(tabela)), format_func=rotulos.__getitem__,
-                    key=f"imovel_escolhido_{camada}", help="Digite parte do código do CAR para procurar.")
-                imovel = car.imovel_da_linha(tabela, posicao)
+                # Um ou vários de uma vez (pedido de 02/12/2026): o mapa mostra todos, e embaixo dele vai
+                # uma tabela com o valor de cada um e o gráfico do que for escolhido
+                posicoes = [0] if len(tabela) == 1 else st.multiselect(
+                    f"Imóveis ({len(tabela)} no arquivo)", range(len(tabela)), default=[0],
+                    format_func=rotulos.__getitem__, key=f"imoveis_escolhidos_{camada}",
+                    placeholder="Escolha um ou mais imóveis",
+                    help="Um ou mais. Digite parte do código do CAR para procurar. Com vários, o mapa mostra todos, "
+                         "e embaixo dele vai uma tabela com o valor de cada um e o gráfico do que for escolhido.")
+                imovel = car.juntos([car.imovel_da_linha(tabela, posicao) for posicao in posicoes])
     elif entrada == "Coordenadas":
         texto = st.text_input("Latitude e longitude", key="imovel_coordenadas", placeholder="-20.4697, -54.6201",
                               help="A latitude primeiro, como sai do Google Maps, com ponto ou vírgula decimal; ou "
@@ -2415,8 +2463,10 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
     # A chuva do ponto e a do imóvel, sem as retiradas e com o CEMADEN, como o mapa
     do_mapa = retiradas.retirar(pd.concat([leituras, apoio, do_cemaden], ignore_index=True), fora)
     if imovel is not None:
-        painel_da_chuva_no_imovel(celulas, imovel, do_mapa, uf, legenda, quando, serie_de, serie_ate, por_dia,
-                                  acumulado)
+        paineis_dos_imoveis(imovel, celulas, uf, legenda, na_tabela(1, "mm"),
+                            lambda escolhido: painel_da_chuva_no_imovel(celulas, escolhido, do_mapa, uf, legenda, quando,
+                                                                        serie_de, serie_ate, por_dia, acumulado),
+                            "imovel_do_grafico_chuva")
     if tipo == "ponto":
         painel_da_chuva_no_ponto(celulas, escolhida, do_mapa, uf, legenda, quando, serie_de, serie_ate, por_dia,
                                  acumulado)
@@ -2500,7 +2550,10 @@ def mapa_navegavel_do_risco(modo: str, hora, dia, avaliadas: dict, completas: li
                          AJUDA_DO_GEOTIFF_DO_RISCO)
 
     if imovel is not None:
-        painel_do_risco_no_imovel(celulas, imovel, avaliadas, uf, legenda, recorte.fuso, hora_local)
+        paineis_dos_imoveis(imovel, celulas, uf, legenda, risco_na_tabela,
+                            lambda escolhido: painel_do_risco_no_imovel(celulas, escolhido, avaliadas, uf, legenda,
+                                                                        recorte.fuso, hora_local),
+                            "imovel_do_grafico_risco")
     # O ponto ou a estação clicada fica escolhida enquanto o deslizante anda, até outro clique
     objetos = evento.selection.get("objects", {}) if evento is not None else {}
     celula_clicada = objetos.get("pontos") or objetos.get(PONTOS_NO_RELEVO)
@@ -3582,7 +3635,12 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
                                                                  previsao.carimbo(modelo, rodada, mapa, dia, hoje))),
                          gravar, ajuda)
     if imovel is not None:
-        painel_previsto_no_imovel(mapa, celulas, imovel, pontos_grade, modelo, dia, hoje)
+        paineis_dos_imoveis(imovel, celulas, previsao.UF, mapa.nome,
+                            risco_na_tabela if mapa.risco == "nivel" else horas_na_tabela if mapa.risco == "horas"
+                            else na_tabela(mapa.decimais, mapa.unidade),
+                            lambda escolhido: painel_previsto_no_imovel(mapa, celulas, escolhido, pontos_grade, modelo,
+                                                                        dia, hoje),
+                            "imovel_do_grafico_previsto")
     if tipo == "ponto":
         painel_previsto_no_ponto(mapa, celulas, escolhida, pontos_grade, modelo, dia, hoje)
     elif tipo == "estacao" and escolhida in set(estacoes["Estação"]):
@@ -3814,7 +3872,11 @@ def horas_interativas(prevista: Prevista, mapa: previsao.MapaPrevisto, hora: pd.
                                                                  carimbo)),
                          gravar, ajuda)
     if imovel is not None:
-        painel_horario_no_imovel(mapa, celulas, imovel, pontos_grade, modelo, hora, desde)
+        paineis_dos_imoveis(imovel, celulas, previsao.UF, mapa.nome,
+                            risco_na_tabela if mapa.risco else na_tabela(mapa.decimais, mapa.unidade),
+                            lambda escolhido: painel_horario_no_imovel(mapa, celulas, escolhido, pontos_grade, modelo,
+                                                                       hora, desde),
+                            "imovel_do_grafico_horario")
     if tipo == "ponto":
         painel_horario_no_ponto(mapa, celulas, escolhida, pontos_grade, modelo, hora, desde)
     elif tipo == "estacao" and escolhida in set(estacoes["Estação"]):
@@ -4010,7 +4072,11 @@ def semanas_interativas(semanal: Semanal, mapa: previsao.MapaSemanal, semana: da
                                                                  previsao.carimbo_da_semana(rodada, semana))),
                          geotiff_semanal(mapa, valores, pontos_grade, semana, rodada))
     if imovel is not None:
-        painel_semanal_no_imovel(mapa, celulas, imovel, semanal_grade, pontos_grade, semana, rodada)
+        paineis_dos_imoveis(imovel, celulas, previsao.UF, mapa.nome,
+                            lambda dele: f"{numero_br(dele['valor'].mean(), mapa.decimais, True)} {mapa.unidade}",
+                            lambda escolhido: painel_semanal_no_imovel(mapa, celulas, escolhido, semanal_grade,
+                                                                       pontos_grade, semana, rodada),
+                            "imovel_do_grafico_semanal")
     if tipo == "ponto":
         painel_semanal_no_ponto(mapa, celulas, escolhida, semanal_grade, pontos_grade, semana, rodada)
     elif tipo == "estacao" and escolhida in set(estacoes["Estação"]):
@@ -5448,11 +5514,16 @@ def quadro_do_imovel_nas_camadas(imovel: car.Imovel, chuva: dict | None, legenda
     if len(valores) < config.MIN_ESTACOES_INTERPOLACAO:
         return
     celulas = celulas_do_ponto(valores, chuva["apoio"], "Chuva acumulada", quando, uf, nome=legenda)
-    dele = celulas_dele(celulas, imovel, uf)
-    if dele is None:
-        return
-    cabecalho_do_imovel(imovel, dele, f"**{legenda} {imovel.onde}, {quando}:** {car.resumo(dele['valor'], 1, 'mm')}",
-                        uf, conta="Cada célula leva o IDW das estações, o mesmo que pinta o mapa.")
+
+    def quadro(escolhido: car.Imovel) -> None:
+        dele = celulas_dele(celulas, escolhido, uf)
+        if dele is not None:
+            cabecalho_do_imovel(escolhido, dele, f"**{legenda} {escolhido.onde}, {quando}:** "
+                                                 f"{car.resumo(dele['valor'], 1, 'mm')}",
+                                uf, conta="Cada célula leva o IDW das estações, o mesmo que pinta o mapa.")
+
+    paineis_dos_imoveis(imovel, celulas, uf, legenda, na_tabela(1, "mm"), quadro, "imovel_do_quadro_camadas",
+                        com_grafico=False)
 
 
 # No mapa de camadas, a seta ao passar o mouse e a mão só com o botão apertado, arrastando (pedido de
