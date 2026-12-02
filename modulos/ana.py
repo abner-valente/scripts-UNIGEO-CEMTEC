@@ -6,9 +6,16 @@ Aquidauana, o Taquari em Coxim) e de outras operadoras (hidrelétricas, Itaipu, 
 delas são os pluviômetros do CEMADEN e as estações do INMET que já temos, repassados pela ANA.
 
 Conferido contra a API em 01/12/2026: uma leitura a cada 15 minutos (até ~2013, de hora em hora),
-com a chuva do intervalo em mm, a cota em cm e a vazão em m³/s, cada uma com a sua situação ("0" ou
-"1"), e vazias quando a estação não mede aquilo. As horas são as de Brasília (config.FUSO_ANA). Uma
-consulta leva até 10 estações e até 30 dias, e pode pedir só o que a ANA atualizou nas últimas horas.
+com a chuva do intervalo em mm, a cota em cm e a vazão em m³/s, e vazias quando a estação não mede
+aquilo. Cada medida tem a sua situação, o controle de qualidade da ANA: 0 é ok, 1 é suspeito e 2 é
+ruim (o manual; nas amostras apareceu também um 4, que ele não explica). As horas são as de Brasília
+(config.FUSO_ANA). Uma consulta leva até 10 estações e até 30 dias, e pode pedir só o que a ANA
+atualizou nas últimas horas. Os códigos são números de 7 ou 8 algarismos, sem zero à esquerda.
+
+Uma telemétrica pode ter dois códigos no cadastro, o de pluviométrica e o de fluviométrica (a das
+hidrelétricas, quase sempre: 147 das 296 pluviométricas da faixa, em 02/12/2026), e a série dela vem
+sempre com o de fluviométrica, com a chuva junto: pedir o código de pluviométrica traz as leituras com
+o outro. Quem pede não pode supor que volta o código que pediu.
 """
 import time
 from datetime import date, datetime
@@ -20,8 +27,8 @@ import requests
 from . import config
 
 COLUNAS_DO_CADASTRO = ["codigo", "nome", "tipo", "uf", "municipio", "rio", "bacia", "sub_bacia", "latitude",
-                       "longitude", "altitude", "operadora", "responsavel", "operando", "telemetrica_desde",
-                       "atualizada_em"]
+                       "longitude", "altitude", "area_drenagem", "operadora", "responsavel", "operando",
+                       "telemetrica_desde", "atualizada_na_ana"]
 MEDIDAS = ["chuva", "cota", "vazao"]
 COLUNAS_DAS_LEITURAS = ["codigo", "leitura_utc", *MEDIDAS, *(f"{medida}_situacao" for medida in MEDIDAS)]
 CASAS = 2            # a ANA manda duas casas, e a conta em float dá 13.999999999999998
@@ -138,7 +145,8 @@ def _consultar(rota: str, parametros: dict) -> list:
 
 
 def cadastro(uf: str = config.UF) -> pd.DataFrame:
-    # As estações telemétricas do estado. As datas vêm na hora de Brasília e ficam como vieram
+    # As estações telemétricas do estado. As datas vêm na hora de Brasília e ficam como vieram. A
+    # área de drenagem (km²) é a da fluviométrica
     itens = _consultar("HidroInventarioEstacoes/v1", {UF: uf})
     if not itens:
         return pd.DataFrame(columns=COLUNAS_DO_CADASTRO)
@@ -146,7 +154,7 @@ def cadastro(uf: str = config.UF) -> pd.DataFrame:
     try:
         tabela = tabela[tabela["Tipo_Estacao_Telemetrica"].astype(str) == "1"]
         estacoes = pd.DataFrame({
-            "codigo": tabela["codigoestacao"].astype(str).str.strip(),
+            "codigo": _como_numero(tabela["codigoestacao"]),
             "nome": tabela["Estacao_Nome"].str.strip(),
             "tipo": tabela["Tipo_Estacao"],
             "uf": tabela["UF_Estacao"],
@@ -155,17 +163,23 @@ def cadastro(uf: str = config.UF) -> pd.DataFrame:
             "bacia": tabela["Bacia_Nome"],
             "sub_bacia": tabela["Sub_Bacia_Nome"],
             **{coluna: pd.to_numeric(tabela[origem], errors="coerce")
-               for coluna, origem in (("latitude", "Latitude"), ("longitude", "Longitude"), ("altitude", "Altitude"))},
+               for coluna, origem in (("latitude", "Latitude"), ("longitude", "Longitude"), ("altitude", "Altitude"),
+                                      ("area_drenagem", "Area_Drenagem"))},
             "operadora": tabela["Operadora_Sigla"],
             "responsavel": tabela["Responsavel_Sigla"],
             "operando": tabela["Operando"].astype(str) == "1",
             **{coluna: pd.to_datetime(tabela[origem], errors="coerce", format="ISO8601")
                for coluna, origem in (("telemetrica_desde", "Data_Periodo_Telemetrica_Inicio"),
-                                      ("atualizada_em", "Data_Ultima_Atualizacao"))},
+                                      ("atualizada_na_ana", "Data_Ultima_Atualizacao"))},
         })
     except KeyError as erro:
         raise ErroANA(f"o cadastro veio sem o campo {erro}") from None
-    return estacoes.dropna(subset=["latitude", "longitude"])[COLUNAS_DO_CADASTRO].reset_index(drop=True)
+    estacoes = estacoes.dropna(subset=["codigo", "latitude", "longitude"]).astype({"codigo": "int64"})
+    return estacoes[COLUNAS_DO_CADASTRO].reset_index(drop=True)
+
+
+def _como_numero(codigos: pd.Series) -> pd.Series:
+    return pd.to_numeric(codigos.astype(str).str.strip(), errors="coerce")
 
 
 def _codigos(codigos) -> str:
@@ -207,7 +221,7 @@ def ler_leituras(itens: list) -> pd.DataFrame:
     tabela = pd.DataFrame(itens)
     try:
         leituras_ = pd.DataFrame({
-            "codigo": tabela["codigoestacao"].astype(str).str.strip(),
+            "codigo": _como_numero(tabela["codigoestacao"]),
             "leitura_utc": em_utc(tabela["Data_Hora_Medicao"]),
             **{medida: pd.to_numeric(tabela[f"{nome}_Adotada"], errors="coerce").round(CASAS)
                for medida, nome in zip(MEDIDAS, ("Chuva", "Cota", "Vazao"))},
@@ -216,5 +230,10 @@ def ler_leituras(itens: list) -> pd.DataFrame:
         })
     except KeyError as erro:
         raise ErroANA(f"as leituras vieram sem o campo {erro}") from None
-    leituras_ = leituras_.dropna(subset=["leitura_utc"]).drop_duplicates(["codigo", "leitura_utc"], keep="last")
+    # A ANA manda a situação também da medida que não veio (a vazão de quem não a mede, com "0")
+    for medida in MEDIDAS:
+        leituras_[f"{medida}_situacao"] = leituras_[f"{medida}_situacao"].where(leituras_[medida].notna())
+    # A leitura sem medida nenhuma não diz nada, e fica de fora
+    leituras_ = leituras_.dropna(subset=["codigo", "leitura_utc"]).dropna(subset=MEDIDAS, how="all")
+    leituras_ = leituras_.astype({"codigo": "int64"}).drop_duplicates(["codigo", "leitura_utc"], keep="last")
     return leituras_.sort_values(["codigo", "leitura_utc"])[COLUNAS_DAS_LEITURAS].reset_index(drop=True)

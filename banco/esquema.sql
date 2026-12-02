@@ -138,6 +138,81 @@ COMMENT ON COLUMN cemaden_chuva.chuva IS
     'mm desde a leitura anterior da estação (conferido: a soma do dia bate com o acumulado de 24 h da PED).';
 
 -- =====================================================
+-- AS TELEMÉTRICAS DA ANA
+-- =====================================================
+-- As estações telemétricas do HidroWebService da ANA em MS e as dos estados vizinhos a até
+-- config.FAIXA_ANA_KM da divisa (100 km, decidido em 02/12/2026): pluviômetros e réguas de rio, de
+-- várias operadoras. Parte delas são estações do INMET e do CEMADEN que já temos, repassadas pela ANA:
+-- ficam aqui também, e quem desenha os mapas de chuva não as repete. As leituras vão como a ANA manda,
+-- uma linha por leitura (de 15 em 15 minutos; de hora em hora nas mais antigas), com a chuva, a cota
+-- e a vazão juntas. Conferido contra a API em 01 e 02/12/2026.
+CREATE TABLE IF NOT EXISTS ana_estacao (
+    codigo            integer PRIMARY KEY,
+    nome              text NOT NULL,
+    tipo              text,
+    uf                char(2) NOT NULL,
+    municipio         text,
+    rio               text,
+    bacia             text,
+    sub_bacia         text,
+    latitude          double precision NOT NULL,
+    longitude         double precision NOT NULL,
+    altitude          real,
+    area_drenagem     double precision,
+    operadora         text,
+    responsavel       text,
+    operando          boolean,
+    telemetrica_desde timestamp,
+    atualizada_na_ana timestamp,
+    atualizada_em     timestamptz NOT NULL DEFAULT now(),
+    geom              geometry(Point, 4326)
+                      GENERATED ALWAYS AS (ST_SetSRID(ST_MakePoint(longitude, latitude), 4326)) STORED
+);
+COMMENT ON TABLE ana_estacao IS
+    'O cadastro das estações telemétricas da ANA em MS e nos estados vizinhos perto da divisa, como o '
+    'inventário do HidroWebService manda.';
+COMMENT ON COLUMN ana_estacao.codigo IS 'O código da estação na ANA, de 7 ou 8 algarismos (ex.: 66825000).';
+COMMENT ON COLUMN ana_estacao.tipo IS 'Como a ANA escreve: "Pluviometrica" ou "Fluviometrica".';
+COMMENT ON COLUMN ana_estacao.rio IS 'O rio da estação fluviométrica; vazio na pluviométrica.';
+COMMENT ON COLUMN ana_estacao.area_drenagem IS 'km², a área que drena para a estação fluviométrica.';
+COMMENT ON COLUMN ana_estacao.operadora IS 'Quem opera (faz a manutenção da) estação, como a ANA diz (ex.: SGB-CPRM, CEMADEN).';
+COMMENT ON COLUMN ana_estacao.responsavel IS 'A entidade responsável pela estação, como a ANA diz.';
+COMMENT ON COLUMN ana_estacao.telemetrica_desde IS 'O começo da telemetria, na hora de Brasília, como a ANA diz.';
+COMMENT ON COLUMN ana_estacao.atualizada_na_ana IS 'A última atualização do cadastro na ANA, na hora de Brasília.';
+COMMENT ON COLUMN ana_estacao.atualizada_em IS 'A última vez que o coletor reescreveu a estação aqui.';
+
+-- São ~18 milhões de linhas por ano, e a ordem das colunas é a que gasta menos espaço por linha (o
+-- horário, de 8 bytes, na frente); pelo mesmo motivo, não há a coletada_em das outras tabelas. A cota
+-- e a vazão vêm com duas casas, e em real voltam exatas até 131.072 (a vazão do Paraná na divisa
+-- fica nas dezenas de milhares de m³/s).
+CREATE TABLE IF NOT EXISTS ana_telemetria (
+    leitura_utc    timestamptz NOT NULL,
+    codigo         integer NOT NULL REFERENCES ana_estacao (codigo),
+    chuva          real,
+    cota           real,
+    vazao          real,
+    chuva_situacao smallint,
+    cota_situacao  smallint,
+    vazao_situacao smallint,
+    PRIMARY KEY (codigo, leitura_utc)
+) PARTITION BY RANGE (leitura_utc);
+CREATE INDEX IF NOT EXISTS ana_telemetria_leitura ON ana_telemetria (leitura_utc);
+COMMENT ON TABLE ana_telemetria IS
+    'As leituras das telemétricas da ANA, uma linha por leitura, com os valores adotados pela ANA. Uma '
+    'partição por mês, para sempre.';
+COMMENT ON COLUMN ana_telemetria.leitura_utc IS
+    'O momento da leitura, em UTC. A ANA manda na hora legal de Brasília (com o horário de verão de antes '
+    'de 2019), e o painel mostra na hora de MS.';
+COMMENT ON COLUMN ana_telemetria.chuva IS 'mm desde a leitura anterior da estação (15 minutos; 1 hora nas mais antigas).';
+COMMENT ON COLUMN ana_telemetria.cota IS 'cm, o nível do rio na régua da estação.';
+COMMENT ON COLUMN ana_telemetria.vazao IS 'm³/s.';
+COMMENT ON COLUMN ana_telemetria.chuva_situacao IS
+    'O controle de qualidade da ANA para a medida ao lado, o mesmo nas três: 0 ok, 1 suspeito, 2 ruim (o '
+    'manual do HidroWebService). Vazia quando a medida não veio.';
+COMMENT ON COLUMN ana_telemetria.cota_situacao IS 'O controle de qualidade da ANA: 0 ok, 1 suspeito, 2 ruim.';
+COMMENT ON COLUMN ana_telemetria.vazao_situacao IS 'O controle de qualidade da ANA: 0 ok, 1 suspeito, 2 ruim.';
+
+-- =====================================================
 -- A PREVISÃO DO OPEN-METEO, HORA A HORA
 -- =====================================================
 -- A grade e as estações têm as mesmas colunas, mas prazos diferentes (21 dias e para sempre), e a

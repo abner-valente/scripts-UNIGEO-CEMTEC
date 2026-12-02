@@ -31,6 +31,7 @@ def estacao(codigo, nome, tipo="Fluviometrica", telemetrica="1", rio="RIO PARAGU
     return {"codigoestacao": codigo, "Estacao_Nome": nome, "Tipo_Estacao": tipo, "UF_Estacao": "MS",
             "Municipio_Nome": "LADÁRIO", "Rio_Nome": rio, "Bacia_Nome": "RIO PARANÁ",
             "Sub_Bacia_Nome": "RIOS PARAGUAI,SÃO LOURENÇO E .", "Latitude": lat, "Longitude": lon, "Altitude": None,
+            "Area_Drenagem": "478000.0" if tipo == "Fluviometrica" else None,
             "Operadora_Sigla": "SGB-CPRM", "Responsavel_Sigla": "ANA", "Operando": "1",
             "Tipo_Estacao_Telemetrica": telemetrica, "Data_Periodo_Telemetrica_Inicio": "1996-04-01 00:00:00.0",
             "Data_Ultima_Atualizacao": "2026-04-07 00:00:00.0"}
@@ -121,8 +122,24 @@ def test_a_leitura_repetida_fica_uma_so_e_a_tabela_sai_em_ordem():
     tabela = ana.ler_leituras([leitura("67100000", "2026-11-24 15:15:00.0"), leitura("66825000"),
                                leitura("66825000", chuva="0.20")])
 
-    assert tabela["codigo"].tolist() == ["66825000", "67100000"]
+    assert tabela["codigo"].tolist() == [66825000, 67100000]
     assert tabela.loc[0, "chuva"] == 0.2
+
+
+def test_a_situacao_da_medida_que_nao_veio_fica_vazia():
+    item = leitura(vazao=None)
+    item["Vazao_Adotada_Status"] = "0"   # como a ANA manda
+
+    tabela = ana.ler_leituras([item])
+
+    assert pd.isna(tabela.loc[0, "vazao_situacao"]) and tabela.loc[0, "cota_situacao"] == 0
+
+
+def test_a_leitura_sem_medida_nenhuma_fica_de_fora():
+    tabela = ana.ler_leituras([leitura(hora="2026-11-24 15:00:00.0"),
+                               leitura(hora="2026-11-24 15:15:00.0", chuva=None, cota=None, vazao=None)])
+
+    assert tabela["leitura_utc"].dt.strftime("%H:%M").tolist() == ["18:00"]
 
 
 def test_a_consulta_sem_registro_volta_vazia(monkeypatch):
@@ -261,8 +278,10 @@ def test_o_cadastro_fica_com_as_telemetricas_e_as_colunas_do_projeto(monkeypatch
     _, parametros, _ = servico.consultas[0]
     assert parametros == {"Unidade Federativa": "MS"}
     assert list(tabela.columns) == ana.COLUNAS_DO_CADASTRO
-    assert tabela["codigo"].tolist() == ["66825000", "1957000"]
+    assert tabela["codigo"].tolist() == [66825000, 1957000]
     assert tabela.loc[0, ["latitude", "longitude"]].tolist() == [-19.0019, -57.5953]
+    assert tabela.loc[0, "area_drenagem"] == 478000.0 and pd.isna(tabela.loc[1, "area_drenagem"])
+    assert tabela.loc[0, "atualizada_na_ana"] == pd.Timestamp("2026-04-07")
     assert tabela.loc[0, "rio"] == "RIO PARAGUAI" and pd.isna(tabela.loc[1, "rio"])
     assert tabela.loc[0, "telemetrica_desde"] == pd.Timestamp("1996-04-01")
     assert bool(tabela.loc[0, "operando"])

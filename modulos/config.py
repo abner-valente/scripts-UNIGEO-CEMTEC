@@ -217,12 +217,14 @@ RECUSAS_NO_LIMITE_CEMADEN = 3
 # =====================================================
 # HIDROWEBSERVICE DA ANA (TELEMÉTRICAS)
 # =====================================================
-# A conta (identificador e senha) dá um token de 2 horas, que vai no "Authorization: Bearer". O
+# A conta (identificador e senha) dá um token, que vai no "Authorization: Bearer". O login diz que
+# ele vale 2 horas, mas o manual da ANA (versão de 20/02/2026) diz 60 minutos, e avisa que login
+# repetido demais pode bloquear o endereço: o token é renovado aos 50 minutos, e só então. O
 # serviço oscila: em 01/12/2026, em cinco minutos, o login esperou 30 s por um HTTP 504 e depois o
 # serviço inteiro respondeu 503 por alguns minutos, antes de voltar a responder em ~1 s. Por isso
 # as tentativas são mais e esperam mais que as das outras APIs (15, 30, 60 e 120 s)
 URL_ANA = "https://www.ana.gov.br/hidrowebservice/EstacoesTelemetricas"
-VALIDADE_TOKEN_ANA = 1.5 * 3600      # segundos: renova antes das 2 horas, numa carga longa
+VALIDADE_TOKEN_ANA = 50 * 60         # segundos
 TIMEOUT_ANA = 120                    # segundos
 INTERVALO_ANA = 1.0                  # segundos entre o começo de uma consulta e o da seguinte (sem limite publicado)
 TENTATIVAS_ANA = 5
@@ -232,6 +234,10 @@ ESTACOES_POR_CONSULTA_ANA = 10       # o máximo que a ANA aceita (HTTP 406 com 
 # o relógio adiantou (16/10/2016) falta a hora da meia-noite, e na que atrasou (19/02/2017) a hora
 # repetida aparece uma vez só
 FUSO_ANA = ZoneInfo("America/Sao_Paulo")
+# As estações dos estados vizinhos a até esta distância da divisa de MS entram no cadastro e na
+# coleta, para a borda dos mapas (decidido em 02/12/2026: são 271 vizinhas, além das 239 de MS). A
+# margem retangular do INMET (MARGEM_RECORTE) traria 1.533 estações, quase o Paraná inteiro
+FAIXA_ANA_KM = 100
 
 # =====================================================
 # RAIOS DO GOES (GLM)

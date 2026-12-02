@@ -3,8 +3,8 @@
 PostgreSQL 16, com PostGIS 3.4, no schema `climageo`. O esquema está em `banco/esquema.sql`; as
 decisões que o desenham, no passo 3 de docs/plano_arquitetura.md e na decisão 6 de
 docs/escopo_v0.3.1.md. Em resumo: o banco guarda só as horas, do INMET e da previsão, e o dia, a
-semana e o mês saem delas na leitura; o EC46 é a exceção e fica por semana, e a chuva do CEMADEN fica
-por leitura, como a PED manda.
+semana e o mês saem delas na leitura; o EC46 é a exceção e fica por semana, e a chuva do CEMADEN e as
+telemétricas da ANA ficam por leitura, como a PED e a ANA mandam.
 
 Três coisas moram aqui:
 - **conectar**, com o papel certo: o usuário que grava (os coletores), o que só lê (o painel e a
@@ -33,7 +33,7 @@ import psycopg
 from psycopg import sql
 from psycopg.pq import TransactionStatus
 
-from . import calculos, cemaden, config, openmeteo
+from . import ana, calculos, cemaden, config, openmeteo
 
 # Como cada tabela particionada é dividida, e por qual coluna (decisão de 09/10/2026)
 PARTICOES = {
@@ -41,6 +41,7 @@ PARTICOES = {
     "previsao_horaria_grade": ("dia", "rodada_utc"),
     "previsao_horaria_estacao": ("mes", "rodada_utc"),
     "cemaden_chuva": ("mes", "leitura_utc"),
+    "ana_telemetria": ("mes", "leitura_utc"),
 }
 COLUNAS_CEMADEN_CHUVA = ["estacao", "leitura_utc", "chuva"]
 DIAS_DA_GRADE = 21   # a grade guarda 21 dias de rodadas: 14 de horizonte e uma semana de folga
@@ -322,6 +323,42 @@ def gravar_cemaden_chuva(conexao: psycopg.Connection, leituras: pd.DataFrame) ->
     return gravadas
 
 
+def gravar_ana_estacoes(conexao: psycopg.Connection, cadastro: pd.DataFrame) -> int:
+    # O inventário da ANA vale como vem (o de ana.cadastro, já recortado pela faixa da divisa). Só a
+    # estação que mudou é reescrita
+    if cadastro.empty:
+        return 0
+    colunas = list(ana.COLUNAS_DO_CADASTRO)
+    _carregar(conexao, "ana_estacao", colunas, _linhas(cadastro.drop_duplicates("codigo"), colunas))
+    novos, antes, depois = _atribuicoes(colunas[1:], "ana_estacao")
+    gravadas = conexao.execute(
+        sql.SQL("INSERT INTO ana_estacao ({}) SELECT {} FROM carga ON CONFLICT (codigo) "
+                "DO UPDATE SET {}, atualizada_em = now() WHERE ({}) IS DISTINCT FROM ({})")
+        .format(_lista(colunas), _lista(colunas), novos, antes, depois)).rowcount
+    conexao.commit()
+    return gravadas
+
+
+def gravar_ana_leituras(conexao: psycopg.Connection, leituras: pd.DataFrame) -> int:
+    # As leituras de ana.leituras e ana.atualizadas, de estações que já estão no cadastro. A que a ANA
+    # corrigiu depois (o valor ou a situação) é reescrita; a que veio igual, não. Em ordem, como no
+    # CEMADEN: a carga do histórico e o coletor de hora em hora não se travam. A mesma leitura pode vir
+    # em dois lotes (a telemétrica de dois códigos, ana.py): fica a última
+    if leituras.empty:
+        return 0
+    leituras = leituras.drop_duplicates(["codigo", "leitura_utc"], keep="last")
+    colunas = list(ana.COLUNAS_DAS_LEITURAS)
+    garantir_particoes(conexao, "ana_telemetria", leituras["leitura_utc"].min(), leituras["leitura_utc"].max())
+    _carregar(conexao, "ana_telemetria", colunas, _linhas(leituras, colunas))
+    novos, antes, depois = _atribuicoes(colunas[2:], "ana_telemetria")
+    gravadas = conexao.execute(
+        sql.SQL("INSERT INTO ana_telemetria ({}) SELECT {} FROM carga ORDER BY codigo, leitura_utc "
+                "ON CONFLICT (codigo, leitura_utc) DO UPDATE SET {} WHERE ({}) IS DISTINCT FROM ({})")
+        .format(_lista(colunas), _lista(colunas), novos, antes, depois)).rowcount
+    conexao.commit()
+    return gravadas
+
+
 # =====================================================
 # LER
 # =====================================================
@@ -501,6 +538,31 @@ def ler_cemaden_chuva(conexao: psycopg.Connection, inicio, fim, estacoes: list[s
                                          "ORDER BY estacao, leitura_utc")
                         .format(_lista(COLUNAS_CEMADEN_CHUVA), filtro), argumentos)
     return _horas_em_utc(_numeros(resultado, ["chuva"]), ["leitura_utc"])
+
+
+@_sem_deixar_transacao
+def ler_ana_estacoes(conexao: psycopg.Connection, uf: str | None = None) -> pd.DataFrame:
+    colunas = list(ana.COLUNAS_DO_CADASTRO)
+    filtro, argumentos = (sql.SQL(" WHERE uf = %s"), (uf,)) if uf else (sql.SQL(""), ())
+    tabela = _tabela(conexao, sql.SQL("SELECT {} FROM ana_estacao{} ORDER BY codigo").format(_lista(colunas), filtro),
+                     argumentos)
+    for coluna in ("telemetrica_desde", "atualizada_na_ana"):
+        tabela[coluna] = pd.to_datetime(tabela[coluna])
+    return _numeros(tabela, ["latitude", "longitude", "altitude", "area_drenagem"])
+
+
+@_sem_deixar_transacao
+def ler_ana_leituras(conexao: psycopg.Connection, inicio, fim, codigos: Iterable[int] | None = None) -> pd.DataFrame:
+    # As leituras de (início, fim], como no CEMADEN, nas colunas de ana.ler_leituras
+    colunas = list(ana.COLUNAS_DAS_LEITURAS)
+    filtro = sql.SQL(" AND codigo = ANY(%s)") if codigos is not None else sql.SQL("")
+    argumentos = (_em_utc(inicio), _em_utc(fim), *([[int(codigo) for codigo in codigos]] if codigos is not None else []))
+    resultado = _tabela(conexao, sql.SQL("SELECT {} FROM ana_telemetria WHERE leitura_utc > %s AND leitura_utc <= %s{} "
+                                         "ORDER BY codigo, leitura_utc").format(_lista(colunas), filtro), argumentos)
+    resultado = _numeros(resultado.astype({"codigo": "int64"}), ana.MEDIDAS)
+    for medida in ana.MEDIDAS:
+        resultado[f"{medida}_situacao"] = resultado[f"{medida}_situacao"].astype("Int16")
+    return _horas_em_utc(resultado, ["leitura_utc"])
 
 
 @_sem_deixar_transacao
