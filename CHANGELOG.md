@@ -40,7 +40,7 @@ O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como
 - **O mapa** ocupa 82% da largura, com 1.008 px de altura. Embaixo dele ficam as legendas das camadas ligadas, lado a lado, e uma frase com o que cada camada mostra: quantos relatos entraram (e quantos o serviço tem), a janela da chuva e de quantas estações ela veio.
 - **A chuva é a da página Chuva**: as mesmas estações, as vizinhas na borda, os pluviômetros do CEMADEN e o agrupamento de 15 km dos números. Aqui, o número só aparece onde choveu.
 - **O botão "Estações retiradas"**, o mesmo das outras páginas, com uma lista para a chuva, a temperatura, a umidade, o vento e o risco de fogo, que valem também nas outras páginas.
-- **O imóvel do CAR**, o mesmo das outras páginas, na barra lateral: o mapa abre no imóvel, com o contorno e as células que ele toca por cima das camadas, e embaixo do mapa vai a chuva da janela no imóvel (a média e a faixa das células).
+- **A geolocalização** (o ponto ou o imóvel do CAR), a mesma das outras páginas, na barra lateral: o mapa abre no imóvel, com o contorno por cima das camadas, e embaixo do mapa vai a chuva da janela no imóvel (a média e a faixa das células que ele toca).
 
 ### Novo: os relatos do CICOE
 
@@ -78,6 +78,14 @@ Pedido da equipe (27/11/2026): algumas estações mandam chuva errada, como 0,0 
 
 As que saem vão para o botão **"Estações retiradas"**, numa seção "Pela regra da chuva" com o motivo de cada uma, separadas por estado (MS primeiro) e, dentro de cada estado, por rede (INMET e CEMADEN) ("leitura em 85% das horas", "0,0 mm, e 4 de 5 vizinhas a até 100 km choveram"), e o botão ganha o **⚠️**. A nota embaixo do mapa as lista. Na página Chuva elas continuam nas barras e nos gráficos, como as retiradas à mão; no Mapa de camadas, a chuva da ficha dos relatos também as pula. Com os dados de 20 a 27/11/2026, saíam ~30 estações em 96 h e 16 no mensal.
 
+### Mudou: a geolocalização (o imóvel do CAR)
+
+Pedido da equipe (02/12/2026), em todas as páginas com mapa navegável:
+
+- **"Imóvel do CAR" virou "Geolocalização"**, na barra lateral, com as mesmas opções: nenhum, coordenadas ou arquivos.
+- **No mapa, só o contorno do imóvel** (ou o ponto). As células em magenta, que mostravam onde a interpolação é lida, saíram: confundiam quem não é da área. A conta não mudou: a média e a faixa continuam vindo das células que o imóvel toca. No 3D, o contorno fica por cima dos blocos.
+- **Vários imóveis de uma vez**: num arquivo com vários, a lista aceita mais de um. O mapa mostra todos e se enquadra neles; embaixo dele vai uma tabela com o município, a área e o valor de cada um no mapa (a média e a faixa; no risco, o pior nível), e o gráfico do imóvel escolhido na lista. Com um só, fica como era.
+
 ### Mudou: os raios um a um na página Raios
 
 - **No Agora, os flashes de MS vão um a um até 50 mil na janela** (antes, 5 mil; acima disso o estado inteiro virava quadradinhos). No alcance MS, todos os flashes do mapa vão um a um. Acima do limite, só os mais velhos vão em quadradinhos, e nenhum flash some. Cada faixa de tempo vai numa camada com a sua cor, e o mapa que o navegador recebe a cada minuto pesa um terço a menos por flash.
@@ -90,6 +98,7 @@ As que saem vão para o botão **"Estações retiradas"**, numa seção "Pela re
 
 ### Corrigido
 
+- **O GeoJSON sem o campo "name" não abria na geolocalização**: o painel procurava no arquivo uma camada com um nome que ele não tinha. Agora abre com ou sem o "name".
 - **Na chuva do mapa navegável, os números escondidos do agrupamento de 15 km saíam inteiros** desde a 0.4.1, embolados atrás do maior do grupo. Com o estado inteiro à vista, eles voltam a ficar pequenos, e crescem ao aproximar o mapa.
 
 ## [0.4.1] — 25/11/2026

@@ -703,7 +703,7 @@ Toda página segue o mesmo desenho:
 No observado, a barra lateral tem:
 
 - o **estado** e o período, que valem para a página inteira;
-- a caixa **"Mapa de fundo"** e o **imóvel do CAR**, que valem para o mapa navegável;
+- a caixa **"Mapa de fundo"** e a **geolocalização** (um ponto ou o imóvel do CAR), que valem para o mapa navegável;
 - o **cache** local.
 
 O seletor de estado só oferece as UFs que têm shapefile em `shp/` — hoje **os 25 que têm estação automática operante**, ou seja, todos menos RR e SE, cujas estações estão todas em pane. Para acrescentar uma delas quando voltarem, rode `python ferramentas/simplificar_municipios.py --uf SIGLA` (veja [Shapefiles](#shapefiles)). Trocar de estado troca junto o fuso (é ele que decide onde o dia começa), as estações e os shapefiles, e cada estado tem o seu lugar no cache: duas pessoas no mesmo painel, em estados diferentes, não veem o mapa uma da outra. Nos gráficos das estações (a seção **Séries temporais**, embaixo da página Mapas), cada grandeza ganha o seu gráfico — escalas diferentes nunca se misturam num eixo só —, com as séries que a equipe de meteorologia definiu: no gráfico horário, a máxima, a mínima e a média da hora; no diário, as do dia mais a compensada. **Cor separa a estação, traço separa a série**, e clicar numa série da legenda deixa só ela no gráfico **e no balão** — Shift+clique na série destacada traz todas de volta. Zoom com Shift + roda, e tudo baixável em CSV. O cursor em **qualquer ponto** do gráfico marca a hora mais próxima com uma régua vertical e abre um balão só com **todas as estações daquele instante** — antes era preciso acertar o mouse em cima de um ponto, e o balão trazia uma linha de cada vez, que é justamente a comparação que não se queria fazer.
@@ -734,15 +734,16 @@ O mesmo assunto, na mesma escolha, em dois desenhos. A vista nasce em **Navegáv
 | **Relevo 3D** | Nas páginas de Chuva e de Risco de Fogo, a caixa "Relevo 3D" levanta cada célula da grade: na chuva, a altura é o valor; no risco, um degrau por nível, com o nível 0 no chão. Segure o botão direito (ou Ctrl) e arraste para inclinar |
 | **Boletim** | O mapa do relatório, o mesmo do `main.py`: a superfície recortada pelo contorno do estado, as estações como pontos, a escala de cores fixa. Um por vez, no meio da tela |
 
-### Imóvel do CAR
+### Geolocalização
 
-Para responder "quanto choveu (ou qual o risco) na minha propriedade". Na barra lateral, **"Imóvel do CAR"**:
+Para responder "quanto choveu (ou qual o risco) na minha propriedade". Na barra lateral, **"Geolocalização"**:
 
 | | |
 |---|---|
 | **Coordenadas** | Um ponto, por latitude e longitude |
-| **Arquivos** | O imóvel em shapefile (as partes `.shp`, `.shx`, `.dbf`, `.prj`, soltas ou num `.zip`), GeoJSON, GeoPackage, KML ou KMZ. O tipo sai do conteúdo, não da extensão. O arquivo fica na memória do painel e não é gravado em disco |
-| **No mapa navegável** | O mapa se centra no imóvel e destaca em magenta as células da grade que ele toca. Um quadro dá a média e a faixa dessas células (ou o pior nível, no risco), e o clique no imóvel abre a série dele |
+| **Arquivos** | O imóvel do CAR em shapefile (as partes `.shp`, `.shx`, `.dbf`, `.prj`, soltas ou num `.zip`), GeoJSON, GeoPackage, KML ou KMZ. O tipo sai do conteúdo, não da extensão. O arquivo fica na memória do painel e não é gravado em disco. Num arquivo com vários imóveis, a lista aceita **um ou mais** (digite parte do código do CAR para procurar) |
+| **No mapa navegável** | O mapa se centra no imóvel e mostra **só o contorno** dele (ou o ponto), por cima das camadas; no 3D, por cima dos blocos. Embaixo do mapa, um quadro dá a média e a faixa das células da grade que o imóvel toca (ou o pior nível, no risco), e o clique no imóvel abre a série dele. As células entram na conta, mas não são desenhadas: confundiam quem não é da área (pedido da equipe, 02/12/2026) |
+| **Vários imóveis** | O mapa mostra o contorno de todos e se enquadra neles. Embaixo, uma tabela com o município, a área e o valor de cada um no mapa (a média e a faixa; no risco, o pior nível), e o gráfico do imóvel escolhido na lista logo abaixo dela |
 
 ### O menu "Baixar"
 
@@ -884,7 +885,7 @@ A última opção de "Variável" na página **Mapas**. Onde fica cada estação 
 
 ### Previsão (MS)
 
-A previsão do tempo para Mato Grosso do Sul, do [Open-Meteo](https://open-meteo.com/), com três modelos: **ECMWF**, **GFS** e **ICON**. O ECMWF e o GFS vão até o dia 14; o ICON, até o dia 7. São páginas à parte porque não usam nenhum filtro do observado. Na barra lateral ficam o **modelo** do mapa (um por vez), a caixa "Mapa de fundo" e o imóvel do CAR.
+A previsão do tempo para Mato Grosso do Sul, do [Open-Meteo](https://open-meteo.com/), com três modelos: **ECMWF**, **GFS** e **ICON**. O ECMWF e o GFS vão até o dia 14; o ICON, até o dia 7. São páginas à parte porque não usam nenhum filtro do observado. Na barra lateral ficam o **modelo** do mapa (um por vez), a caixa "Mapa de fundo" e a geolocalização.
 
 | | |
 |---|---|
@@ -920,7 +921,7 @@ Um pedido do CICOE, num grupo do menu só dele, **CICOE (em desenvolvimento)**, 
 | **Os raios** | Os flashes dos 15, 30 ou 60 minutos até agora ou até a data e hora escolhidas, **um a um**, na cor do tempo desde o flash, como no Agora da página Raios: até 50 mil na janela; acima disso, os mais velhos vão em quadradinhos, e a frase embaixo do mapa diz quantos |
 | **O mapa** | 82% da largura e 1.008 px de altura. Embaixo, as legendas das camadas ligadas, lado a lado, e o que cada camada mostra: quantos relatos entraram (e quantos o serviço tem), a janela da chuva e de quantas estações ela veio. A página se atualiza sozinha a cada minuto, sem perder as camadas ligadas nem a posição do mapa |
 | **A chuva** | A da página Chuva: as mesmas estações, as vizinhas na borda, os pluviômetros do CEMADEN e o agrupamento de 15 km dos números. Aqui, o número só aparece onde choveu. O botão [Estações retiradas](#botão-estações-retiradas) é o mesmo das outras páginas, com uma lista para a chuva, a temperatura, a umidade, o vento e o risco de fogo |
-| **O imóvel do CAR** | O mesmo das outras páginas (veja [Imóvel do CAR](#imóvel-do-car)), na barra lateral: o mapa abre no imóvel, com o contorno e as células que ele toca, em magenta, por cima de todas as camadas, e embaixo do mapa vai a chuva da janela no imóvel: a média e a faixa das células, pelo IDW da superfície |
+| **A geolocalização** | A mesma das outras páginas (veja [Geolocalização](#geolocalização)), na barra lateral: o mapa abre no ponto ou no imóvel do CAR, com o contorno por cima de todas as camadas, e embaixo do mapa vai a chuva da janela no imóvel: a média e a faixa das células que ele toca, pelo IDW da superfície. Com vários imóveis, a tabela com a chuva de cada um e, embaixo, o quadro do escolhido |
 | **Os relatos do CICOE** | Os do formulário do CICOE (Survey123), lidos do PIN MS, o portal de mapas do estado, no máximo a cada 10 minutos. Um ícone por tipo de ocorrência: alagamento ou inundação, ponte danificada, rodovia interditada, queda de árvores, vendaval ou granizo, deslizamento de terra, incêndio e outra. Sem acesso ao PIN MS, o mapa sai sem eles, com um aviso |
 | **A ficha** | O clique num ícone abre, ao lado do mapa, a foto anexada, reduzida e sem os dados da câmera (como a posição de GPS), e embaixo dela o tipo, a descrição, a data e horário da observação e a última atualização no serviço. Fica aberta até outro clique num ícone ou o botão "Fechar a ficha" |
 | **O tempo na hora da observação** | Na ficha: as medidas **no local do relato**, interpoladas pelo mesmo IDW do mapa: a temperatura, a umidade e a rajada da leitura mais recente até a hora da observação que já chegou da maioria das estações (as do INMET e as vizinhas), e a chuva na hora e nas 24 horas antes (com os pluviômetros do CEMADEN), cada medida sem as estações da lista dela na gaveta; a leitura do INMET que cobre aquele horário, na estação mais próxima (temperatura, umidade, rajada, chuva na hora e nas 24 horas antes); o pluviômetro do CEMADEN mais próximo com leitura, a até 50 km; e os flashes do GLM a até 20 km nas 3 horas antes. As estações retiradas ficam de fora: a ficha vai à seguinte |
@@ -972,7 +973,7 @@ Cada produto ganha a sua seção em [Como usar](#como-usar), sempre com as mesma
 │   ├── servicos.py       # Os serviços de fora no mapa de camadas (os relatos do CICOE): ícones, ficha e o tempo na hora
 │   ├── previsao.py       # Previsão na tela: a rodada guardada de cada modelo, as séries e os mapas dos dias e das horas
 │   ├── raios.py          # Os raios do GOES-19 na tela: o Agora e a densidade por km²
-│   ├── car.py            # O imóvel do CAR: a leitura do arquivo (ou das coordenadas) e as células que ele toca
+│   ├── car.py            # A geolocalização: a leitura do arquivo do CAR (ou das coordenadas) e as células que o imóvel toca
 │   ├── referencia.py     # A localização das estações: o município de cada uma e o mapa de referência
 │   ├── dados.py          # Coleta com cache, usada só pelo explorador
 │   ├── variaveis.py      # Catálogo do que se pode mapear e traçar, com a regra de cada um
