@@ -618,7 +618,8 @@ def retiradas_da_variavel(grandeza: str) -> set[str]:
 def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame,
                          vizinhas: pd.DataFrame, cadastro_cemaden: pd.DataFrame | None = None,
                          automaticas: dict[str, str] | None = None, regra: str | None = None,
-                         cadastro_ana: pd.DataFrame | None = None, sem_pluviometro: list[str] | None = None) -> None:
+                         cadastro_ana: pd.DataFrame | None = None, sem_pluviometro: list[str] | None = None,
+                         aviso: str | None = None) -> None:
     # A gaveta à direita dos mapas: uma lista de estações a retirar para cada variável na tela.
     # Flutua por cima da aba (ESTILO_DA_GAVETA) e abre e fecha sem refazer os mapas; fechada, mostra
     # quantas estações estão fora, para ninguém esquecer delas. `onde` separa as gavetas das abas,
@@ -629,7 +630,7 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
     # (`automaticas`, com o motivo) vêm numa seção à parte, e a gaveta ganha o ⚠️ (pedido da equipe,
     # 27/11/2026). As telemétricas da ANA (`cadastro_ana`) vêm por último, as do estado e depois as
     # vizinhas, marcadas como as do INMET; as réguas sem pluviômetro (`sem_pluviometro`), fora sempre,
-    # só são citadas
+    # só são citadas. `aviso` vem no alto, sem o ⚠️ (a janela em que a regra não roda)
     automaticas = automaticas or {}
     guardadas = st.session_state.setdefault("retiradas", {})
     de_fora = set(vizinhas["Estação"]) - set(estacoes["Estação"])
@@ -648,6 +649,8 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
         st.html(ESTILO_DA_GAVETA)
         with st.expander(f"⚠️ {titulo}" if automaticas else titulo,
                          icon=":material/location_off:", key=f"expansor_retiradas_{onde}"):
+            if aviso:
+                st.caption(aviso)
             if automaticas:
                 st.markdown("**⚠️ Pela regra da chuva**")
                 st.markdown(lista_da_regra(automaticas, estacoes, vizinhas, cadastro_cemaden, cadastro_ana))
@@ -699,11 +702,16 @@ def lista_da_regra(automaticas: dict[str, str], estacoes: pd.DataFrame, vizinhas
     return "\n\n".join(blocos)
 
 
-REGRA_DA_CHUVA = (f"Nas janelas de 96 h e mensal, sai sozinha do mapa e da interpolação da chuva a estação que "
+REGRA_DA_CHUVA = (f"Nas janelas de 96 h, mensal e do período, sai sozinha do mapa e da interpolação da chuva a "
+                  f"estação que "
                   f"mandou leitura em menos de {chuva_calc.FRACAO_MINIMA:.0%} das horas (o zero conta como leitura), "
                   f"ou que somou 0,0 mm enquanto pelo menos {'/'.join(map(str, chuva_calc.VIZINHAS_COM_CHUVA))} das "
                   f"vizinhas a até {chuva_calc.RAIO_DAS_VIZINHAS_KM:.0f} km mediram "
                   f"{chuva_calc.CHUVA_DAS_VIZINHAS_MM:.0f} mm ou mais. Ela continua nas barras e nos gráficos.")
+# Na gaveta da página Chuva, nas outras janelas, para ninguém procurar a seção da regra (pedido da
+# equipe, 02/12/2026)
+SEM_A_REGRA_DA_CHUVA = ("A regra da chuva, que tira sozinha a estação com falha, só roda nas janelas de 96 h, "
+                        "mensal e do período.")
 
 
 REGRA_DA_CHUVA_NO_CICOE = (f"Nas janelas de 96 h e 30 dias, sai sozinha da chuva do mapa e da ficha dos relatos a "
@@ -3039,10 +3047,11 @@ def pagina_chuva() -> None:
     # A gaveta sai depois da janela escolhida, com as que a regra da chuva tirar, mas no lugar de sempre
     lugar_da_gaveta = st.container()
 
-    def gaveta(automaticas: dict[str, str] | None = None) -> None:
+    def gaveta(automaticas: dict[str, str] | None = None, com_a_regra: bool = False) -> None:
         with lugar_da_gaveta:
             gaveta_das_retiradas("chuva", ["Chuva"], estacoes, vizinhas, cadastro_cemaden, automaticas,
-                                 cadastro_ana=cadastro_ana, sem_pluviometro=ana_sem_pluviometro(uf))
+                                 cadastro_ana=cadastro_ana, sem_pluviometro=ana_sem_pluviometro(uf),
+                                 aviso=None if com_a_regra else SEM_A_REGRA_DA_CHUVA)
 
     fora = retiradas_da_variavel("Chuva")
     ana_do_estado, ana_vizinhas = carregar_chuva_ana(desde.astimezone(config.FUSO_UTC), fim, uf)
@@ -3059,7 +3068,7 @@ def pagina_chuva() -> None:
                                      format_func=lambda marca: f"{marca:%d/%m %H:%M}", key="ate_chuva",
                                      help="A janela conta para trás a partir deste instante.")
         if not chuva_calc.cobre(leituras, ate, rotulo, inicio_local):
-            gaveta()
+            gaveta(com_a_regra=chuva_calc.validada(rotulo))
             st.warning(f"Não há dado que alcance o começo da janela de {rotulo}: o acumulado mostraria menos chuva do "
                        "que caiu.")
             return
@@ -3068,11 +3077,12 @@ def pagina_chuva() -> None:
                                                      for dados in (leituras, apoio, das_redes))
         horas = chuva_calc.horas_da_janela(ate, rotulo, inicio_local)
         comeco, _ = chuva_calc.janela(ate, rotulo, inicio_local)
-        # A regra da chuva, nas janelas de 96 h e mensal: o INMET e a ANA dos vizinhos (com o estado), e as
-        # outras redes do estado
+        # A regra da chuva, nas janelas de 96 h, mensal e do período: o INMET e a ANA dos vizinhos (com o
+        # estado), e as outras redes do estado
+        com_a_regra = chuva_calc.validada(rotulo)
         automaticas = (chuva_calc.invalidas([pd.concat([leituras, apoio], ignore_index=True), das_redes], comeco, ate,
                                             coordenadas_dos_mapas(uf))
-                       if chuva_calc.validada(rotulo) else {})
+                       if com_a_regra else {})
         quando, legenda = f"{comeco:%d/%m %H:%M} a {ate:%d/%m %H:%M}", chuva_calc.legenda(rotulo)
         serie_de, serie_ate = comeco, ate
         carimbo, nome_do_arquivo = carimbo_da_chuva(rotulo, comeco, ate), boletim.nome_da_chuva(rotulo)
@@ -3104,8 +3114,8 @@ def pagina_chuva() -> None:
         quando_no_arquivo = f"{momento:%d/%m/%Y}" if tipo == variaveis.DIA else f"{momento:%d/%m/%Y %H:%M}"
         subtitulo = boletim.subtitulo(tipo, momento, periodo_painel)
         ate = None
-        automaticas = {}
-    gaveta(automaticas)
+        automaticas, com_a_regra = {}, False
+    gaveta(automaticas, com_a_regra)
     fora = fora | set(automaticas)
     # As barras, embaixo, ficam com todas as estações (é onde o valor errado aparece); o mapa, sem as retiradas
     todas_as_medidas = (pd.concat([valores, valores_das_redes]) if not valores_das_redes.dropna().empty else valores)

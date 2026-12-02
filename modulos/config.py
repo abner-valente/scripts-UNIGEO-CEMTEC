@@ -242,7 +242,7 @@ FAIXA_ANA_KM = 100
 # dias, fica fora dos mapas da chuva (decidido em 02/12/2026): é régua sem pluviômetro, quase sempre no
 # barramento de uma PCH, que manda o campo da chuva zerado, e na chuva puxaria a superfície para o zero.
 # Em 02/12/2026 eram 18. Com menos dias, pode ser a estação nova num período seco: fica (e a regra da
-# chuva tira, nas janelas de 96 h e mensal, a que somar 0,0 com as vizinhas chovendo)
+# chuva tira, nas janelas de 96 h, mensal e do período, a que somar 0,0 com as vizinhas chovendo)
 ANA_SEM_PLUVIOMETRO_DIAS = 30
 
 # =====================================================
