@@ -145,6 +145,9 @@ TOKEN_EXEMPLO = "seu_token_aqui"  # valor do .env.example, tratado como "não co
 # está, sem tirar espaços
 CEMADEN_EMAIL = os.getenv("CEMADEN_EMAIL", "").strip()
 CEMADEN_SENHA = os.getenv("CEMADEN_SENHA", "")
+# A conta do HidroWebService da ANA: também só a máquina do coletor. A senha vai como está
+ANA_IDENTIFICADOR = os.getenv("ANA_IDENTIFICADOR", "").strip()
+ANA_SENHA = os.getenv("ANA_SENHA", "")
 
 # De onde vêm os dados (modulos/fonte.py), escolhido por instalação: no .env do servidor ou nos
 # Secrets do Streamlit Cloud: "apis", as APIs públicas, ou "banco", o banco da UNIGEO (com a conexão
@@ -210,6 +213,25 @@ TIMEOUT_CEMADEN = 120                # segundos: um dia do estado inteiro vem em
 INTERVALO_CEMADEN = 6.0              # segundos entre o começo de uma consulta e o da seguinte
 PAUSA_NO_LIMITE_CEMADEN = 60         # segundos
 RECUSAS_NO_LIMITE_CEMADEN = 3
+
+# =====================================================
+# HIDROWEBSERVICE DA ANA (TELEMÉTRICAS)
+# =====================================================
+# A conta (identificador e senha) dá um token de 2 horas, que vai no "Authorization: Bearer". O
+# serviço oscila: em 01/12/2026, em cinco minutos, o login esperou 30 s por um HTTP 504 e depois o
+# serviço inteiro respondeu 503 por alguns minutos, antes de voltar a responder em ~1 s. Por isso
+# as tentativas são mais e esperam mais que as das outras APIs (15, 30, 60 e 120 s)
+URL_ANA = "https://www.ana.gov.br/hidrowebservice/EstacoesTelemetricas"
+VALIDADE_TOKEN_ANA = 1.5 * 3600      # segundos: renova antes das 2 horas, numa carga longa
+TIMEOUT_ANA = 120                    # segundos
+INTERVALO_ANA = 1.0                  # segundos entre o começo de uma consulta e o da seguinte (sem limite publicado)
+TENTATIVAS_ANA = 5
+PAUSA_ENTRE_TENTATIVAS_ANA = 15      # segundos; dobra a cada tentativa
+ESTACOES_POR_CONSULTA_ANA = 10       # o máximo que a ANA aceita (HTTP 406 com 11)
+# As horas da ANA são as de Brasília, com o horário de verão que valeu até 2019: na madrugada em que
+# o relógio adiantou (16/10/2016) falta a hora da meia-noite, e na que atrasou (19/02/2017) a hora
+# repetida aparece uma vez só
+FUSO_ANA = ZoneInfo("America/Sao_Paulo")
 
 # =====================================================
 # RAIOS DO GOES (GLM)
