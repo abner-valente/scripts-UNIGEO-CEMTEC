@@ -296,7 +296,7 @@ def test_a_chuva_do_cemaden_vira_uma_tabela_so_com_as_horas_do_periodo_e_o_nome_
     coletados = [(pd.Series({"Estação": "CEMADEN · Bonito (Centro)"}), horas_de_chuva({})),
                  (pd.Series({"Estação": "CEMADEN · Campo Grande (Jardim Panamá)"}), horas_de_chuva({}))]
 
-    tabela = coleta.juntar_cemaden(coletados, INICIO_UTC, FIM_UTC)
+    tabela = coleta.juntar_pluviometros(coletados, INICIO_UTC, FIM_UTC)
 
     assert tabela.groupby("Estação").size().to_dict() == {"CEMADEN · Bonito (Centro)": 24,
                                                           "CEMADEN · Campo Grande (Jardim Panamá)": 24}
@@ -305,7 +305,7 @@ def test_a_chuva_do_cemaden_vira_uma_tabela_so_com_as_horas_do_periodo_e_o_nome_
 
 
 def test_sem_estacao_do_cemaden_a_tabela_sai_vazia_mas_com_as_colunas_do_inmet():
-    tabela = coleta.juntar_cemaden([], INICIO_UTC, FIM_UTC)
+    tabela = coleta.juntar_pluviometros([], INICIO_UTC, FIM_UTC)
 
     assert tabela.empty and {"Estação", "dt_utc", "dt_local"} <= set(tabela.columns)
 
@@ -317,7 +317,7 @@ def test_o_pluviometro_do_cemaden_entra_nos_acumulados_e_no_mapa_do_dia_com_o_me
     panama = horas_de_chuva({"2026-11-02 04:00": 0.4, "2026-11-02 05:00": 3.0, "2026-11-02 20:00": 15.0,
                              "2026-11-03 04:00": 0.4})
     juntas = pd.concat([inmet_cg[(inmet_cg["dt_utc"] > INICIO_UTC) & (inmet_cg["dt_utc"] <= FIM_UTC)],
-                        coleta.juntar_cemaden([(pd.Series({"Estação": "CEMADEN · Jardim Panamá"}), panama)],
+                        coleta.juntar_pluviometros([(pd.Series({"Estação": "CEMADEN · Jardim Panamá"}), panama)],
                                               INICIO_UTC, FIM_UTC)], ignore_index=True)
     fim_ms = FIM_UTC.tz_convert(config.FUSO_MS).to_pydatetime()
 

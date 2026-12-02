@@ -120,6 +120,12 @@ def test_so_o_mapa_com_estacao_do_cemaden_leva_o_cemaden_no_credito():
         "INMET/SEMADESC/CEMADEN"
 
 
+def test_a_ana_entra_no_credito_depois_do_cemaden():
+    assert boletim.credito([f"{fonte.PREFIXO_ANA}Aquidauana", "Campo Grande"]) == "INMET/SEMADESC/ANA"
+    assert boletim.credito([f"{fonte.PREFIXO_ANA}Aquidauana", np.nan, f"{fonte.PREFIXO_CEMADEN}Bonito (Centro)"]) == \
+        "INMET/SEMADESC/CEMADEN/ANA"
+
+
 def test_o_pluviometro_do_cemaden_entra_no_ranking_e_a_citacao_vai_embaixo(base):
     nome = "Chuva acumulada em 24 h"
     jardim_panama = f"{fonte.PREFIXO_CEMADEN}Campo Grande (Jardim Panamá)"
@@ -137,6 +143,20 @@ def test_o_pluviometro_do_cemaden_entra_no_ranking_e_a_citacao_vai_embaixo(base)
                for texto in textos)
     assert "Dados: INMET/SEMADESC/CEMADEN" in textos                            # sem a citação em inglês
     assert not any("OBSERVATIONAL" in texto for texto in textos)
+
+
+def test_a_telemetrica_da_ana_entra_no_ranking_sem_a_sigla(base):
+    nome = "Chuva acumulada em 24 h"
+    aquidauana = f"{fonte.PREFIXO_ANA}Aquidauana"
+    pontos = pd.concat([ESTACOES, pd.DataFrame({"Estação": [aquidauana], "Latitude": [-20.47],
+                                                "Longitude": [-55.79]})], ignore_index=True)
+    gdf = mapas.preparar_pontos(pontos.assign(**{nome: [0.0, 5.0, 12.0, 3.0, 8.0, 31.6]}), nome)
+    espec = boletim.espec(nome, "Chuva", "mm", "Blues", 1, "MS", "02/12/2026", credito=boletim.credito(gdf["Estação"]))
+
+    textos = [texto.get_text() for texto in mapas.mapa_interpolado(gdf, espec, base).axes[0].texts]
+
+    assert any(texto.startswith("5 MAIORES ACUMULADOS:\nAquidauana: 31.6\nCorumba: 12.0") for texto in textos)
+    assert "Dados: INMET/SEMADESC/ANA" in textos
 
 
 def test_no_boletim_da_chuva_a_cidade_com_varios_pluviometros_mostra_so_o_maior(base):

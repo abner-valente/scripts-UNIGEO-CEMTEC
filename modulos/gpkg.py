@@ -76,10 +76,15 @@ def tabela_das_estacoes(pontos: pd.DataFrame, coluna: str, casas: int, unidade: 
     pontos = pontos.sort_values(coluna, ascending=False, kind="stable")
     nomes = pontos["Estação"].astype(str)
     valores = pontos[coluna].astype(float)
+    # A rede pelo começo do nome ("CEMADEN · ", "ANA · "), que sai do nome
+    redes, estacoes = np.full(len(nomes), "INMET", dtype=object), nomes
+    for prefixo, rede in config.REDES_POR_PREFIXO.items():
+        redes[nomes.str.startswith(prefixo).to_numpy()] = rede
+        estacoes = estacoes.str.removeprefix(prefixo)
     return gpd.GeoDataFrame(
-        {"estacao": nomes.str.removeprefix(config.PREFIXO_CEMADEN).to_numpy(),
+        {"estacao": estacoes.to_numpy(),
          "codigo": pontos["CD_ESTACAO"].fillna("").astype(str).to_numpy(),
-         "rede": np.where(nomes.str.startswith(config.PREFIXO_CEMADEN), "CEMADEN", "INMET"),
+         "rede": redes,
          "uf": pontos["SG_ESTADO"].fillna("").astype(str).to_numpy(),
          "valor": valores.round(2).to_numpy(),
          "unidade": unidade,

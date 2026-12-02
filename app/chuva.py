@@ -217,13 +217,13 @@ def invalidas(redes: list[pd.DataFrame], comeco: datetime, fim: datetime,
     return motivos
 
 
-REDES_DA_GAVETA = ("INMET", "CEMADEN")
+REDES_DA_GAVETA = ("INMET", "CEMADEN", "ANA")
 
 
 def por_estado_e_rede(motivos: dict[str, str], cadastro: pd.DataFrame,
                       uf: str) -> list[tuple[str, list[tuple[str, list[tuple[str, str]]]]]]:
     # As que a regra tirou, para a gaveta (pedido de 30/11/2026): por estado, o do painel (`uf`)
-    # primeiro e os outros pela sigla, e em cada um por rede, o INMET antes do CEMADEN, com o motivo.
+    # primeiro e os outros pela sigla, e em cada um por rede (o INMET, o CEMADEN e a ANA), com o motivo.
     # `cadastro`: as colunas "Estação", "SG_ESTADO" e "rede". A que não está no cadastro vai no fim,
     # com o estado vazio
     onde = cadastro.drop_duplicates("Estação").set_index("Estação")

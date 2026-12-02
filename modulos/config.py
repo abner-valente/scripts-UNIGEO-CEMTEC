@@ -342,6 +342,8 @@ AGRUPAR_CHUVA_KM = 15.0
 PREFIXO_CEMADEN = "CEMADEN · "
 # O mesmo para as telemétricas da ANA ("ANA · Três Lagoas (Porto Velho)")
 PREFIXO_ANA = "ANA · "
+# As redes além do INMET pelo começo do nome, na ordem em que entram no crédito do mapa
+REDES_POR_PREFIXO = {PREFIXO_CEMADEN: "CEMADEN", PREFIXO_ANA: "ANA"}
 # Folga da poda das estações de apoio: quantas mais próximas olhar ao decidir se uma
 # estação de fora pode entrar na conta de alguma célula. O IDW usa 8; olhar o dobro
 # guarda a que só vira vizinha quando outra falta naquela hora — e falta: num dia comum

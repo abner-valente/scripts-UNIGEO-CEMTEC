@@ -131,6 +131,15 @@ def test_as_estacoes_e_os_pluviometros_em_camadas_proprias():
     assert estacoes["pickable"] is pluviometros["pickable"] is True
 
 
+def test_as_telemetricas_da_ana_na_camada_delas_com_a_borda_roxa():
+    pontos = pd.DataFrame({"Estação": ["ANA · Aquidauana"], "Longitude": [-55.8], "Latitude": [-20.5],
+                           "cor": [[123, 31, 162, 235]]})
+
+    ana, = no_navegador(camadas.pluviometros(pontos, id="ana", cor=interativo.COR_DA_ANA))
+
+    assert ana["id"] == "ana" and ana["getLineColor"] == interativo.COR_DA_ANA and ana["pickable"] is True
+
+
 def test_os_quadradinhos_dos_raios_levam_ao_navegador_so_o_que_desenham():
     camada, = no_navegador(camadas.quadradinhos(celulas_dos_raios(), "densidade", opacidade=0.8))
 

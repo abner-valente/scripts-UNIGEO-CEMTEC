@@ -28,6 +28,8 @@ COR_DO_PONTO_ESCOLHIDO_NO_RISCO = [0, 229, 255]
 # Os pluviômetros do CEMADEN no mapa da chuva: laranja, que não se confunde com o azul da chuva nem com
 # o ponto escuro do INMET
 COR_DO_CEMADEN = [245, 124, 0]
+# As telemétricas da ANA: roxo, pelo mesmo motivo, e longe do laranja do CEMADEN
+COR_DA_ANA = [123, 31, 162]
 # O que toda camada de estações leva: posição, cor, o texto sobre o ponto e o balão
 COLUNAS_DOS_PONTOS = ["Estação", "Longitude", "Latitude", "cor", "rotulo", "titulo", "detalhe"]
 # Um estilo de mapa sem fonte nenhuma, só a cor de fundo, num endereço "data:" que o navegador lê sem
@@ -136,11 +138,21 @@ def pontos_de_valores(pontos: pd.DataFrame, coluna: str, legenda: str, unidade: 
 def pontos_do_cemaden(pontos: pd.DataFrame, coluna: str, legenda: str, unidade: str, casas: int) -> pd.DataFrame:
     # Os pluviômetros do CEMADEN no mapa da chuva: entram na superfície como as estações do INMET, e
     # o ponto é laranja para se ver de que rede cada um é
+    return _pontos_da_rede(pontos, coluna, legenda, unidade, casas, COR_DO_CEMADEN, "Pluviômetro do CEMADEN")
+
+
+def pontos_da_ana(pontos: pd.DataFrame, coluna: str, legenda: str, unidade: str, casas: int) -> pd.DataFrame:
+    # As telemétricas da ANA no mapa da chuva, como as do CEMADEN, em roxo
+    return _pontos_da_rede(pontos, coluna, legenda, unidade, casas, COR_DA_ANA, "Telemétrica da ANA")
+
+
+def _pontos_da_rede(pontos: pd.DataFrame, coluna: str, legenda: str, unidade: str, casas: int, cor: list[int],
+                    rede: str) -> pd.DataFrame:
     tabela = pontos_de_valores(pontos, coluna, legenda, unidade, casas)
     if tabela.empty:
         return tabela
-    tabela["cor"] = [[*COR_DO_CEMADEN, 235]] * len(tabela)
-    tabela["detalhe"] = tabela["detalhe"] + QUEBRA + "Pluviômetro do CEMADEN"
+    tabela["cor"] = [[*cor, 235]] * len(tabela)
+    tabela["detalhe"] = tabela["detalhe"] + QUEBRA + rede
     return tabela
 
 

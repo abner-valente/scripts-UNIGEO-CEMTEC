@@ -130,6 +130,18 @@ def test_sem_pluviometro_com_dado_a_camada_do_cemaden_sai_vazia():
     assert interativo.pontos_do_cemaden(vazio, "Chuva acumulada", "Chuva 24 h", "mm", 1).empty
 
 
+def test_as_telemetricas_da_ana_vao_ao_mapa_em_roxo():
+    acumulado = pd.DataFrame({"Estação": ["ANA · Aquidauana", "ANA · Miranda (Fazenda Caiman)"],
+                              "Latitude": [-20.5, -19.9], "Longitude": [-55.8, -56.3], "Chuva acumulada": [8.04, np.nan]})
+
+    pontos = interativo.pontos_da_ana(acumulado, "Chuva acumulada", "Chuva 24 h", "mm", 1)
+
+    assert pontos["Estação"].tolist() == ["ANA · Aquidauana"]
+    assert pontos["cor"].tolist() == [[*interativo.COR_DA_ANA, 235]]
+    assert pontos["detalhe"].tolist() == ["Chuva 24 h: 8,0 mm\nTelemétrica da ANA"]
+    assert interativo.COR_DA_ANA != interativo.COR_DO_CEMADEN
+
+
 def leituras_de_chuva() -> pd.DataFrame:
     horas = pd.date_range("2026-10-13 22:00", periods=4, freq="h", tz=config.FUSO_MS)   # 22h, 23h, 00h, 01h
     return pd.DataFrame({"Estação": "Campo Grande", "dt_local": horas, "CHUVA": [1.0, 2.5, np.nan, 4.0]})

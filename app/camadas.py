@@ -133,11 +133,12 @@ def estacoes(pontos: pd.DataFrame, posicao: list[str] | None = None, id: str = "
 
 
 def pluviometros(pontos: pd.DataFrame, posicao: list[str] | None = None, opacidade: float | None = None,
-                 **extras) -> pdk.Layer:
+                 id: str = "cemaden", cor: list[int] = interativo.COR_DO_CEMADEN, **extras) -> pdk.Layer:
     # Os do CEMADEN (interativo.pontos_do_cemaden): menores que as estações do INMET e com a borda
-    # laranja, porque Campo Grande tem quatro, a poucos km
-    return pdk.Layer("ScatterplotLayer", data=pontos, id="cemaden", get_position=posicao or ["Longitude", "Latitude"],
-                     get_fill_color="cor", get_line_color=interativo.COR_DO_CEMADEN, stroked=True,
+    # laranja, porque Campo Grande tem quatro, a poucos km. Os da ANA (interativo.pontos_da_ana) vêm
+    # do mesmo jeito, na camada "ana", em roxo
+    return pdk.Layer("ScatterplotLayer", data=pontos, id=id, get_position=posicao or ["Longitude", "Latitude"],
+                     get_fill_color="cor", get_line_color=cor, stroked=True,
                      line_width_min_pixels=2, get_radius=2000, radius_min_pixels=5, radius_max_pixels=10,
                      pickable=True, **_opacidade(opacidade), **extras)
 
