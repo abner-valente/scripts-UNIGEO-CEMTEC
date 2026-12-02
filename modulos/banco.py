@@ -541,9 +541,18 @@ def ler_cemaden_chuva(conexao: psycopg.Connection, inicio, fim, estacoes: list[s
 
 
 @_sem_deixar_transacao
-def ler_ana_estacoes(conexao: psycopg.Connection, uf: str | None = None) -> pd.DataFrame:
+def ler_ana_estacoes(conexao: psycopg.Connection, uf: str | None = None, com_leitura: bool = False) -> pd.DataFrame:
+    # com_leitura: só as que têm alguma leitura no banco. Fica de fora o código que nunca mandou nada,
+    # como o pluviométrico da estação de dois códigos, cuja série vem no fluviométrico (no banco de
+    # verdade, com o histórico desde 2015: 199 dos 513 códigos, em ~1 s)
     colunas = list(ana.COLUNAS_DO_CADASTRO)
-    filtro, argumentos = (sql.SQL(" WHERE uf = %s"), (uf,)) if uf else (sql.SQL(""), ())
+    condicoes, argumentos = [], []
+    if uf:
+        condicoes.append(sql.SQL("uf = %s"))
+        argumentos.append(uf)
+    if com_leitura:
+        condicoes.append(sql.SQL("EXISTS (SELECT 1 FROM ana_telemetria AS t WHERE t.codigo = ana_estacao.codigo)"))
+    filtro = sql.SQL(" WHERE ") + sql.SQL(" AND ").join(condicoes) if condicoes else sql.SQL("")
     tabela = _tabela(conexao, sql.SQL("SELECT {} FROM ana_estacao{} ORDER BY codigo").format(_lista(colunas), filtro),
                      argumentos)
     for coluna in ("telemetrica_desde", "atualizada_na_ana"):
@@ -563,6 +572,21 @@ def ler_ana_leituras(conexao: psycopg.Connection, inicio, fim, codigos: Iterable
     for medida in ana.MEDIDAS:
         resultado[f"{medida}_situacao"] = resultado[f"{medida}_situacao"].astype("Int16")
     return _horas_em_utc(resultado, ["leitura_utc"])
+
+
+@_sem_deixar_transacao
+def ler_ana_chuva_por_hora(conexao: psycopg.Connection, inicio, fim, codigos: Iterable[int]) -> pd.DataFrame:
+    # A chuva das leituras de (início, fim] somada por hora, pelo fim dela: a das 13:15 e a das 14:00
+    # entram na das 14:00, como no CEMADEN. Só conta a leitura boa: a hora com uma leitura que a ANA
+    # marcou (suspeita, ruim...) fica sem dado, e não com a soma das outras, que pareceria verdadeira
+    consulta = sql.SQL(
+        "SELECT codigo, date_trunc('hour', leitura_utc - interval '1 microsecond') + interval '1 hour' AS hora_utc, "
+        "CASE WHEN bool_and(chuva_situacao IS NOT DISTINCT FROM %s) THEN round(sum(chuva)::numeric, %s) END AS chuva "
+        "FROM ana_telemetria WHERE leitura_utc > %s AND leitura_utc <= %s AND codigo = ANY(%s) AND chuva IS NOT NULL "
+        "GROUP BY 1, 2 ORDER BY 1, 2")
+    resultado = _tabela(conexao, consulta, (ana.BOA, ana.CASAS, _em_utc(inicio), _em_utc(fim),
+                                            [int(codigo) for codigo in codigos]))
+    return _horas_em_utc(_numeros(resultado.astype({"codigo": "int64"}), ["chuva"]), ["hora_utc"])
 
 
 @_sem_deixar_transacao

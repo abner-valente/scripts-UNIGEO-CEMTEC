@@ -31,6 +31,7 @@ COLUNAS_DO_CADASTRO = ["codigo", "nome", "tipo", "uf", "municipio", "rio", "baci
                        "telemetrica_desde", "atualizada_na_ana"]
 MEDIDAS = ["chuva", "cota", "vazao"]
 COLUNAS_DAS_LEITURAS = ["codigo", "leitura_utc", *MEDIDAS, *(f"{medida}_situacao" for medida in MEDIDAS)]
+BOA = 0              # a situação da leitura boa; 1 é suspeita, 2 ruim (no banco há também 3 e 4, que o manual não explica)
 CASAS = 2            # a ANA manda duas casas, e a conta em float dá 13.999999999999998
 SEM_RIO = "N/A"      # o rio da estação pluviométrica
 # Os parâmetros, com os nomes como a ANA os escreve (com espaço e acento)

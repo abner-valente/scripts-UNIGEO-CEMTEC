@@ -238,6 +238,11 @@ FUSO_ANA = ZoneInfo("America/Sao_Paulo")
 # coleta, para a borda dos mapas (decidido em 02/12/2026: são 271 vizinhas, além das 239 de MS). A
 # margem retangular do INMET (MARGEM_RECORTE) traria 1.533 estações, quase o Paraná inteiro
 FAIXA_ANA_KM = 100
+# O pluviômetro da ANA a até esta distância de uma estação do INMET ou do CEMADEN fica fora dos mapas
+# da chuva, que já têm a outra (decidido em 02/12/2026). Na chuva de novembro de 2026 eram quatro, todos
+# do SGB-CPRM: Porto Murtinho (a 0,8 km do INMET), Diamante do Norte/PR (0,03 km), Coxim e Nioaque
+# (0,5 km do CEMADEN). O coletor guarda todos, e a cota de Coxim e de Porto Murtinho fica para os rios
+ANA_REPETIDA_KM = 1.0
 
 # =====================================================
 # RAIOS DO GOES (GLM)
@@ -335,6 +340,8 @@ AGRUPAR_CHUVA_KM = 15.0
 # O começo do nome das estações do CEMADEN nas listas que juntam as duas redes ("CEMADEN · Bonito
 # (Centro)"). O ranking do mapa do boletim o tira: ali o nome longo cobria o mapa do estado
 PREFIXO_CEMADEN = "CEMADEN · "
+# O mesmo para as telemétricas da ANA ("ANA · Três Lagoas (Porto Velho)")
+PREFIXO_ANA = "ANA · "
 # Folga da poda das estações de apoio: quantas mais próximas olhar ao decidir se uma
 # estação de fora pode entrar na conta de alguma célula. O IDW usa 8; olhar o dobro
 # guarda a que só vira vizinha quando outra falta naquela hora — e falta: num dia comum
