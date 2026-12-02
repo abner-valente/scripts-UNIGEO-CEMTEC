@@ -41,6 +41,7 @@ from app import interativo
 from app import previsao
 from app import qualidade
 from app import raios
+from app import rios
 from app import referencia
 from app import risco
 from app import servicos
@@ -5401,6 +5402,162 @@ def pagina_raios() -> None:
 
 
 # =====================================================
+# OS RIOS (ANA)
+# =====================================================
+# A cota e a vazão das fluviométricas telemétricas da ANA (app/rios.py), as de MS e as dos vizinhos a
+# até 100 km da divisa (pedido de 02/12/2026): o mapa com a tendência de cada estação, a tabela da
+# situação e os gráficos das escolhidas no período. Só do banco, como os raios
+SITUACOES_DOS_RIOS = ("Agora", "No fim do período")
+# O "Agora" lê para trás o bastante para a estação com a última leitura de até 6 h atrás ainda ter a
+# de 24 h antes dela: a leitura mais nova no banco tem horas (em 02/12/2026, às 15:10 de MS, era a
+# das 12:00), e com 27 h para trás 14 estações ficavam sem a variação
+AGORA_DOS_RIOS = rios.VARIACAO + rios.RECENTE + rios.FOLGA_DA_VARIACAO
+# Nos gráficos, no máximo estas estações juntas: mais que isso, as linhas viram um novelo
+ESTACOES_NOS_RIOS = 8
+SOBRE_OS_RIOS = (f"A cota (cm) e a vazão (m³/s) das estações fluviométricas telemétricas da ANA, em {config.NOME_UF} e "
+                 f"a até {config.FAIXA_ANA_KM} km da divisa, só as leituras que a ANA dá como boas. A cota é a da régua "
+                 "de cada estação: não é profundidade, e a de uma estação não se compara com a de outra. O que se "
+                 "compara é quanto ela mudou.")
+AJUDA_DAS_USINAS = ("As estações das usinas hidrelétricas (PCH, UHE e CGH), quatro de cada cinco. Ali o rio sobe "
+                    "e desce com a operação da usina, e a régua do barramento mede o reservatório.")
+
+
+def fluviometricas() -> pd.DataFrame:
+    # As fluviométricas da ANA com leitura no banco, sem o "ANA · " do nome: na página só há a ANA
+    try:
+        cadastro = _cadastro_ana()
+    except fonte.ErroFonte:
+        return pd.DataFrame(columns=fonte.COLUNAS_ESTACOES_ANA)
+    delas = cadastro[cadastro["TIPO"] == fonte.FLUVIOMETRICA]
+    return delas.assign(**{"Estação": delas["Estação"].map(mapas.sem_a_rede)}).reset_index(drop=True)
+
+
+# Como a chuva da ANA: o coletor grava a cada hora
+@st.cache_data(ttl=600, show_spinner=False)
+def carregar_rios(inicio: datetime, fim: datetime) -> pd.DataFrame:
+    try:
+        return rios.juntar(fonte.rio_ana(fluviometricas(), inicio, fim))
+    except fonte.ErroFonte:
+        return pd.DataFrame(columns=rios.COLUNAS_DAS_LEITURAS)
+
+
+def legenda_dos_rios(contagem: dict[str, int]) -> str:
+    itens = [("rgb({}, {}, {})".format(*rios.CORES[nome]), f"{nome} ({quantas})")
+             for nome, quantas in contagem.items() if quantas]
+    return camadas.legenda(itens, "A cota em 24 h", sobre_o_mapa=True)
+
+
+def mapa_dos_rios(pontos: pd.DataFrame, uf: str, recorte: config.Recorte) -> pdk.Deck:
+    pilha = [*camadas.limites(*contornos_interativos(uf)), camadas.estacoes(pontos),
+             *camadas.rotulos_dos_valores(pontos)]
+    return camadas.deck(pilha, pdk.ViewState(**visao_inicial(recorte)), st.session_state.get("fundo_interativo", True))
+
+
+def estacao_clicada_nos_rios(evento) -> None:
+    # A estação clicada no mapa entra na lista dos gráficos, uma vez por clique: a seleção do mapa fica
+    # de uma execução para a outra, e sem guardar o último clique a estação tirada da lista voltaria
+    objetos = evento.selection.get("objects", {}) if evento is not None else {}
+    clicada = objetos["estacoes"][0]["titulo"] if objetos.get("estacoes") else None
+    if clicada and clicada != st.session_state.get("rios_clique"):
+        escolhidas = [nome for nome in st.session_state.get("rios_estacoes", []) if nome != clicada]
+        st.session_state["rios_estacoes"] = [*escolhidas, clicada][-ESTACOES_NOS_RIOS:]
+    st.session_state["rios_clique"] = clicada
+
+
+def situacao_dos_rios(tabela: pd.DataFrame, uf: str, recorte: config.Recorte, ate: pd.Timestamp) -> None:
+    valor = st.segmented_control("Número no mapa", list(rios.VALORES_NO_MAPA), default=list(rios.VALORES_NO_MAPA)[0],
+                                 key="rios_valor") or list(rios.VALORES_NO_MAPA)[0]
+    evento = st.pydeck_chart(mapa_dos_rios(rios.pontos(tabela, valor), uf, recorte), on_select="rerun",
+                             selection_mode="single-object", key="mapa_rios", height=ALTURA_MAPA)
+    escala_no_mapa("escala_rios", legenda_dos_rios(rios.contagem(tabela)))
+    estacao_clicada_nos_rios(evento)
+    st.caption(f"A cor é quanto a cota mudou nas 24 h até a última leitura de cada estação: até "
+               f"{rios.ESTAVEL_CM:.0f} cm, para cima ou para baixo, é estável. Em branco, a estação sem leitura nas "
+               f"{rios.RECENTE.total_seconds() / 3600:.0f} h antes de {ate:%d/%m %H:%M}. Role para aproximar, arraste "
+               "para deslocar, passe o mouse numa estação para ver a cota e a vazão, e **clique** para ver o período "
+               "dela nos gráficos, embaixo. Dados: ANA.")
+    st.subheader("Situação das estações")
+    mostrada = tabela.assign(**{"Última leitura": tabela["Última leitura"].dt.tz_convert(recorte.fuso)
+                                .dt.tz_localize(None)})
+    st.dataframe(coleta.arredondado(mostrada.drop(columns=["CD_ESTACAO", "Latitude", "Longitude"])), width="stretch",
+                 height=400, hide_index=True,
+                 column_config={"Última leitura": st.column_config.DatetimeColumn(format="DD/MM HH:mm")})
+    st.download_button("Baixar CSV", coleta.csv(mostrada.rename(columns={"CD_ESTACAO": "Código"})),
+                       file_name=f"rios_{ate:%Y%m%d_%H%M}.csv", mime="text/csv", key="csv_rios")
+
+
+def graficos_dos_rios(leituras: pd.DataFrame, cadastro: pd.DataFrame, intervalo: tuple, uf: str) -> None:
+    st.subheader(f"Cota e vazão: {texto_do_periodo(intervalo)}")
+    modo = MODOS_GRAFICO[st.radio("Agregação", list(MODOS_GRAFICO), horizontal=True, key="rios_modo")]
+    rio_de = dict(zip(cadastro["Estação"], cadastro["RIO"]))
+    opcoes = list(cadastro["Estação"])
+    # A estação que saiu da lista (as usinas desligadas) sai também da escolha
+    st.session_state["rios_estacoes"] = [nome for nome in st.session_state.get("rios_estacoes", []) if nome in rio_de]
+    nomes = st.multiselect("Estações", opcoes, key="rios_estacoes", max_selections=ESTACOES_NOS_RIOS,
+                           format_func=lambda nome: f"{nome} · {rio_de[nome]}" if isinstance(rio_de[nome], str) else nome,
+                           placeholder="Clique numa estação no mapa, ou escolha aqui")
+    if not nomes:
+        st.caption("**Clique numa estação** no mapa, ou escolha na lista, para ver a cota e a vazão dela no período.")
+        return
+    for medida, zero_na_base, casas in ((rios.COTA, False, 0), (rios.VAZAO, True, 1)):
+        longo = rios.serie(leituras, nomes, medida, modo)
+        if longo.empty:
+            st.caption(f"Sem {rios.SERIES[medida].split(' (')[0].lower()} das estações escolhidas no período.")
+            continue
+        st.altair_chart(desenhar(longo, rios.SERIES[medida], zero_na_base, modo, casas), width="stretch")
+    st.caption(("Por dia, a média das leituras do dia" if modo == variaveis.DIA else
+                "Hora a hora, a média das leituras de cada hora (a das 13:15 à das 14:00 vão para as 14:00)")
+               + ". Nem toda estação mede a vazão." + NAVEGAR_NO_GRAFICO + " Dados: ANA.")
+    with st.expander("Ver e baixar as leituras"):
+        delas = leituras[leituras["Estação"].isin(nomes)].sort_values(["Estação", "dt_utc"])
+        planilha = (delas.assign(**{"Código": delas["Estação"].map(dict(zip(cadastro["Estação"], cadastro["CD_ESTACAO"]))),
+                                    f"{coleta.DATA_LOCAL} ({uf})": delas["dt_local"].dt.tz_localize(None)})
+                    .rename(columns=rios.SERIES)
+                    [["Estação", "Código", f"{coleta.DATA_LOCAL} ({uf})", *rios.SERIES.values()]])
+        st.dataframe(coleta.arredondado(planilha), width="stretch", height=300, hide_index=True)
+        st.download_button("Baixar CSV", coleta.csv(planilha), mime="text/csv", key="csv_leituras_rios",
+                           file_name=f"rios_leituras_{intervalo[0]:%Y%m%d}_a_{intervalo[1]:%Y%m%d}.csv")
+
+
+def pagina_rios() -> None:
+    st.title("Rios (ANA)")
+    with st.sidebar:
+        st.header("Filtros")
+        uf, recorte, intervalo = filtros_de_estado_e_periodo()
+        st.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
+                    help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado e "
+                         "dos municípios.")
+        usinas = st.checkbox("Estações das usinas", value=True, key="rios_usinas", help=AJUDA_DAS_USINAS)
+    if uf != config.UF:
+        st.info(f"Os rios vêm do coletor da ANA de {config.NOME_UF}: escolha {config.UF} na barra lateral.")
+        st.stop()
+    st.caption(SOBRE_OS_RIOS)
+    cadastro = fluviometricas()
+    if not usinas:
+        cadastro = cadastro[~cadastro["Estação"].map(rios.de_usina)].reset_index(drop=True)
+    situacao = st.segmented_control("Situação", SITUACOES_DOS_RIOS, default=SITUACOES_DOS_RIOS[0],
+                                    key="rios_situacao") or SITUACOES_DOS_RIOS[0]
+    # Dez minutos na chave do cache, como o ttl
+    agora = pd.Timestamp.now(tz=config.FUSO_UTC).floor("10min")
+    inicio, fim = janela_do_periodo(intervalo, recorte)
+    with st.spinner("Consultando os rios"):
+        do_periodo = carregar_rios(inicio, fim)
+        if situacao == SITUACOES_DOS_RIOS[0]:
+            leituras = carregar_rios((agora - AGORA_DOS_RIOS).to_pydatetime(), agora.to_pydatetime())
+            ate = agora
+        else:
+            leituras, ate = do_periodo, min(pd.Timestamp(fim), agora)
+    ate = ate.tz_convert(recorte.fuso)
+    tabela = rios.situacao(leituras[leituras["Estação"].isin(cadastro["Estação"])], cadastro, ate)
+    if tabela.empty:
+        st.info("Nenhuma fluviométrica da ANA com leitura "
+                + ("nas últimas 24 h." if situacao == SITUACOES_DOS_RIOS[0] else "no período."))
+    else:
+        situacao_dos_rios(tabela, uf, recorte, ate)
+    graficos_dos_rios(do_periodo[do_periodo["Estação"].isin(cadastro["Estação"])], cadastro, intervalo, uf)
+
+
+# =====================================================
 # CICOE: O MAPA DE CAMADAS
 # =====================================================
 # Os produtos do painel empilhados como camadas de um SIG (app/camadas.py), num grupo do menu só do
@@ -6021,6 +6178,8 @@ pagina = st.navigation({
         st.Page(pagina_risco, title="Risco de Fogo", icon=":material/local_fire_department:", url_path="risco-de-fogo"),
         # Os raios só vêm do banco: no Streamlit Cloud, que lê as APIs, a página não aparece
         *([st.Page(pagina_raios, title="Raios", icon=":material/bolt:", url_path="raios")] if fonte.tem_raios() else []),
+        # Os rios também: o coletor da ANA grava no banco
+        *([st.Page(pagina_rios, title="Rios", icon=":material/water:", url_path="rios")] if fonte.tem_ana() else []),
     ],
     "Previsão (MS)": [
         st.Page(pagina_mapas_previstos, title="Mapas", icon=":material/map:", url_path="previsao-mapas"),

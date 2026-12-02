@@ -412,7 +412,7 @@ def test_com_a_fonte_apis_nao_ha_ana_e_o_banco_nem_e_aberto(monkeypatch):
 
     assert fonte.estacoes_ana().empty and list(fonte.estacoes_ana().columns) == fonte.COLUNAS_ESTACOES_ANA
     assert fonte.chuva_ana(estacoes, DIA, DIA) == [] and fonte.rio_ana(estacoes, DIA, DIA) == []
-    assert fonte.ana_sem_pluviometro() == set()
+    assert fonte.ana_sem_pluviometro() == set() and not fonte.tem_ana()
 
 
 def test_os_nomes_da_ana_se_separam_dos_das_outras_redes():

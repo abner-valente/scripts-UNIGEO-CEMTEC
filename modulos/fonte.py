@@ -303,6 +303,11 @@ def rio_ana(estacoes: pd.DataFrame, inicio: datetime, fim: datetime,
     return coletados
 
 
+def tem_ana() -> bool:
+    # Os rios só vêm do banco, que o coletor da ANA enche: lendo das APIs, a página Rios não aparece
+    return _do_banco()
+
+
 # =====================================================
 # OS RAIOS DO GOES (GLM)
 # =====================================================
