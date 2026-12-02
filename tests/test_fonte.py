@@ -412,12 +412,20 @@ def test_o_nome_da_ana_sai_das_maiusculas_mas_guarda_as_siglas(municipio, nome, 
     assert fonte._nome_ana(municipio, nome) == esperado
 
 
+def test_a_regua_que_nunca_passou_de_zero_com_os_dias_bastantes_e_a_sem_pluviometro(ana_no_banco):
+    # O PZ Nioaque só mandou 0,0 mm, num dia; Três Lagoas e Coxim choveram, e a PCH não manda chuva
+    assert fonte.ana_sem_pluviometro(dias=1) == {"2155004"}
+    assert fonte.ana_sem_pluviometro(dias=2) == set()             # com menos dias, pode ser só a seca
+    assert fonte.ana_sem_pluviometro() == set()                   # os 30 dias de config.ANA_SEM_PLUVIOMETRO_DIAS
+
+
 def test_com_a_fonte_apis_nao_ha_ana_e_o_banco_nem_e_aberto(monkeypatch):
     monkeypatch.setattr(fonte, "_conectar", lambda: pytest.fail("não devia abrir o banco"))
     estacoes = CADASTRO_ANA.rename(columns={"codigo": "CD_ESTACAO", "tipo": "TIPO"})
 
     assert fonte.estacoes_ana().empty and list(fonte.estacoes_ana().columns) == fonte.COLUNAS_ESTACOES_ANA
     assert fonte.chuva_ana(estacoes, DIA, DIA) == [] and fonte.rio_ana(estacoes, DIA, DIA) == []
+    assert fonte.ana_sem_pluviometro() == set()
 
 
 def test_os_nomes_da_ana_se_separam_dos_das_outras_redes():

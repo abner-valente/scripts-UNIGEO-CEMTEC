@@ -590,6 +590,19 @@ def ler_ana_chuva_por_hora(conexao: psycopg.Connection, inicio, fim, codigos: It
 
 
 @_sem_deixar_transacao
+def ler_ana_sem_chuva(conexao: psycopg.Connection, dias: int) -> list[int]:
+    # Os códigos cuja chuva nunca passou de 0,0 mm (em qualquer situação), com leitura dela em `dias`
+    # dias (UTC) ou mais. Primeiro as que nunca tiveram chuva acima de zero, pelo índice de cada código,
+    # e só delas os dias: no banco de verdade, ~1 s com 6,6 milhões de leituras
+    consulta = sql.SQL(
+        "SELECT t.codigo FROM ana_telemetria AS t WHERE t.chuva IS NOT NULL AND t.codigo IN ("
+        "SELECT e.codigo FROM ana_estacao AS e WHERE NOT EXISTS ("
+        "SELECT 1 FROM ana_telemetria AS x WHERE x.codigo = e.codigo AND x.chuva > 0)) "
+        "GROUP BY t.codigo HAVING count(DISTINCT (t.leitura_utc AT TIME ZONE 'UTC')::date) >= %s ORDER BY t.codigo")
+    return [int(codigo) for codigo in _tabela(conexao, consulta, (dias,))["codigo"]]
+
+
+@_sem_deixar_transacao
 def ultima_leitura_ana(conexao: psycopg.Connection, ate) -> datetime | None:
     # A leitura mais recente até `ate`: a de uma estação com o relógio adiantado não conta
     (ultima,) = conexao.execute("SELECT max(leitura_utc) FROM ana_telemetria WHERE leitura_utc <= %s",

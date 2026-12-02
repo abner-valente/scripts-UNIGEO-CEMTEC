@@ -243,6 +243,12 @@ FAIXA_ANA_KM = 100
 # do SGB-CPRM: Porto Murtinho (a 0,8 km do INMET), Diamante do Norte/PR (0,03 km), Coxim e Nioaque
 # (0,5 km do CEMADEN). O coletor guarda todos, e a cota de Coxim e de Porto Murtinho fica para os rios
 ANA_REPETIDA_KM = 1.0
+# A telemétrica da ANA que nunca passou de 0,0 mm no banco, com leitura de chuva em pelo menos tantos
+# dias, fica fora dos mapas da chuva (decidido em 02/12/2026): é régua sem pluviômetro, quase sempre no
+# barramento de uma PCH, que manda o campo da chuva zerado, e na chuva puxaria a superfície para o zero.
+# Em 02/12/2026 eram 18. Com menos dias, pode ser a estação nova num período seco: fica (e a regra da
+# chuva tira, nas janelas de 96 h e mensal, a que somar 0,0 com as vizinhas chovendo)
+ANA_SEM_PLUVIOMETRO_DIAS = 30
 
 # =====================================================
 # RAIOS DO GOES (GLM)

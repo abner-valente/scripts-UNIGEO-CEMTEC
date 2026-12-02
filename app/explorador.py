@@ -251,22 +251,41 @@ def _cadastro_ana() -> pd.DataFrame:
     return fonte.estacoes_ana()
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
+def _ana_sem_pluviometro() -> set[str]:
+    return fonte.ana_sem_pluviometro()
+
+
+def _cadastro_da_chuva_ana(uf: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    # O cadastro da ANA para a chuva, e à parte as réguas sem pluviômetro (config.ANA_SEM_PLUVIOMETRO_DIAS)
+    vazio = pd.DataFrame(columns=fonte.COLUNAS_ESTACOES_ANA)
+    if uf != config.UF:
+        return vazio, vazio
+    try:
+        cadastro, sem = _cadastro_ana(), _ana_sem_pluviometro()
+    except fonte.ErroFonte:
+        return vazio, vazio
+    sem_pluviometro = cadastro["CD_ESTACAO"].isin(sem)
+    return cadastro[~sem_pluviometro].reset_index(drop=True), cadastro[sem_pluviometro].reset_index(drop=True)
+
+
 def estacoes_da_ana(uf: str) -> pd.DataFrame:
     # As telemétricas da ANA dos mapas de chuva: as de MS e as dos vizinhos a até 100 km da divisa, que
     # seguram a borda como as vizinhas do INMET. Só MS tem a faixa (o coletor é dele). Sem as que ficam
-    # a até 1 km de uma estação do INMET ou do CEMADEN (fonte.sem_as_repetidas). Vazio com a fonte
-    # "apis" e com o banco fora do ar, como o CEMADEN
-    if uf != config.UF:
-        return pd.DataFrame(columns=fonte.COLUNAS_ESTACOES_ANA)
-    try:
-        cadastro = _cadastro_ana()
-    except fonte.ErroFonte:
-        return pd.DataFrame(columns=fonte.COLUNAS_ESTACOES_ANA)
+    # a até 1 km de uma estação do INMET ou do CEMADEN (fonte.sem_as_repetidas) e sem as réguas que
+    # nunca mediram chuva (ana_sem_pluviometro). Vazio com a fonte "apis" e com o banco fora do ar, como
+    # o CEMADEN
+    cadastro, _ = _cadastro_da_chuva_ana(uf)
     if cadastro.empty:
         return cadastro
     outras = pd.concat([carregar_estacoes(uf), estacoes_vizinhas(uf, avisar=False), estacoes_do_cemaden(uf)],
                        ignore_index=True)
     return fonte.sem_as_repetidas(cadastro, outras)
+
+
+def ana_sem_pluviometro(uf: str) -> list[str]:
+    # Os nomes das réguas da ANA que ficam sempre fora dos mapas da chuva, para a gaveta das retiradas
+    return list(_cadastro_da_chuva_ana(uf)[1]["Estação"])
 
 
 # Como a do CEMADEN: o coletor da ANA grava a cada hora, aos 35 minutos
@@ -602,7 +621,7 @@ def retiradas_da_variavel(grandeza: str) -> set[str]:
 def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame,
                          vizinhas: pd.DataFrame, cadastro_cemaden: pd.DataFrame | None = None,
                          automaticas: dict[str, str] | None = None, regra: str | None = None,
-                         cadastro_ana: pd.DataFrame | None = None) -> None:
+                         cadastro_ana: pd.DataFrame | None = None, sem_pluviometro: list[str] | None = None) -> None:
     # A gaveta à direita dos mapas: uma lista de estações a retirar para cada variável na tela.
     # Flutua por cima da aba (ESTILO_DA_GAVETA) e abre e fecha sem refazer os mapas; fechada, mostra
     # quantas estações estão fora, para ninguém esquecer delas. `onde` separa as gavetas das abas,
@@ -612,7 +631,8 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
     # INMET e saem por esta mesma lista, depois das vizinhas. As que a regra da chuva tirou
     # (`automaticas`, com o motivo) vêm numa seção à parte, e a gaveta ganha o ⚠️ (pedido da equipe,
     # 27/11/2026). As telemétricas da ANA (`cadastro_ana`) vêm por último, as do estado e depois as
-    # vizinhas, marcadas como as do INMET
+    # vizinhas, marcadas como as do INMET; as réguas sem pluviômetro (`sem_pluviometro`), fora sempre,
+    # só são citadas
     automaticas = automaticas or {}
     guardadas = st.session_state.setdefault("retiradas", {})
     de_fora = set(vizinhas["Estação"]) - set(estacoes["Estação"])
@@ -652,6 +672,10 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
                        + (" Os pluviômetros do CEMADEN e as telemétricas da ANA entram nos mapas de chuva como as "
                           "estações do INMET, e saem por esta mesma lista."
                           if (do_cemaden or da_ana) and "Chuva" in grandezas else ""))
+            if sem_pluviometro and "Chuva" in grandezas:
+                st.caption(f"Fora sempre dos mapas de chuva, {len(sem_pluviometro)} réguas da ANA que nunca passaram de "
+                           f"0,0 mm em {config.ANA_SEM_PLUVIOMETRO_DIAS} dias ou mais de leitura (não têm pluviômetro): "
+                           + ", ".join(mapas.sem_a_rede(nome) for nome in sem_pluviometro) + ".")
 
 
 def _uf_das(estacoes: pd.DataFrame) -> str:
@@ -3021,7 +3045,7 @@ def pagina_chuva() -> None:
     def gaveta(automaticas: dict[str, str] | None = None) -> None:
         with lugar_da_gaveta:
             gaveta_das_retiradas("chuva", ["Chuva"], estacoes, vizinhas, cadastro_cemaden, automaticas,
-                                 cadastro_ana=cadastro_ana)
+                                 cadastro_ana=cadastro_ana, sem_pluviometro=ana_sem_pluviometro(uf))
 
     fora = retiradas_da_variavel("Chuva")
     ana_do_estado, ana_vizinhas = carregar_chuva_ana(desde.astimezone(config.FUSO_UTC), fim, uf)

@@ -17,7 +17,8 @@ dividido com o coletor. As tabelas deles têm as colunas das do INMET, só com a
 
 As telemétricas da ANA também só vêm do banco: as estações com leitura na faixa de 100 km em volta
 de MS (`estacoes_ana`), a chuva por hora, nas colunas da do CEMADEN (`chuva_ana`), e a cota e a vazão dos
-rios (`rio_ana`). Só a leitura que a ANA dá como boa entra.
+rios (`rio_ana`). Só a leitura que a ANA dá como boa entra. A régua sem pluviômetro, que nunca passou
+de 0,0 mm de chuva, sai dos mapas da chuva (`ana_sem_pluviometro`).
 
 Os raios do GOES (GLM) também só vêm do banco (`tem_raios` diz se há): os recentes direto da glm_rt,
 que o coletor do GLM alimenta, e os de um período da contagem por hora do coletor dos raios.
@@ -236,6 +237,15 @@ def estacoes_ana(uf: str | None = None) -> pd.DataFrame:
     })
     return tabela.sort_values(["Estação"], key=lambda nome: nome.map(retiradas.sem_acento), kind="stable") \
         .reset_index(drop=True)
+
+
+def ana_sem_pluviometro(dias: int = config.ANA_SEM_PLUVIOMETRO_DIAS) -> set[str]:
+    # Os códigos (como texto, os de estacoes_ana) das telemétricas cuja chuva nunca passou de 0,0 mm,
+    # com leitura dela em `dias` dias ou mais: réguas sem pluviômetro, que ficam fora dos mapas da chuva
+    if not _do_banco():
+        return set()
+    with _conexao() as conexao:
+        return {str(codigo) for codigo in banco.ler_ana_sem_chuva(conexao, dias)}
 
 
 def sem_as_repetidas(estacoes: pd.DataFrame, outras: pd.DataFrame, km: float = config.ANA_REPETIDA_KM) -> pd.DataFrame:
