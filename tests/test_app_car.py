@@ -1,4 +1,5 @@
 import io
+import json
 import zipfile
 from types import SimpleNamespace
 
@@ -79,6 +80,17 @@ def test_o_tipo_de_cada_arquivo_sai_do_conteudo(tmp_path):
     for nome in fontes:
         assert car.rotulos(lida(fontes, nome)) == ["MS-5002704-AAA · Campo Grande · 120,5 ha",
                                                    "MS-5002704-BBB · Corumbá · 3.400,0 ha"], nome
+
+
+def test_o_geojson_sem_o_name_tambem_se_le():
+    # O do geojson.io e de outros programas não traz o "name", que o GDAL grava
+    poligono = [[[-54.6, -20.5], [-54.5, -20.5], [-54.5, -20.4], [-54.6, -20.5]]]
+    conteudo = json.dumps({"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"cod_imovel": "MS-1"}, "geometry": {"type": "Polygon", "coordinates": poligono}}]})
+
+    fontes, de_fora = car.fontes([("desenhado.geojson", conteudo.encode())])
+
+    assert de_fora == [] and lida(fontes, "desenhado (GeoJSON)")["cod_imovel"].tolist() == ["MS-1"]
 
 
 def test_sem_o_cpg_o_acento_sai_certo_em_utf8_e_em_latin1(tmp_path):
