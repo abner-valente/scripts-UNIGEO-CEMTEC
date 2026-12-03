@@ -267,6 +267,11 @@ MARGEM_DO_QUADRO_DOS_RAIOS = 1.0           # graus em volta do círculo, no PNG 
 # Campo Grande, o círculo do Agora: a do colega guardava o disco inteiro do GOES-19 (pedido de
 # 26/11/2026, com 2.000 km; antes da carga, o usuário preferiu 1.500)
 RAIO_DA_TABELA_GLM_KM = 1500
+# Os flashes ficam 30 dias na glm_rt; a contagem por hora e célula (raios_glm_hora), que é o que o
+# painel lê para qualquer período, fica para sempre. Decisão de 03/12/2026: a glm_rt crescia ~150 MB
+# por dia, e o painel só lê os flashes das últimas 3 horas. Quem apaga é o coletar.py raios, e só a
+# hora que já está contada. Os arquivos continuam no bucket da NOAA. 0 desliga a limpeza
+DIAS_DOS_FLASHES_GLM = 30
 # Quem alimenta a glm_rt é o nosso coletor (coletar.py glm), com os arquivos de 20 s do bucket público
 # da NOAA: sem conta nem chave, a listagem do S3 por hora e o download por HTTPS. O arquivo entra no
 # bucket ~15 a 35 s depois de terminar e tem ~260 a 400 KB (medido em 27/11/2026)

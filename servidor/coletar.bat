@@ -9,7 +9,8 @@ REM   coletar.bat inmet --revisar 30  todo domingo, a 01:05 (leva ~13 min): as c
 REM   coletar.bat previsao            de hora em hora, aos 15 minutos (leva ate ~11 min)
 REM   coletar.bat cemaden             de hora em hora, aos 5 minutos (leva ~20 s): os pluviometros
 REM   coletar.bat raios               de 10 em 10 minutos (leva poucos segundos): a contagem dos
-REM                                   raios do GOES, sem API, so no banco
+REM                                   raios do GOES, sem API, so no banco; apaga da glm_rt os
+REM                                   flashes com mais de 30 dias, ja contados
 REM   coletar.bat glm                 a cada minuto (leva poucos segundos): os flashes do GOES, do
 REM                                   bucket da NOAA para a glm_rt
 REM   coletar.bat ana                 de hora em hora, aos 35 minutos (leva ~1 a 2 min): as

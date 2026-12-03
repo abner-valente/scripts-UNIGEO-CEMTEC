@@ -402,8 +402,9 @@ CREATE TABLE IF NOT EXISTS glm_rt (
 CREATE INDEX IF NOT EXISTS glm_rt_cena ON glm_rt (id_cena);
 CREATE INDEX IF NOT EXISTS glm_rt_hora ON glm_rt (time_utc);
 COMMENT ON TABLE glm_rt IS
-    'Os flashes do GLM do GOES-19 a até 1.500 km de Campo Grande, um por linha. Colunas da '
-    'relampagos_glm_rt do colega, sem a atributos_originais.';
+    'Os flashes do GLM do GOES-19 a até 1.500 km de Campo Grande, um por linha, dos últimos 30 dias '
+    '(config.DIAS_DOS_FLASHES_GLM: o coletar.py raios apaga os mais velhos, já contados na '
+    'raios_glm_hora). Colunas da relampagos_glm_rt do colega, sem a atributos_originais.';
 COMMENT ON COLUMN glm_rt.id_cena IS 'O arquivo de 20 s que trouxe o flash (controle_glm_rt.id).';
 COMMENT ON COLUMN glm_rt.time_utc IS
     'O começo do flash, em UTC: o começo do arquivo mais flash_time_offset_of_first_event.';

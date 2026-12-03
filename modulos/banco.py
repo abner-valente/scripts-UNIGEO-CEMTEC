@@ -911,3 +911,32 @@ def marcar_sem_cena(conexao: psycopg.Connection, referencias: Iterable) -> None:
                            "VALUES (%s, %s, 1, %s) ON CONFLICT (data_hora_referencia) DO NOTHING",
                            [(_em_utc(referencia), SEM_CENA, PERDIDO_PELA_NOAA) for referencia in referencias])
     conexao.commit()
+
+
+@_sem_deixar_transacao
+def horas_velhas_da_glm_rt(conexao: psycopg.Connection, antes) -> pd.DataFrame:
+    # As horas (pelo fim, como na contagem) dos arquivos do nosso controle de antes de `antes`, com
+    # os arquivos processados de cada uma e os que estavam na contagem dela (vazio se não foi contada)
+    tabela = _tabela(conexao,
+        "WITH h AS (SELECT date_trunc('hour', data_hora_referencia) + interval '1 hour' AS hora_utc, "
+        "count(*) FILTER (WHERE status = %s) AS arquivos FROM controle_glm_rt "
+        "WHERE data_hora_referencia < %s GROUP BY 1) "
+        "SELECT h.hora_utc, h.arquivos, c.arquivos AS contados FROM h "
+        "LEFT JOIN raios_glm_cobertura c ON c.hora_utc = h.hora_utc ORDER BY h.hora_utc",
+        (CONCLUIDO, _em_utc(antes)))
+    tabela = _horas_em_utc(tabela, ["hora_utc"]).astype({"arquivos": int})
+    tabela["contados"] = pd.to_numeric(tabela["contados"])
+    return tabela
+
+
+def apagar_hora_da_glm_rt(conexao: psycopg.Connection, hora) -> tuple[int, int]:
+    # Os arquivos da hora que termina em `hora` e os flashes deles, numa transação: a hora sai
+    # inteira ou não sai. Devolve quantos arquivos e quantos flashes saíram
+    fim = _em_utc(hora)
+    ids = [id_ for (id_,) in conexao.execute(
+        "SELECT id FROM controle_glm_rt WHERE data_hora_referencia >= %s AND data_hora_referencia < %s",
+        (fim - timedelta(hours=1), fim)).fetchall()]
+    flashes = conexao.execute("DELETE FROM glm_rt WHERE id_cena = ANY(%s)", (ids,)).rowcount
+    arquivos = conexao.execute("DELETE FROM controle_glm_rt WHERE id = ANY(%s)", (ids,)).rowcount
+    conexao.commit()
+    return arquivos, flashes

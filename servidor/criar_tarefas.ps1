@@ -14,7 +14,8 @@
 # O CEMADEN aos 5 minutos, logo depois da hora cheia: os pluviometros mandam a leitura assim que
 # medem, e cada execucao rebusca os ultimos 3 dias (~20 s, em outra API: nao divide limite com o INMET).
 # Os raios de 10 em 10 minutos: nao usam API nenhuma, so contam no banco os flashes do GLM que o
-# coletor GLM grava na glm_rt (poucos segundos).
+# coletor GLM grava na glm_rt (poucos segundos), e apagam da glm_rt os flashes com mais de 30 dias
+# que ja estao na contagem (ate um dia por execucao).
 # O GLM a cada minuto, o menor intervalo do Agendador: busca no bucket da NOAA os arquivos de 20 s da
 # hora corrente e da anterior (~3 novos por minuto, poucos segundos). Ele para em 10 minutos, e nao
 # em uma hora como os outros: uma execucao presa seguraria as seguintes. O dia que ficou para tras

@@ -9,6 +9,11 @@ numa transação, com a linha dele no controle_glm_rt. Dois trabalhos, pelo cole
   o que falta, com 8 downloads por vez. É para quando a máquina ou a rede ficaram fora por mais de
   uma hora: o tempo real não volta atrás.
 
+Os flashes ficam na glm_rt por config.DIAS_DOS_FLASHES_GLM dias: depois, o coletar.py raios os
+apaga, e fica a contagem por hora. Um dia mais velho que isso buscado com `--dia` entra de novo,
+refaz a contagem das horas dele (se vier com pelo menos os arquivos que ela tinha) e sai na
+limpeza seguinte.
+
 A hora que fechou há mais de config.MINUTOS_PARA_DAR_O_ARQUIVO_POR_PERDIDO e não tem no bucket o
 arquivo de algum trecho de 20 s fica com o trecho como "sem cena": a NOAA não o publicou. Se ele
 aparecer depois, entra no lugar. A hora sem arquivo nenhum no bucket não é marcada: pode ser a

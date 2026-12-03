@@ -9,13 +9,20 @@ O `coletar.py raios` roda de 10 em 10 minutos. Cada execução:
 - lê no controle os arquivos de 20 s que entraram desde a anterior: os do tempo real e os de um dia
   buscado à mão, ou os do histórico que o colega preenchia de trás para frente;
 - junta as horas que já estavam contadas sem os 180 arquivos: o arquivo pendente pode chegar depois;
-- dessas horas, recontar só as que têm arquivo diferente do que estava na contagem.
+- dessas horas, recontar só as que têm arquivo diferente do que estava na contagem, e nunca com
+  menos arquivos do que ela tinha;
+- na nossa glm_rt, apagar os flashes com mais de config.DIAS_DOS_FLASHES_GLM dias (30, decidido em
+  03/12/2026), uma hora por transação e até um dia por execução, só das horas que já estão
+  contadas com todos os arquivos delas. A contagem dessas horas fica como está: sem os flashes, ela
+  não é refeita. Um dia velho buscado de novo (`coletar.py glm --dia`) volta só para a contagem, e a
+  limpeza seguinte o apaga outra vez.
 
 A contagem de uma hora sai de uma consulta no próprio servidor (~3 s para 24 h, medido em 19/11/2026),
 que apaga e grava a hora inteira: rodar de novo não duplica nada.
 """
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import pandas as pd
 import psycopg
@@ -29,6 +36,9 @@ HORAS_POR_CONSULTA = 12
 # Se o plano da consulta sair ruim, ela para antes de pesar no banco de todo mundo
 LIMITE_DA_CONSULTA = "5min"
 UMA_HORA = pd.Timedelta(hours=1)
+# A limpeza apaga até um dia de flashes por execução (~600 mil num dia médio): o atraso que ficou
+# (a máquina fora, ou os 44 dias da primeira vez) sai aos poucos, uma execução a cada 10 minutos
+HORAS_APAGADAS_POR_EXECUCAO = 24
 
 
 @dataclass
@@ -37,6 +47,11 @@ class ColetaDeRaios:
     horas: list[pd.Timestamp] = field(default_factory=list)
     flashes: int = 0
     incompletas: int = 0
+    horas_apagadas: int = 0
+    flashes_apagados: int = 0
+    ate_onde: pd.Timestamp | None = None
+    horas_por_apagar: int = 0
+    nao_contadas: int = 0
 
 
 def hora_do_arquivo(referencias: pd.Series) -> pd.Series:
@@ -60,14 +75,36 @@ def trechos(horas: list[pd.Timestamp], maximo: int = HORAS_POR_CONSULTA) -> list
 
 
 def a_recontar(atuais: pd.DataFrame, guardadas: pd.DataFrame) -> list[pd.Timestamp]:
-    # As horas cujos arquivos mudaram desde a última contagem, ou que nunca foram contadas
+    # As horas cujos arquivos mudaram desde a última contagem, ou que nunca foram contadas. Nunca
+    # com menos arquivos do que a contagem tinha (com os trechos sem arquivo): os flashes da hora
+    # velha já saíram da glm_rt
     juntas = atuais.merge(guardadas, on="hora_utc", how="left", suffixes=("", "_contados"))
     mudou = ((juntas["arquivos"] != juntas["arquivos_contados"])
              | (juntas["sem_arquivo"] != juntas["sem_arquivo_contados"]))
-    return list(juntas.loc[mudou, "hora_utc"])
+    menos = (juntas["arquivos"] + juntas["sem_arquivo"]
+             < juntas["arquivos_contados"] + juntas["sem_arquivo_contados"])
+    return list(juntas.loc[mudou & ~menos, "hora_utc"])
 
 
-def coletar(conexao: psycopg.Connection) -> ColetaDeRaios:
+def limpar(conexao: psycopg.Connection, coleta: ColetaDeRaios, agora: datetime | None = None) -> None:
+    # Os flashes da nossa glm_rt com mais de config.DIAS_DOS_FLASHES_GLM dias, das horas já contadas
+    # com todos os arquivos que têm no controle. Com a fonte do colega, a contagem não sai da glm_rt
+    if config.FONTE_GLM != "nossa" or not config.DIAS_DOS_FLASHES_GLM:
+        return
+    agora = pd.Timestamp.now(tz="UTC") if agora is None else pd.Timestamp(agora).tz_convert("UTC")
+    antes = (agora - pd.Timedelta(days=config.DIAS_DOS_FLASHES_GLM)).floor("h")
+    velhas = banco.horas_velhas_da_glm_rt(conexao, antes)
+    contadas = velhas.loc[velhas["contados"].notna() & (velhas["contados"] >= velhas["arquivos"]), "hora_utc"]
+    coleta.nao_contadas = len(velhas) - len(contadas)
+    for hora in list(contadas)[:HORAS_APAGADAS_POR_EXECUCAO]:
+        _, flashes = banco.apagar_hora_da_glm_rt(conexao, hora)
+        coleta.horas_apagadas += 1
+        coleta.flashes_apagados += flashes
+        coleta.ate_onde = hora
+    coleta.horas_por_apagar = len(contadas) - coleta.horas_apagadas
+
+
+def coletar(conexao: psycopg.Connection, agora: datetime | None = None) -> ColetaDeRaios:
     comeco = time.monotonic()
     conexao.execute(f"SET statement_timeout = '{LIMITE_DA_CONSULTA}'")
     coleta = ColetaDeRaios()
@@ -91,6 +128,7 @@ def coletar(conexao: psycopg.Connection) -> ColetaDeRaios:
     if not novos.empty:
         banco.guardar_ultimo_id_dos_raios(conexao, max(int(novos["id"].max()), ultimo))
     coleta.incompletas = len(banco.horas_de_raios_incompletas(conexao))
+    limpar(conexao, coleta, agora)
     relatar(conexao, coleta, time.monotonic() - comeco)
     return coleta
 
@@ -104,3 +142,13 @@ def relatar(conexao: psycopg.Connection, coleta: ColetaDeRaios, segundos: float)
         print(f"   ⏳ {coleta.incompletas} horas sem os {config.ARQUIVOS_GLM_POR_HORA} arquivos (a hora corrente, "
               "o começo do histórico, os pendentes e os que o tempo real do GLM perdeu): são conferidas a cada "
               "execução e recontadas se o arquivo chegar")
+    if coleta.horas_apagadas:
+        print(f"   🧹 Flashes com mais de {config.DIAS_DOS_FLASHES_GLM} dias: {coleta.horas_apagadas} horas apagadas "
+              f"da glm_rt ({coleta.flashes_apagados} flashes, até {coleta.ate_onde:%d/%m/%Y %H:%M} UTC); a "
+              "contagem delas fica")
+    if coleta.horas_por_apagar:
+        print(f"   🧹 {coleta.horas_por_apagar} horas velhas ficam para as próximas execuções "
+              f"(até {HORAS_APAGADAS_POR_EXECUCAO} por vez)")
+    if coleta.nao_contadas:
+        print(f"   ⚠️ {coleta.nao_contadas} horas com mais de {config.DIAS_DOS_FLASHES_GLM} dias ficaram na glm_rt: "
+              "os flashes delas ainda não estão todos na contagem")
