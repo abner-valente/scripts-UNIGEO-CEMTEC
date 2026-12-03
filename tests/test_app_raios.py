@@ -1,5 +1,5 @@
 """As contas da página Raios: a idade dos flashes, a contagem a cada 5 minutos e a densidade por km²."""
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -115,6 +115,28 @@ def test_as_horas_que_faltam_na_contagem():
         "esperadas": 2, "ausentes": 1, "faltando": 0, "previstos": 180, "ultima": None}
     assert raios.horas_que_faltam(cobertura.iloc[:0], inicio, fim, chegando=True) == {
         "esperadas": 4, "ausentes": 4, "faltando": 0, "previstos": 0, "ultima": None}
+
+
+def test_os_dias_que_faltam_para_pedir_na_noaa():
+    hora = lambda texto: pd.Timestamp(texto, tz="UTC")
+    # De 17/11 21:00 a 19/11 08:00 de MS; agora é 19/11 12:30 UTC (08:30 de MS)
+    inicio, fim = hora("2026-11-18 01:00"), hora("2026-11-19 12:00")
+    horas = pd.date_range(inicio + pd.Timedelta(hours=1), fim, freq="h")
+    cobertura = pd.DataFrame({"hora_utc": horas, "arquivos": 180, "sem_arquivo": 0, "flashes": 1})
+    agora = hora("2026-11-19 12:30")
+    assert raios.dias_que_faltam(cobertura, inicio, fim, config.FUSO_MS, agora) == []
+    # A hora que termina às 04:00 UTC (23:00 a 24:00 de MS) é do dia 17; sem ela, falta o 17
+    sem = cobertura[cobertura["hora_utc"] != hora("2026-11-18 04:00")]
+    assert raios.dias_que_faltam(sem, inicio, fim, config.FUSO_MS, agora) == [date(2026, 11, 17)]
+    # Uma hora do dia 18 com 179 arquivos (e nenhum dado por perdido): falta o 18 também
+    incompleta = sem.assign(arquivos=np.where(sem["hora_utc"] == hora("2026-11-18 20:00"), 179, 180))
+    assert raios.dias_que_faltam(incompleta, inicio, fim, config.FUSO_MS, agora) == [date(2026, 11, 18),
+                                                                                      date(2026, 11, 17)]
+    # A hora que acabou há menos de uma hora ainda está chegando: não conta
+    chegando = cobertura.assign(arquivos=np.where(cobertura["hora_utc"] == hora("2026-11-19 12:00"), 90, 180))
+    assert raios.dias_que_faltam(chegando, inicio, fim, config.FUSO_MS, agora) == []
+    assert raios.dias_que_faltam(cobertura.iloc[:0], inicio, fim, config.FUSO_MS, agora) == [
+        date(2026, 11, 19), date(2026, 11, 18), date(2026, 11, 17)]
 
 
 def test_o_total_no_estado_e_os_pixels_do_geotiff():

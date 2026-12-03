@@ -4953,6 +4953,11 @@ ATRASO_ACEITO_DOS_RAIOS = timedelta(minutes=10)
 # O tempo real do GLM perde uns 8 dos 4.320 arquivos de 20 s por dia (0,2%, visto em 24/11/2026):
 # abaixo de 1% faltando o mapa não muda, e o aviso só apareceria sempre
 FALTA_QUE_AVISA = 0.01
+# O dia que falta na contagem pode ser pedido pela Densidade (pedido de 03/12/2026): o clique põe na
+# fila (fonte.pedir_raios) e o coletar.py glm --pedidos, na máquina dos coletores, busca um por vez
+# no bucket da NOAA. A caixa do andamento se atualiza sozinha
+ATUALIZACAO_DOS_PEDIDOS = 20  # segundos
+ARQUIVOS_GLM_POR_DIA = 24 * config.ARQUIVOS_GLM_POR_HORA
 VISTAS_DOS_RAIOS = ("Agora", "Densidade")
 JANELAS_DA_DENSIDADE = {"24 h": 24, "48 h": 48, "72 h": 72, "Período": None}
 VISTAS_DA_DENSIDADE = ("Navegável", "Boletim")
@@ -5340,8 +5345,7 @@ def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> No
     if faltam["ausentes"]:
         de, ate = (primeira - pd.Timedelta(hours=1)).tz_convert(recorte.fuso), ultima.tz_convert(recorte.fuso)
         st.warning(f"{faltam['ausentes']} das {faltam['esperadas']} horas de {quando} não estão na contagem: o GLM no "
-                   f"banco vai de {de:%d/%m/%Y %H:%M} a {ate:%d/%m/%Y %H:%M}. O histórico chega aos poucos, de trás "
-                   "para frente, até 2018. O mapa soma só as horas contadas.")
+                   f"banco vai de {de:%d/%m/%Y %H:%M} a {ate:%d/%m/%Y %H:%M}. O mapa soma só as horas contadas.")
     elif faltam["previstos"] and faltam["faltando"] / faltam["previstos"] >= FALTA_QUE_AVISA:
         parte = f"{100 * faltam['faltando'] / faltam['previstos']:.1f}%".replace(".", ",")
         st.info(f"Faltam {inteiro_br(faltam['faltando'])} dos {inteiro_br(faltam['previstos'])} arquivos de 20 s do "
@@ -5349,6 +5353,9 @@ def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> No
     if faltam["ultima"] is not None:
         st.caption(f"A última hora ({fim_local - timedelta(hours=1):%H:%M} às {fim_local:%H:%M}) ainda está "
                    f"chegando: {faltam['ultima']} dos {config.ARQUIVOS_GLM_POR_HORA} arquivos de 20 s.")
+    dias = raios.dias_que_faltam(cobertura, inicio, fim, recorte.fuso, datetime.now(config.FUSO_UTC))
+    if dias:
+        busca_de_raios(dias)
     total = raios.total_no_estado(por_celula, contorno_do_estado(uf))
     rodape = f"{inteiro_br(total)} flashes no estado, contados em células de 0,1°"
     um, dois = st.columns(2)
@@ -5377,6 +5384,73 @@ def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> No
         botao_do_boletim("raios", arquivo, desenho_da_densidade(por_celula, quando, uf, rodape))
         botao_do_geotiff("raios", nome_do_geotiff(arquivo),
                          geotiff_dos_raios(por_celula, uf, quando))
+
+
+def _dias_br(dias) -> str:
+    return ", ".join(f"{dia:%d/%m/%Y}" for dia in sorted(dias))
+
+
+@st.fragment(run_every=ATUALIZACAO_DOS_PEDIDOS)
+def busca_de_raios(dias: list[date]) -> None:
+    # Os dias que faltam no período: o botão que os pede e o andamento dos que já foram pedidos
+    buscaveis = [dia for dia in dias if dia >= config.PRIMEIRO_DIA_DO_GLM]
+    if len(buscaveis) < len(dias):
+        st.caption(f"Antes de {config.PRIMEIRO_DIA_DO_GLM:%d/%m/%Y} o GOES-19 não tinha GLM no bucket da NOAA: "
+                   f"{len(dias) - len(buscaveis)} dias do período não podem ser buscados.")
+    if not buscaveis:
+        return
+    try:
+        pedidos, andamento = fonte.pedidos_de_raios(buscaveis)
+    except fonte.ErroFonte as erro:
+        if "pedidos_glm" in str(erro):
+            st.caption("A busca de dias na NOAA precisa da tabela dos pedidos no banco: `python coletar.py esquema`.")
+        else:
+            st.caption(f"A busca de dias na NOAA não está disponível ({erro}).")
+        return
+    situacao = dict(zip(pedidos["dia"], pedidos["situacao"]))
+    pendentes = [dia for dia in buscaveis if situacao.get(dia) in fonte.PEDIDO_PENDENTE]
+    vistos = st.session_state.get("raios_pedidos_pendentes", set())
+    st.session_state["raios_pedidos_pendentes"] = set(pendentes)
+    if any(dia in buscaveis and dia not in pendentes for dia in vistos):
+        # Um dia terminou e já está contado: o aviso e o mapa precisam da contagem nova
+        carregar_raios_do_periodo.clear()
+        carregar_alcance_dos_raios.clear()
+        st.rerun()
+    if pendentes:
+        linhas = [f"**{dia:%d/%m/%Y}**: buscando, {inteiro_br(andamento.get(dia, 0))} dos "
+                  f"{inteiro_br(ARQUIVOS_GLM_POR_DIA)} arquivos de 20 s"
+                  for dia in pendentes if situacao[dia] == fonte.PEDIDO_PENDENTE[1]]
+        na_fila = [dia for dia in pendentes if situacao[dia] == fonte.PEDIDO_PENDENTE[0]]
+        if na_fila:
+            linhas.append(f"Na fila: {_dias_br(na_fila)}")
+        st.info("Buscando na NOAA os dias pedidos, um por vez (~10 min cada). Pode sair da página: a busca "
+                "continua, e o mapa se atualiza sozinho quando o dia ficar pronto.\n\n" + "\n\n".join(linhas),
+                icon=":material/satellite_alt:")
+    prontos = [dia for dia in buscaveis if situacao.get(dia) == fonte.PEDIDO_PRONTO]
+    if prontos:
+        st.caption(f"Já buscados, mas a NOAA não tem todas as horas: {_dias_br(prontos)}.")
+    falharam = [dia for dia in buscaveis if situacao.get(dia) == fonte.PEDIDO_FALHOU]
+    if falharam:
+        st.caption(f"Na última busca, algum arquivo não veio do bucket da NOAA: {_dias_br(falharam)}. Dá para "
+                   "pedir de novo.")
+    a_pedir = [dia for dia in buscaveis if dia not in pendentes and dia not in prontos]
+    if not a_pedir:
+        return
+    pedir = a_pedir[:config.MAXIMO_DE_DIAS_POR_PEDIDO_GLM]    # os mais novos
+    rotulo = "Buscar na NOAA o dia que falta" if len(pedir) == 1 else f"Buscar na NOAA os {len(pedir)} dias que faltam"
+    if len(a_pedir) > len(pedir):
+        rotulo += f" (os mais recentes dos {len(a_pedir)})"
+    if st.button(rotulo, icon=":material/satellite_alt:", key="pedir_raios",
+                 help=f"{_dias_br(pedir)}. O coletor busca um dia por vez no bucket da NOAA (~10 min e ~1,2 GB "
+                      f"cada), até {config.MAXIMO_DE_DIAS_POR_PEDIDO_GLM} por clique, e a contagem deles fica "
+                      "guardada no banco."):
+        try:
+            fonte.pedir_raios(pedir)
+        except fonte.ErroFonte as erro:
+            st.error(f"Não foi possível gravar o pedido ({erro}).")
+            return
+        st.session_state["raios_pedidos_pendentes"] = set(pendentes) | set(pedir)
+        st.rerun(scope="fragment")
 
 
 def pagina_raios() -> None:

@@ -14,6 +14,7 @@ Feitos para o Agendador de Tarefas do Windows, pelo servidor\\coletar.bat, e rod
     python coletar.py raios                          # de 10 em 10 minutos: a contagem dos raios do GOES por hora e célula
     python coletar.py glm                            # a cada minuto: os flashes do GOES, do bucket da NOAA para a glm_rt
     python coletar.py glm --dia 2026-11-26           # quando precisar: um dia de MS inteiro, só o que falta (pode repetir)
+    python coletar.py glm --pedidos                  # a cada minuto: os dias pedidos pela página Raios do painel
     python coletar.py ana                            # de hora em hora: o que a ANA gravou nas telemétricas desde a última leitura
     python coletar.py ana --cadastro                 # uma vez por dia: as telemétricas de MS e dos vizinhos perto da divisa
     python coletar.py ana --historico 2015-01-01     # uma vez só: de hoje para trás até a data, retomando de onde parou
@@ -103,7 +104,11 @@ def argumentos(linha: list[str] | None = None) -> argparse.Namespace:
     do_glm = trabalhos.add_parser("glm", parents=[comum],
                                   help="os flashes do GLM do GOES-19 a até 1.500 km de Campo Grande, do bucket da "
                                        "NOAA para a glm_rt: a hora corrente e a anterior (a cada minuto)")
-    do_glm.add_argument("--dia", type=ler_data, action="append", metavar="DATA",
+    modo_glm = do_glm.add_mutually_exclusive_group()
+    modo_glm.add_argument("--pedidos", action="store_true",
+                          help="em vez do tempo real, os dias pedidos pela página Raios do painel, um por vez "
+                               "(a cada minuto)")
+    modo_glm.add_argument("--dia", type=ler_data, action="append", metavar="DATA",
                         help="em vez do tempo real, o dia DATA inteiro, no horário de MS (das 00h às 24h), só os "
                              "arquivos que faltam; pode repetir: --dia 2026-11-26 --dia 2026-11-27")
     do_ana = trabalhos.add_parser("ana", parents=[comum],
@@ -211,8 +216,12 @@ def executar(opcoes: argparse.Namespace) -> int:
                 coletor_raios.coletar(conexao)
                 return 0
             if opcoes.trabalho == "glm":
-                coleta = (coletor_glm.coletar_dias(conexao, [dia.date() for dia in opcoes.dia]) if opcoes.dia
-                          else coletor_glm.coletar(conexao))
+                if opcoes.pedidos:
+                    coleta = coletor_glm.atender_pedidos(conexao)
+                elif opcoes.dia:
+                    coleta = coletor_glm.coletar_dias(conexao, [dia.date() for dia in opcoes.dia])
+                else:
+                    coleta = coletor_glm.coletar(conexao)
                 return 1 if coleta.falhas else 0
             if opcoes.trabalho == "cemaden":
                 coleta = coletor_cemaden.coletar_ultimos(conexao)

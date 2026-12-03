@@ -917,14 +917,15 @@ def marcar_sem_cena(conexao: psycopg.Connection, referencias: Iterable) -> None:
 def horas_velhas_da_glm_rt(conexao: psycopg.Connection, antes) -> pd.DataFrame:
     # As horas (pelo fim, como na contagem) dos arquivos do nosso controle de antes de `antes`, com
     # os arquivos processados de cada uma e os que estavam na contagem dela (vazio se não foi contada)
+    # e quando entrou o último arquivo dela
     tabela = _tabela(conexao,
         "WITH h AS (SELECT date_trunc('hour', data_hora_referencia) + interval '1 hour' AS hora_utc, "
-        "count(*) FILTER (WHERE status = %s) AS arquivos FROM controle_glm_rt "
-        "WHERE data_hora_referencia < %s GROUP BY 1) "
-        "SELECT h.hora_utc, h.arquivos, c.arquivos AS contados FROM h "
+        "count(*) FILTER (WHERE status = %s) AS arquivos, max(concluido_em) AS ultima_entrada "
+        "FROM controle_glm_rt WHERE data_hora_referencia < %s GROUP BY 1) "
+        "SELECT h.hora_utc, h.arquivos, c.arquivos AS contados, h.ultima_entrada FROM h "
         "LEFT JOIN raios_glm_cobertura c ON c.hora_utc = h.hora_utc ORDER BY h.hora_utc",
         (CONCLUIDO, _em_utc(antes)))
-    tabela = _horas_em_utc(tabela, ["hora_utc"]).astype({"arquivos": int})
+    tabela = _horas_em_utc(tabela, ["hora_utc", "ultima_entrada"]).astype({"arquivos": int})
     tabela["contados"] = pd.to_numeric(tabela["contados"])
     return tabela
 
@@ -940,3 +941,65 @@ def apagar_hora_da_glm_rt(conexao: psycopg.Connection, hora) -> tuple[int, int]:
     arquivos = conexao.execute("DELETE FROM controle_glm_rt WHERE id = ANY(%s)", (ids,)).rowcount
     conexao.commit()
     return arquivos, flashes
+
+
+# Os dias do GLM pedidos pelo painel (a tabela pedidos_glm)
+NA_FILA, BUSCANDO, PRONTO, FALHOU = "NA_FILA", "BUSCANDO", "PRONTO", "FALHOU"
+
+
+def _dias(dias: Iterable) -> list[date]:
+    return sorted({pd.Timestamp(dia).date() for dia in dias})
+
+
+def pedir_dias_glm(conexao: psycopg.Connection, dias: Iterable) -> int:
+    # Põe os dias na fila. O que já está na fila ou sendo buscado fica como está; o pronto e o que
+    # falhou voltam para ela. Devolve quantos entraram
+    entraram = conexao.execute(
+        "INSERT INTO pedidos_glm (dia) SELECT unnest(%s::date[]) ON CONFLICT (dia) DO UPDATE SET "
+        "situacao = %s, pedido_em = now(), comecou_em = NULL, terminou_em = NULL, mensagem = NULL "
+        "WHERE pedidos_glm.situacao IN (%s, %s) RETURNING dia", (_dias(dias), NA_FILA, PRONTO, FALHOU)).fetchall()
+    conexao.commit()
+    return len(entraram)
+
+
+@_sem_deixar_transacao
+def pedidos_glm(conexao: psycopg.Connection, dias: Iterable | None = None) -> pd.DataFrame:
+    # Os pedidos dos dias, ou os que ainda não terminaram, do dia mais novo para o mais velho
+    if dias is None:
+        filtro, argumentos = sql.SQL("situacao IN (%s, %s)"), (NA_FILA, BUSCANDO)
+    else:
+        filtro, argumentos = sql.SQL("dia = ANY(%s::date[])"), (_dias(dias),)
+    tabela = _tabela(conexao, sql.SQL("SELECT dia, situacao, pedido_em, comecou_em, terminou_em, mensagem "
+                                      "FROM pedidos_glm WHERE {} ORDER BY dia DESC").format(filtro), argumentos)
+    return _horas_em_utc(tabela, ["pedido_em", "comecou_em", "terminou_em"])
+
+
+def proximo_pedido_glm(conexao: psycopg.Connection, abandonado_antes) -> date | None:
+    # O próximo dia da fila, já marcado como sendo buscado: o do pedido mais antigo e, no mesmo
+    # pedido, o dia mais novo. O que está sendo buscado desde antes de `abandonado_antes` ficou de
+    # uma execução que caiu, e volta. Duas execuções juntas não pegam o mesmo dia (SKIP LOCKED)
+    linha = conexao.execute(
+        "UPDATE pedidos_glm SET situacao = %s, comecou_em = now() WHERE dia = (SELECT dia FROM pedidos_glm "
+        "WHERE situacao = %s OR (situacao = %s AND comecou_em < %s) ORDER BY pedido_em, dia DESC LIMIT 1 "
+        "FOR UPDATE SKIP LOCKED) RETURNING dia", (BUSCANDO, NA_FILA, BUSCANDO, _em_utc(abandonado_antes))).fetchone()
+    conexao.commit()
+    return linha[0] if linha else None
+
+
+def terminar_pedido_glm(conexao: psycopg.Connection, dia, situacao: str, mensagem: str | None = None) -> None:
+    conexao.execute("UPDATE pedidos_glm SET situacao = %s, terminou_em = now(), mensagem = %s WHERE dia = %s",
+                    (situacao, mensagem, pd.Timestamp(dia).date()))
+    conexao.commit()
+
+
+@_sem_deixar_transacao
+def arquivos_dos_dias_da_glm_rt(conexao: psycopg.Connection, dias: Iterable) -> dict[date, int]:
+    # Quantos arquivos de 20 s (processados ou sem cena) cada dia de MS já tem no nosso controle:
+    # o andamento de um pedido. O dia de MS vai das 04:00 às 04:00 UTC
+    contagem = {}
+    for dia in _dias(dias):
+        comeco = pd.Timestamp(dia).tz_localize(config.FUSO_MS)
+        (contagem[dia],) = conexao.execute(
+            "SELECT count(*) FROM controle_glm_rt WHERE data_hora_referencia >= %s AND data_hora_referencia < %s",
+            (_em_utc(comeco), _em_utc(comeco + pd.Timedelta(days=1)))).fetchone()
+    return contagem

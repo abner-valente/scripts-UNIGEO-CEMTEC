@@ -355,6 +355,29 @@ def raios_do_periodo(inicio: datetime, fim: datetime) -> tuple[pd.DataFrame, pd.
         return banco.ler_raios_por_celula(conexao, inicio, fim), banco.cobertura_dos_raios(conexao, inicio, fim)
 
 
+# Os dias pedidos pela página Raios: o painel lê com a conexão de leitura e põe na fila com a de
+# gravação dos coletores (decisão de 03/12/2026), só para isso
+PEDIDO_PENDENTE = (banco.NA_FILA, banco.BUSCANDO)
+PEDIDO_PRONTO, PEDIDO_FALHOU = banco.PRONTO, banco.FALHOU
+
+
+def pedidos_de_raios(dias) -> tuple[pd.DataFrame, dict]:
+    # Os pedidos dos dias e, dos que estão sendo buscados, quantos arquivos de 20 s já entraram
+    with _conexao() as conexao:
+        pedidos = banco.pedidos_glm(conexao, dias)
+        buscando = pedidos.loc[pedidos["situacao"] == banco.BUSCANDO, "dia"]
+        return pedidos, banco.arquivos_dos_dias_da_glm_rt(conexao, buscando)
+
+
+def pedir_raios(dias) -> int:
+    try:
+        with _conectar_para_gravar() as conexao:
+            return banco.pedir_dias_glm(conexao, dias)
+    except psycopg.Error as erro:
+        motivo = str(erro).strip().splitlines()[0] if str(erro).strip() else type(erro).__name__
+        raise banco.ErroBanco(f"falha ao gravar o pedido: {motivo}") from None
+
+
 def alcance_dos_raios() -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
     # A primeira e a última hora contadas (pelo fim delas)
     if not _do_banco():
@@ -416,6 +439,10 @@ def semanas(conjunto: str, pontos: pd.DataFrame, rodada: datetime | None) -> pd.
 # =====================================================
 def _conectar() -> psycopg.Connection:
     return banco.conectar("leitura")
+
+
+def _conectar_para_gravar() -> psycopg.Connection:
+    return banco.conectar("gravacao")
 
 
 @contextmanager

@@ -13,12 +13,13 @@ O `coletar.py raios` roda de 10 em 10 minutos. Cada execução:
   menos arquivos do que ela tinha;
 - na nossa glm_rt, apagar os flashes com mais de config.DIAS_DOS_FLASHES_GLM dias (30, decidido em
   03/12/2026), uma hora por transação e até um dia por execução, só das horas que já estão
-  contadas com todos os arquivos delas. A contagem dessas horas fica como está: sem os flashes, ela
+  contadas com todos os arquivos delas e cujo último arquivo entrou há mais de uma hora. A contagem dessas horas fica como está: sem os flashes, ela
   não é refeita. Um dia velho buscado de novo (`coletar.py glm --dia`) volta só para a contagem, e a
   limpeza seguinte o apaga outra vez.
 
 A contagem de uma hora sai de uma consulta no próprio servidor (~3 s para 24 h, medido em 19/11/2026),
-que apaga e grava a hora inteira: rodar de novo não duplica nada.
+que apaga e grava a hora inteira: rodar de novo não duplica nada. Uma contagem por vez (uma trava do
+PostgreSQL): a da tarefa e a que a busca de um dia pedido pelo painel faz no fim (coletor_glm.py).
 """
 import time
 from dataclasses import dataclass, field
@@ -39,6 +40,8 @@ UMA_HORA = pd.Timedelta(hours=1)
 # A limpeza apaga até um dia de flashes por execução (~600 mil num dia médio): o atraso que ficou
 # (a máquina fora, ou os 44 dias da primeira vez) sai aos poucos, uma execução a cada 10 minutos
 HORAS_APAGADAS_POR_EXECUCAO = 24
+# A chave da trava (pg_advisory_lock) que deixa uma contagem por vez
+TRAVA_DA_CONTAGEM = 70_420_001
 
 
 @dataclass
@@ -94,8 +97,11 @@ def limpar(conexao: psycopg.Connection, coleta: ColetaDeRaios, agora: datetime |
     agora = pd.Timestamp.now(tz="UTC") if agora is None else pd.Timestamp(agora).tz_convert("UTC")
     antes = (agora - pd.Timedelta(days=config.DIAS_DOS_FLASHES_GLM)).floor("h")
     velhas = banco.horas_velhas_da_glm_rt(conexao, antes)
-    contadas = velhas.loc[velhas["contados"].notna() & (velhas["contados"] >= velhas["arquivos"]), "hora_utc"]
-    coleta.nao_contadas = len(velhas) - len(contadas)
+    chegando = velhas["ultima_entrada"] > agora - pd.Timedelta(minutes=config.MINUTOS_PARA_A_HORA_ASSENTAR_GLM)
+    assentadas = velhas[~chegando.fillna(False).astype(bool)]
+    contadas = assentadas.loc[assentadas["contados"].notna() & (assentadas["contados"] >= assentadas["arquivos"]),
+                              "hora_utc"]
+    coleta.nao_contadas = len(assentadas) - len(contadas)
     for hora in list(contadas)[:HORAS_APAGADAS_POR_EXECUCAO]:
         _, flashes = banco.apagar_hora_da_glm_rt(conexao, hora)
         coleta.horas_apagadas += 1
@@ -105,8 +111,20 @@ def limpar(conexao: psycopg.Connection, coleta: ColetaDeRaios, agora: datetime |
 
 
 def coletar(conexao: psycopg.Connection, agora: datetime | None = None) -> ColetaDeRaios:
-    comeco = time.monotonic()
     conexao.execute(f"SET statement_timeout = '{LIMITE_DA_CONSULTA}'")
+    conexao.execute("SELECT pg_advisory_lock(%s)", (TRAVA_DA_CONTAGEM,))
+    conexao.commit()
+    try:
+        return _coletar(conexao, agora)
+    finally:
+        if conexao.info.transaction_status == psycopg.pq.TransactionStatus.INERROR:
+            conexao.rollback()
+        conexao.execute("SELECT pg_advisory_unlock(%s)", (TRAVA_DA_CONTAGEM,))
+        conexao.commit()
+
+
+def _coletar(conexao: psycopg.Connection, agora: datetime | None) -> ColetaDeRaios:
+    comeco = time.monotonic()
     coleta = ColetaDeRaios()
     ultimo = banco.ultimo_id_dos_raios(conexao)
     novos = banco.controle_do_glm(conexao, max(ultimo - FOLGA_DE_IDS, 0))

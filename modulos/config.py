@@ -272,6 +272,15 @@ RAIO_DA_TABELA_GLM_KM = 1500
 # por dia, e o painel só lê os flashes das últimas 3 horas. Quem apaga é o coletar.py raios, e só a
 # hora que já está contada. Os arquivos continuam no bucket da NOAA. 0 desliga a limpeza
 DIAS_DOS_FLASHES_GLM = 30
+# A hora cujo último arquivo entrou há menos que isso não é apagada: ela pode estar chegando (um dia
+# buscado com --dia ou pedido pelo painel), e a contagem ainda não tem todos os arquivos dela
+MINUTOS_PARA_A_HORA_ASSENTAR_GLM = 60
+# O dia que falta na contagem pode ser pedido pela página Raios (pedido de 03/12/2026): o painel põe
+# o dia na fila (a tabela pedidos_glm, com a conexão de gravação dos coletores) e o coletar.py glm
+# --pedidos o busca no bucket, ~10 min e ~1,2 GB por dia. Até 7 dias por clique, e só desde que o
+# GOES-19 tem GLM no bucket da NOAA
+MAXIMO_DE_DIAS_POR_PEDIDO_GLM = 7
+PRIMEIRO_DIA_DO_GLM = date(2025, 1, 15)
 # Quem alimenta a glm_rt é o nosso coletor (coletar.py glm), com os arquivos de 20 s do bucket público
 # da NOAA: sem conta nem chave, a listagem do S3 por hora e o download por HTTPS. O arquivo entra no
 # bucket ~15 a 35 s depois de terminar e tem ~260 a 400 KB (medido em 27/11/2026)

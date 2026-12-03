@@ -411,3 +411,22 @@ COMMENT ON COLUMN glm_rt.time_utc IS
 COMMENT ON COLUMN glm_rt.flash_area IS 'm².';
 COMMENT ON COLUMN glm_rt.flash_energy IS 'J.';
 COMMENT ON COLUMN glm_rt.flash_quality_flag IS '0: sem aviso; os outros (3 e 5, vistos em 2026) são avisos de qualidade do produto da NOAA.';
+
+-- Os dias do GLM que alguém pediu pela página Raios do painel: o coletar.py glm --pedidos os busca
+-- no bucket da NOAA, um por vez, e o coletar.py raios os conta
+CREATE TABLE IF NOT EXISTS pedidos_glm (
+    dia         date PRIMARY KEY,
+    situacao    text NOT NULL DEFAULT 'NA_FILA'
+                CHECK (situacao IN ('NA_FILA', 'BUSCANDO', 'PRONTO', 'FALHOU')),
+    pedido_em   timestamptz NOT NULL DEFAULT now(),
+    comecou_em  timestamptz,
+    terminou_em timestamptz,
+    mensagem    text
+);
+COMMENT ON TABLE pedidos_glm IS
+    'Os dias do GLM pedidos pela página Raios do painel, um por linha: o coletar.py glm --pedidos os '
+    'busca no bucket da NOAA para a glm_rt, e a contagem deles fica na raios_glm_hora.';
+COMMENT ON COLUMN pedidos_glm.dia IS 'O dia de MS (das 04:00 às 04:00 UTC).';
+COMMENT ON COLUMN pedidos_glm.situacao IS
+    'NA_FILA: esperando; BUSCANDO: sendo buscado; PRONTO: buscado e contado; FALHOU: algum arquivo não '
+    'veio (pode ser pedido de novo).';

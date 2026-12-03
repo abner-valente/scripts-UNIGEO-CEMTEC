@@ -9,6 +9,9 @@ numa transação, com a linha dele no controle_glm_rt. Dois trabalhos, pelo cole
   o que falta, com 8 downloads por vez. É para quando a máquina ou a rede ficaram fora por mais de
   uma hora: o tempo real não volta atrás.
 
+- **os pedidos do painel** (`coletar.py glm --pedidos`, a cada minuto): os dias que alguém pediu
+  pela página Raios (a tabela pedidos_glm), um por vez, como o `--dia`, e no fim a contagem deles.
+
 Os flashes ficam na glm_rt por config.DIAS_DOS_FLASHES_GLM dias: depois, o coletar.py raios os
 apaga, e fica a contagem por hora. Um dia mais velho que isso buscado com `--dia` entra de novo,
 refaz a contagem das horas dele (se vier com pelo menos os arquivos que ela tinha) e sai na
@@ -27,10 +30,16 @@ from datetime import date
 import pandas as pd
 import psycopg
 
-from . import banco, config, glm
+from . import banco, coletor_raios, config, glm
 
 UMA_HORA = pd.Timedelta(hours=1)
 ARQUIVOS_POR_AVISO = 500    # na busca de um dia, uma linha de progresso a cada tantos arquivos
+# Uma execução dos pedidos atende a fila por até tantos minutos e para: a tarefa do Agendador para em
+# uma hora, e a seguinte continua de onde esta parou
+MINUTOS_DOS_PEDIDOS = 45
+# O pedido que está sendo buscado há mais que isso ficou de uma execução que caiu (a máquina
+# desligou, o Agendador a parou): volta para a fila
+MINUTOS_PARA_DAR_O_PEDIDO_POR_ABANDONADO = 70
 
 
 @dataclass
@@ -136,8 +145,35 @@ def coletar_dias(conexao: psycopg.Connection, dias: list[date], agora=None) -> C
             continue
         coleta = coletar_horas(conexao, horas, agora, progresso=True)
         relatar(coleta, time.monotonic() - comeco)
-        for campo in ("arquivos", "flashes_no_disco", "flashes", "sem_cena", "falhas"):
-            setattr(total, campo, getattr(total, campo) + getattr(coleta, campo))
+        _somar(total, coleta)
+    return total
+
+
+def _somar(total: ColetaDoGLM, coleta: ColetaDoGLM) -> None:
+    for campo in ("arquivos", "flashes_no_disco", "flashes", "sem_cena", "falhas"):
+        setattr(total, campo, getattr(total, campo) + getattr(coleta, campo))
+
+
+def atender_pedidos(conexao: psycopg.Connection, agora=None) -> ColetaDoGLM:
+    # Os dias da fila do painel, um por vez, até ela acabar ou dar MINUTOS_DOS_PEDIDOS. Cada dia
+    # termina contado: quando o painel vê "pronto", o mapa já tem o dia
+    comeco = time.monotonic()
+    total = ColetaDoGLM()
+    while time.monotonic() - comeco < MINUTOS_DOS_PEDIDOS * 60:
+        abandonado = pd.Timestamp.now(tz="UTC") - pd.Timedelta(minutes=MINUTOS_PARA_DAR_O_PEDIDO_POR_ABANDONADO)
+        dia = banco.proximo_pedido_glm(conexao, abandonado)
+        if dia is None:
+            break
+        print(f"📮 Pedido do painel: o dia {dia:%d/%m/%Y}", flush=True)
+        coleta = coletar_dias(conexao, [dia], agora)
+        if coleta.falhas:
+            banco.terminar_pedido_glm(conexao, dia, banco.FALHOU, f"{coleta.falhas} arquivos ou horas não vieram "
+                                      "do bucket da NOAA")
+        else:
+            banco.terminar_pedido_glm(conexao, dia, banco.PRONTO, f"{coleta.arquivos} arquivos novos, "
+                                      f"{coleta.flashes} flashes no círculo")
+        coletor_raios.coletar(conexao)
+        _somar(total, coleta)
     return total
 
 

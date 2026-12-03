@@ -3,14 +3,15 @@
 - **Agora**: os flashes recentes, cada um com a cor da idade, e a contagem a cada 5 minutos. No
   círculo de 1.500 km de Campo Grande, os de dentro do estado vão um a um e os de fora em
   quadradinhos de 0,1°: um ponto por flash pesaria ~10 a 25 MB por minuto no navegador;
-- **Densidade**: os flashes de um período por km², nas células de 0,1° que o coletor conta.
+- **Densidade**: os flashes de um período por km², nas células de 0,1° que o coletor conta. O dia
+  que falta na contagem pode ser pedido dali: o coletor o busca no bucket da NOAA.
 
 O GLM é um sensor óptico em órbita: vê os raios dentro da nuvem e os que chegam ao solo, sem
 separar uns dos outros, com ~8 a 10 km de resolução, e não pega todos. O flash marca onde houve
 atividade elétrica, não o ponto exato de uma descarga.
 """
 import math
-from datetime import datetime
+from datetime import date, datetime
 
 import numpy as np
 import pandas as pd
@@ -273,6 +274,20 @@ def horas_que_faltam(cobertura: pd.DataFrame, inicio: datetime, fim: datetime,
     return {"esperadas": len(esperadas), "ausentes": int(tem.isna().sum()),
             "faltando": int((config.ARQUIVOS_GLM_POR_HORA - contadas).clip(lower=0).sum()),
             "previstos": config.ARQUIVOS_GLM_POR_HORA * len(contadas), "ultima": ultima}
+
+
+def dias_que_faltam(cobertura: pd.DataFrame, inicio: datetime, fim: datetime, fuso, agora: datetime) -> list[date]:
+    # Os dias (no fuso) com alguma hora de (início, fim] fora da contagem ou sem os 180 arquivos, do
+    # mais novo para o mais velho. A hora que acabou há menos de uma hora ainda está chegando: o
+    # tempo real dá o trecho perdido pela NOAA 15 minutos depois de a hora fechar
+    limite = (pd.Timestamp(agora).tz_convert("UTC") - pd.Timedelta(hours=1)).floor("h")
+    esperadas = pd.date_range(pd.Timestamp(inicio).tz_convert("UTC") + pd.Timedelta(hours=1),
+                              min(pd.Timestamp(fim).tz_convert("UTC"), limite), freq="h")
+    por_hora = (cobertura.set_index("hora_utc")[["arquivos", "sem_arquivo"]].sum(axis=1)
+                if not cobertura.empty else pd.Series(dtype=float))
+    tem = por_hora.reindex(esperadas)
+    faltando = esperadas[(tem.isna() | (tem < config.ARQUIVOS_GLM_POR_HORA)).to_numpy()]
+    return sorted({(hora - pd.Timedelta(hours=1)).tz_convert(fuso).date() for hora in faltando}, reverse=True)
 
 
 def total_no_estado(por_celula: pd.DataFrame, estado) -> int:

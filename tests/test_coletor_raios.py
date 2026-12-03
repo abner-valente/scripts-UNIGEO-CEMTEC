@@ -7,6 +7,7 @@ banco (a fixture `conexao`, no conftest.py).
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
+import psycopg
 import pytest
 
 import coletar
@@ -63,8 +64,9 @@ class GLM:
     def arquivo(self, referencia: datetime, flashes=(), status: str = banco.CONCLUIDO, id_: int | None = None) -> int:
         id_ = id_ if id_ is not None else self.proximo_id
         self.proximo_id = max(self.proximo_id, id_) + 1
+        # Como se tivesse entrado logo depois de a NOAA publicar
         self.conexao.execute(f"INSERT INTO {self.controle} (id, data_hora_referencia, status, concluido_em) "
-                             "VALUES (%s, %s, %s, now())", (id_, referencia, status))
+                             "VALUES (%s, %s, %s, %s)", (id_, referencia, status, referencia + timedelta(seconds=40)))
         self.flashes(id_, referencia, flashes)
         self.conexao.commit()
         return id_
@@ -343,6 +345,39 @@ def test_o_dia_velho_buscado_de_novo_nao_estraga_a_contagem(nossa, conexao):
     nossa.arquivo(TREZE + timedelta(seconds=40), [DOURADOS], id_=502)
     coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
     assert coleta.horas == [hora("14:00")] and cobertura(conexao)[hora("14:00")] == (3, 0, 3)
+
+
+def test_a_hora_que_ainda_esta_chegando_nao_e_apagada(nossa, conexao):
+    # Um dia velho sendo buscado agora (--dia, ou um pedido do painel): a contagem ainda não tem tudo
+    agora = TREZE + timedelta(days=40)
+    nossa.arquivo(TREZE, [CAMPO_GRANDE])
+    nossa.arquivo(TREZE + timedelta(hours=1), [CAMPO_GRANDE])
+    conexao.execute("UPDATE controle_glm_rt SET concluido_em = %s WHERE data_hora_referencia = %s",
+                    (agora - timedelta(minutes=10), TREZE))
+    conexao.commit()
+    coletor_raios.coletar(conexao, agora=agora)
+    coleta = coletor_raios.coletar(conexao, agora=agora)
+    assert coleta.ate_onde is None and (coleta.horas_por_apagar, coleta.nao_contadas) == (0, 0)
+    assert flashes_na_glm_rt(conexao) == 1                          # a das 15:00 saiu na primeira
+    coleta = coletor_raios.coletar(conexao, agora=agora + timedelta(hours=1))
+    assert coleta.ate_onde == hora("14:00") and flashes_na_glm_rt(conexao) == 0
+
+
+def test_uma_contagem_por_vez(nossa, conexao):
+    # Outra conexão segura a trava: a contagem espera e segue quando ela solta
+    nossa.arquivo(TREZE, [CAMPO_GRANDE])
+    with banco.conectar("teste", schema=SCHEMA_DE_TESTE) as outra:
+        outra.execute("SELECT pg_advisory_lock(%s)", (coletor_raios.TRAVA_DA_CONTAGEM,))
+        outra.commit()
+        conexao.execute("SET lock_timeout = '1s'")
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+        conexao.rollback()
+        outra.execute("SELECT pg_advisory_unlock(%s)", (coletor_raios.TRAVA_DA_CONTAGEM,))
+        outra.commit()
+    conexao.execute("RESET lock_timeout")
+    conexao.commit()
+    assert coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1)).flashes == 1
 
 
 def test_com_zero_dias_nao_apaga_nada(nossa, conexao, monkeypatch):
