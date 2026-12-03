@@ -17,7 +17,7 @@ import pandas as pd
 from scipy.interpolate import RegularGridInterpolator, griddata
 
 from app import variaveis
-from modulos import config, fonte, openmeteo
+from modulos import config, fonte, openmeteo, paletas
 from modulos.produtos import risco_fogo
 
 HORA, DIA = variaveis.HORA, variaveis.DIA
@@ -207,9 +207,9 @@ MAPAS = {mapa.nome: mapa for mapa in (
     MapaPrevisto("Umidade mínima", "Umidade mínima prevista", "umid_min", "Umidade", "%",
                  "YlGnBu", 0, "a menor das 24 horas do dia"),
     MapaPrevisto("Chuva do dia", "Chuva prevista no dia", "chuva", "Chuva", "mm",
-                 "Blues", 1, "a soma das 24 horas do dia"),
+                 paletas.CHUVA, 1, "a soma das 24 horas do dia"),
     MapaPrevisto("Chuva acumulada", "Chuva acumulada prevista", "chuva", "Chuva", "mm",
-                 "Blues", 1, "a soma dos dias, de hoje até o escolhido", acumulado=True),
+                 paletas.CHUVA, 1, "a soma dos dias, de hoje até o escolhido", acumulado=True),
     MapaPrevisto("Rajada máxima", "Rajada máxima prevista", "rajada_max", "Vento", "km/h",
                  "turbo", 1, "a maior rajada das 24 horas do dia; a seta é a direção dominante",
                  setas=True),
@@ -234,7 +234,7 @@ MAPAS_DA_HORA = {mapa.nome: mapa for mapa in (
                  "a temperatura a 2 m na hora cheia"),
     MapaPrevisto("Umidade", "Umidade prevista", "umidade", "Umidade", "%", "YlGnBu", 0,
                  "a umidade relativa a 2 m na hora cheia"),
-    MapaPrevisto("Chuva na hora", "Chuva prevista na hora", "chuva", "Chuva", "mm", "Blues", 1,
+    MapaPrevisto("Chuva na hora", "Chuva prevista na hora", "chuva", "Chuva", "mm", paletas.CHUVA, 1,
                  "a chuva da hora que termina ali"),
     MapaPrevisto("Rajada", "Rajada prevista", "rajada", "Vento", "km/h", "turbo", 1,
                  "a rajada mais forte da hora que termina ali; a seta é a direção do vento na hora cheia",

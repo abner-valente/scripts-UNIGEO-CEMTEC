@@ -47,7 +47,7 @@ from app import risco
 from app import servicos
 from app import superficie
 from app import variaveis
-from modulos import arcgis, calculos, config, fonte, geotiff, gpkg, mapas, openmeteo, retiradas
+from modulos import arcgis, calculos, config, fonte, geotiff, gpkg, mapas, openmeteo, paletas, retiradas
 from modulos.produtos import risco_fogo
 
 # A API manda o vento em m/s; os produtos trabalham em km/h, e aqui seguimos a mesma unidade
@@ -1101,7 +1101,7 @@ def painel_da_chuva(rotulo: str, valores: pd.Series, janela: str, subtitulo: str
         st.info(f"Nenhuma estação mediu chuva em {janela}.")
         return
 
-    png = mapa_do_instante(valores, legenda, "mm", "Blues", 1, janela, rotulos, uf,
+    png = mapa_do_instante(valores, legenda, "mm", paletas.CHUVA, 1, janela, rotulos, uf,
                            niveis, apoio=apoio, agrupar=True)
     if png is None:
         st.warning(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram chuva em {janela}.")
@@ -1109,7 +1109,7 @@ def painel_da_chuva(rotulo: str, valores: pd.Series, janela: str, subtitulo: str
 
     st.image(png, width="stretch")
     if niveis is not None:
-        st.image(barra_de_escala("Blues", tuple(niveis), "mm"), width="stretch")
+        st.image(barra_de_escala(paletas.CHUVA, tuple(niveis), "mm"), width="stretch")
     st.caption(f"{valores.min():.1f} a {valores.max():.1f} mm · {estacoes_no_mapa(valores)} · "
                f"soma das horas de {janela}.{credito_das_redes(valores)}"
                + nota_do_grupo(valores, legenda, uf))
@@ -1119,7 +1119,7 @@ def painel_da_chuva(rotulo: str, valores: pd.Series, janela: str, subtitulo: str
         botao_do_png(png, f"baixar_chuva_{rotulo}", f"Mapa_chuva_{arquivo}.png")
         botao_do_boletim(f"chuva_{rotulo}",
                          boletim.nome_do_arquivo(nome, uf, carimbo),
-                         desenho_do_boletim(valores, nome, "Chuva", "mm", "Blues", 1, subtitulo, uf, niveis,
+                         desenho_do_boletim(valores, nome, "Chuva", "mm", paletas.CHUVA, 1, subtitulo, uf, niveis,
                                             apoio=apoio))
         botoes_do_sig(f"chuva_{rotulo}", boletim.nome_do_arquivo(nome, uf, carimbo), valores, apoio,
                       legenda, "mm", 1, uf, subtitulo)

@@ -22,6 +22,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from modulos import paletas
+
 # Modos de agregação. HORA mostra a leitura como veio da API; DIA e PERIODO resumem a janela.
 HORA, DIA, PERIODO = "hora", "dia", "periodo"
 # Uma paleta por grandeza: com escala fixa, máxima e mínima precisam das mesmas cores, senão os
@@ -236,9 +238,9 @@ PRODUTOS = [
     # Os acumulados de 3 a 96 h e o mensal ficam fora daqui: eles olham para trás do início do
     # período escolhido, e por isso têm aba própria, com a sua própria carga de dados.
     Produto("Chuva na hora", "Chuva", (HORA,), ("CHUVA",), "valor",
-            "mm", "Blues", "acumulado da hora", zero_na_base=True),
+            "mm", paletas.CHUVA, "acumulado da hora", zero_na_base=True),
     Produto("Chuva acumulada", "Chuva", (DIA, PERIODO), ("CHUVA",), "soma",
-            "mm", "Blues", "soma das horas da janela", zero_na_base=True),
+            "mm", paletas.CHUVA, "soma das horas da janela", zero_na_base=True),
 ]
 
 
