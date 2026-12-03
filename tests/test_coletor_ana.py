@@ -297,6 +297,13 @@ def test_o_historico_nao_pede_o_futuro_e_pede_sempre_os_ultimos_dias(limpa, serv
     assert [(ate, dias) for _, ate, dias in servico["leituras"]] == [(date(2026, 12, 2), 2)]
 
 
+def test_o_historico_vai_do_dia_mais_novo_para_o_mais_antigo(limpa, servico):
+    coletor_ana.carregar_historico(abrir(limpa), date(2015, 1, 1), date(2015, 3, 31), agora=AGORA)
+
+    pedidas = [(ate, dias) for _, ate, dias in servico["leituras"]]
+    assert pedidas == [(date(2015, 3, 31), 30), (date(2015, 3, 1), 30), (date(2015, 1, 30), 30)]
+
+
 def test_o_historico_para_quando_a_ana_sai_do_ar(limpa, servico, monkeypatch, capsys):
     monkeypatch.setattr(config, "ESTACOES_POR_CONSULTA_ANA", 1)
     monkeypatch.setattr(coletor_ana, "FALHAS_SEGUIDAS", 2)
@@ -304,7 +311,7 @@ def test_o_historico_para_quando_a_ana_sai_do_ar(limpa, servico, monkeypatch, ca
 
     coleta = coletor_ana.carregar_historico(abrir(limpa), date(2015, 1, 1), date(2015, 3, 1), agora=AGORA)
 
-    assert {ate for _, ate, _ in servico["leituras"]} == {date(2015, 1, 30)}
+    assert {ate for _, ate, _ in servico["leituras"]} == {date(2015, 3, 1)}   # a primeira, a mais nova
     assert coleta.interrompida and coleta.gravadas == 0 and _contar(limpa, "ana_telemetria") == 0
     assert "a carga para aqui" in capsys.readouterr().out
 

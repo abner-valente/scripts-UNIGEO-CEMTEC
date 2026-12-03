@@ -12,7 +12,9 @@ O `coletar.py` chama os três trabalhos:
   as telemétricas de MS e as dos vizinhos a até `config.FAIXA_ANA_KM` da divisa. São ~45 MB de
   inventário (o de SP e o de MG, ~14 MB cada), por isso uma vez por dia, e não de hora em hora;
 - **uma vez só** (`carregar_historico`): os dias desde 2015 (decidido em 02/12/2026), em janelas de
-  até 30 dias, retomando de onde parou. A janela entra inteira ou não entra: com uma consulta que
+  até 30 dias, do dia mais novo para o mais antigo, retomando de onde parou. O mais perto de hoje é o
+  que os meteorologistas mais usam (03/12/2026): ele entra primeiro, e se a carga parar, o que falta
+  é o mais antigo. A janela entra inteira ou não entra: com uma consulta que
   falhou, ela fica para a próxima execução, que pede só os dias que faltam no banco (o dia pela
   metade conta como faltando: banco.dias_ana_guardados). Medido em 02/12/2026: ~1 a 2 min por
   janela, ~145 janelas desde 2015, umas 4 horas.
@@ -264,10 +266,10 @@ def carregar_historico(conectar: banco.Conectar, desde: date = INICIO_DO_HISTORI
     recentes = {hoje - timedelta(days=atras) for atras in range(DIAS_RECENTES)}
     faltam = [desde + timedelta(days=n) for n in range((ate - desde).days + 1)]
     faltam = [dia for dia in faltam if dia not in guardados or dia in recentes]
-    consultas = janelas(faltam)
+    consultas = janelas(faltam)[::-1]   # do mais novo para o mais antigo
     print(f"📚 Carregando os dias de {_rotulo(desde)} a {_rotulo(ate)} (dias de Brasília): {len(faltam)} faltam no "
-          f"banco (os que já estão ficam), em {len(consultas)} janelas de até 30 dias, com "
-          f"{len(lotes(codigos))} consultas cada...")
+          f"banco (os que já estão ficam), em {len(consultas)} janelas de até 30 dias, do dia mais novo para o "
+          f"mais antigo, com {len(lotes(codigos))} consultas cada...")
     total = Coleta()
     for ultimo, dias in consultas:
         antes = time.monotonic()
