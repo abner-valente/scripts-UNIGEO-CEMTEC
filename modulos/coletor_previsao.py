@@ -20,8 +20,6 @@ A rodada que passa assim mesmo (o Open-Meteo fora do ar, a máquina desligada) v
 rodadas avulsas, que entrega qualquer uma pela hora dela. O EC46 não tem essa API, e não é recuperado.
 """
 import time
-from collections.abc import Callable
-from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -44,8 +42,6 @@ NOMES_DOS_CONJUNTOS = {"grade": "grade", "estacao": "estações"}
 DIAS_DE_RECUPERACAO = 7
 RECUPERA_A_CADA_HORAS = 4
 RODADAS_RECUPERADAS_POR_VEZ = 1
-
-Conectar = Callable[[], AbstractContextManager[psycopg.Connection]]
 
 
 @dataclass
@@ -195,7 +191,7 @@ def _rotulos_das_que_faltam(faltam: list[tuple[str, pd.Timestamp, str]], pontos:
     return rotulos
 
 
-def coletar(conectar: Conectar, agora: datetime | None = None) -> Coleta:
+def coletar(conectar: banco.Conectar, agora: datetime | None = None) -> Coleta:
     comeco = time.monotonic()
     agora = agora or datetime.now(timezone.utc)
     coleta = Coleta()

@@ -25,7 +25,8 @@ isso as leituras daqui não deixam transação aberta, e quem grava confirma log
 import functools
 import os
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager
 from datetime import date, datetime, time, timedelta, timezone
 
 import pandas as pd
@@ -68,6 +69,11 @@ def _conferir_nome(nome: str) -> str:
     if not re.fullmatch(r"[a-z_][a-z0-9_]*", nome):
         raise ErroBanco(f"nome inválido para o banco: {nome!r}")
     return nome
+
+
+# Como abrir a conexão, para quem espera uma API entre uma leitura e uma gravação: o servidor derruba a
+# conexão parada há 10 minutos (idle_session_timeout), e ela abre só na hora de usar
+Conectar = Callable[[], AbstractContextManager[psycopg.Connection]]
 
 
 def conectar(papel: str = "leitura", schema: str = config.BANCO_SCHEMA) -> psycopg.Connection:

@@ -17,6 +17,11 @@ O `coletar.py` chama os três trabalhos:
   metade conta como faltando: banco.dias_ana_guardados). Medido em 02/12/2026: ~1 a 2 min por
   janela, ~145 janelas desde 2015, umas 4 horas.
 
+A conexão com o banco abre só para ler e para gravar, e fica fechada enquanto a ANA responde: o
+servidor derruba a conexão parada há 10 minutos, e com a ANA instável (503 e 504 seguidos, cada um
+com as suas tentativas) uma rodada de consultas passa disso. Até 03/12/2026 a conexão abria no
+começo e esperava as consultas; nessas horas a gravação no fim caía, e o que tinha vindo se perdia.
+
 O código que volta nas leituras sem estar no cadastro (a telemétrica de dois códigos, ana.py) é
 procurado no inventário da ANA e entra no cadastro antes das leituras; o que nem lá existe fica de
 fora, com aviso, para não derrubar a gravação das outras.
@@ -85,7 +90,7 @@ def faixa(cadastro: pd.DataFrame, km: float = config.FAIXA_ANA_KM, uf: str = con
     return cadastro[(cadastro["uf"] == uf).to_numpy() | perto].reset_index(drop=True)
 
 
-def atualizar_cadastro(conexao: psycopg.Connection) -> Cadastro:
+def atualizar_cadastro(conectar: banco.Conectar) -> Cadastro:
     # O estado cujo inventário falhou fica como está no banco: o cadastro só acrescenta e corrige
     comeco = time.monotonic()
     resultado, partes = Cadastro(), []
@@ -99,7 +104,8 @@ def atualizar_cadastro(conexao: psycopg.Connection) -> Cadastro:
     if partes:
         cadastro = faixa(pd.concat(partes, ignore_index=True))
         resultado.estacoes, resultado.vizinhas = len(cadastro), int((cadastro["uf"] != config.UF).sum())
-        resultado.mudadas = banco.gravar_ana_estacoes(conexao, cadastro)
+        with conectar() as conexao:
+            resultado.mudadas = banco.gravar_ana_estacoes(conexao, cadastro)
     print(f"🗂️ Cadastro: {resultado.estacoes} telemétricas, {resultado.estacoes - resultado.vizinhas} de "
           f"{config.UF} e {resultado.vizinhas} dos vizinhos a até {config.FAIXA_ANA_KM:g} km da divisa; "
           f"{resultado.mudadas} novas ou mudadas na ANA ({time.monotonic() - comeco:.0f} s)")
@@ -112,7 +118,7 @@ def _codigos_do_banco(conexao: psycopg.Connection) -> set[int]:
     return set(banco.ler_ana_estacoes(conexao)["codigo"].astype(int))
 
 
-def _cadastrar_as_que_faltam(conexao: psycopg.Connection, leituras: pd.DataFrame, conhecidas: set[int],
+def _cadastrar_as_que_faltam(conectar: banco.Conectar, leituras: pd.DataFrame, conhecidas: set[int],
                              coleta: Coleta) -> pd.DataFrame:
     # O código das leituras que não está no cadastro é procurado no inventário (um por consulta) e
     # entra antes delas: a leitura dele quebraria a chave do cadastro e derrubaria a gravação das
@@ -128,7 +134,8 @@ def _cadastrar_as_que_faltam(conexao: psycopg.Connection, leituras: pd.DataFrame
     achadas = [estacao for estacao in achadas if not estacao.empty]
     if achadas:
         novas = pd.concat(achadas, ignore_index=True)
-        coleta.estacoes_novas += banco.gravar_ana_estacoes(conexao, novas)
+        with conectar() as conexao:
+            coleta.estacoes_novas += banco.gravar_ana_estacoes(conexao, novas)
         conhecidas.update(novas["codigo"].astype(int))
     sem_estacao = [codigo for codigo in faltam if codigo not in conhecidas and f"estação {codigo}" not in coleta.falhas]
     if sem_estacao:
@@ -141,7 +148,7 @@ def _cadastrar_as_que_faltam(conexao: psycopg.Connection, leituras: pd.DataFrame
 # =====================================================
 # AS LEITURAS
 # =====================================================
-def _coletar(conexao: psycopg.Connection, codigos: list[int], pedir, conhecidas: set[int],
+def _coletar(conectar: banco.Conectar, codigos: list[int], pedir, conhecidas: set[int],
              tudo_ou_nada: bool = False) -> Coleta:
     # pedir(lote) é a consulta de um lote de estações. Com tudo_ou_nada (o histórico), nada é gravado
     # se alguma consulta falhou: os dias ficam faltando no banco, e a execução seguinte os pede de novo
@@ -163,11 +170,12 @@ def _coletar(conexao: psycopg.Connection, codigos: list[int], pedir, conhecidas:
     partes = [parte for parte in partes if not parte.empty]
     if (tudo_ou_nada and coleta.falhas) or not partes:
         return coleta
-    leituras = _cadastrar_as_que_faltam(conexao, pd.concat(partes, ignore_index=True), conhecidas, coleta)
+    leituras = _cadastrar_as_que_faltam(conectar, pd.concat(partes, ignore_index=True), conhecidas, coleta)
     if tudo_ou_nada and coleta.falhas:
         return coleta
     coleta.leituras = len(leituras)
-    coleta.gravadas = banco.gravar_ana_leituras(conexao, leituras)
+    with conectar() as conexao:
+        coleta.gravadas = banco.gravar_ana_leituras(conexao, leituras)
     return coleta
 
 
@@ -183,19 +191,21 @@ def janela_das_ultimas(ultima: datetime | None, agora: datetime) -> tuple[str, i
     return "dias", next((janela for janela in ana.DIAS_DA_ANA if janela >= dias), max(ana.DIAS_DA_ANA))
 
 
-def coletar_ultimas(conexao: psycopg.Connection, agora: datetime | None = None) -> Coleta:
+def coletar_ultimas(conectar: banco.Conectar, agora: datetime | None = None) -> Coleta:
     comeco = time.monotonic()
     agora = agora or datetime.now(timezone.utc)
-    conhecidas = _codigos_do_banco(conexao)
+    with conectar() as conexao:
+        conhecidas = _codigos_do_banco(conexao)
+        ultima = banco.ultima_leitura_ana(conexao, agora)
     if not conhecidas:
         print("🗂️ O cadastro da ANA está vazio no banco: antes das leituras, o inventário...")
-        atualizar_cadastro(conexao)
-        conhecidas = _codigos_do_banco(conexao)
+        atualizar_cadastro(conectar)
+        with conectar() as conexao:
+            conhecidas = _codigos_do_banco(conexao)
         if not conhecidas:
             print("❌ Sem o cadastro, não há estação para pedir. A próxima execução tenta de novo.")
             return Coleta(falhas=["cadastro"])
     codigos = sorted(conhecidas)
-    ultima = banco.ultima_leitura_ana(conexao, agora)
     modo, quantos = janela_das_ultimas(ultima, agora)
     if modo == "horas":
         print(f"🌊 Buscando o que a ANA gravou nas últimas {quantos} horas, em {len(codigos)} estações "
@@ -210,7 +220,7 @@ def coletar_ultimas(conexao: psycopg.Connection, agora: datetime | None = None) 
         print(f"🌊 Buscando as leituras de {_rotulo(hoje - timedelta(days=quantos - 1))} a {_rotulo(hoje)} "
               f"(dias de Brasília), em {len(codigos)} estações ({len(lotes(codigos))} consultas)...")
         pedir = lambda lote: ana.leituras(lote, hoje, quantos)
-    coleta = _coletar(conexao, codigos, pedir, conhecidas)
+    coleta = _coletar(conectar, codigos, pedir, conhecidas)
     relatar(coleta, time.monotonic() - comeco)
     return coleta
 
@@ -238,18 +248,19 @@ def _janela(primeiro: date, ultimo: date) -> tuple[date, int]:
     return ultimo, next(janela for janela in ana.DIAS_DA_ANA if janela >= extensao)
 
 
-def carregar_historico(conexao: psycopg.Connection, desde: date = INICIO_DO_HISTORICO, ate: date | None = None,
+def carregar_historico(conectar: banco.Conectar, desde: date = INICIO_DO_HISTORICO, ate: date | None = None,
                        agora: datetime | None = None) -> Coleta:
     comeco = time.monotonic()
     hoje = _hoje(agora)
     ate = min(ate or hoje, hoje)   # nada do futuro
-    atualizar_cadastro(conexao)
-    conhecidas = _codigos_do_banco(conexao)
+    atualizar_cadastro(conectar)
+    with conectar() as conexao:
+        conhecidas = _codigos_do_banco(conexao)
+        guardados = banco.dias_ana_guardados(conexao, desde, ate) if conhecidas and desde <= ate else set()
     if not conhecidas:
         print("❌ Sem o cadastro, não há estação para pedir. Rode de novo mais tarde.")
         return Coleta(falhas=["cadastro"])
     codigos = sorted(conhecidas)
-    guardados = banco.dias_ana_guardados(conexao, desde, ate) if desde <= ate else set()
     recentes = {hoje - timedelta(days=atras) for atras in range(DIAS_RECENTES)}
     faltam = [desde + timedelta(days=n) for n in range((ate - desde).days + 1)]
     faltam = [dia for dia in faltam if dia not in guardados or dia in recentes]
@@ -261,7 +272,7 @@ def carregar_historico(conexao: psycopg.Connection, desde: date = INICIO_DO_HIST
     for ultimo, dias in consultas:
         antes = time.monotonic()
         rotulo = f"{_rotulo(ultimo - timedelta(days=dias - 1))} a {_rotulo(ultimo)}"
-        coleta = _coletar(conexao, codigos, lambda lote: ana.leituras(lote, ultimo, dias), conhecidas,
+        coleta = _coletar(conectar, codigos, lambda lote: ana.leituras(lote, ultimo, dias), conhecidas,
                           tudo_ou_nada=True)
         falhou = bool(coleta.falhas)
         coleta.falhas = [rotulo] if falhou else []

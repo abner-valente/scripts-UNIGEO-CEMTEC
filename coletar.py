@@ -126,14 +126,20 @@ def _primeira_linha(erro: Exception) -> str:
     return texto.splitlines()[0] if texto else type(erro).__name__
 
 
-def carregar_historico(papel: str, schema: str, carga, api: str = "o INMET") -> coletor_inmet.Coleta:
-    # carga(conexao) é a carga do histórico de um coletor, que pula o que já está no banco
+def carregar_historico(papel: str, schema: str, carga, api: str = "o INMET",
+                       sob_demanda: bool = False) -> coletor_inmet.Coleta:
+    # carga(conexao) é a carga do histórico de um coletor, que pula o que já está no banco. Com
+    # sob_demanda (a da ANA), a carga recebe como abrir a conexão (banco.Conectar) e só abre para ler e
+    # gravar: a conexão aberta aqui ficaria parada enquanto a API responde, e o servidor a derrubaria
     total = coletor_inmet.Coleta()
     quedas = esperas = 0
     while True:
         try:
-            with banco.conectar(papel, schema=schema) as conexao:
-                coleta = carga(conexao)
+            if sob_demanda:
+                coleta = carga(lambda: banco.conectar(papel, schema=schema))
+            else:
+                with banco.conectar(papel, schema=schema) as conexao:
+                    coleta = carga(conexao)
         except (banco.ErroBanco, psycopg.OperationalError) as erro:
             quedas += 1
             if quedas > RECONEXOES_NO_HISTORICO:
@@ -182,11 +188,18 @@ def executar(opcoes: argparse.Namespace) -> int:
             return 1 if carregar_historico(papel, schema, carga, "a PED").falhas else 0
         if opcoes.trabalho == "ana" and opcoes.historico:
             ate = opcoes.ate.date() if opcoes.ate else None
-            carga = lambda conexao: coletor_ana.carregar_historico(conexao, opcoes.historico.date(), ate)
-            return 1 if carregar_historico(papel, schema, carga, "a ANA").falhas else 0
+            carga = lambda conectar: coletor_ana.carregar_historico(conectar, opcoes.historico.date(), ate)
+            return 1 if carregar_historico(papel, schema, carga, "a ANA", sob_demanda=True).falhas else 0
+        # A previsão e a ANA abrem a conexão só para ler e gravar: entre uma coisa e outra elas esperam a
+        # API, e o servidor derruba a conexão parada
+        conectar = lambda: banco.conectar(papel, schema=schema)
         if opcoes.trabalho == "previsao":
-            coleta = coletor_previsao.coletar(lambda: banco.conectar(papel, schema=schema))
+            coleta = coletor_previsao.coletar(conectar)
             return 1 if coleta.falhas else 0
+        if opcoes.trabalho == "ana":
+            feito = (coletor_ana.atualizar_cadastro(conectar) if opcoes.cadastro
+                     else coletor_ana.coletar_ultimas(conectar))
+            return 1 if feito.falhas else 0
         with banco.conectar(papel, schema=schema) as conexao:
             if opcoes.trabalho == "esquema":
                 banco.criar_esquema(conexao)
@@ -199,11 +212,7 @@ def executar(opcoes: argparse.Namespace) -> int:
                 coleta = (coletor_glm.coletar_dias(conexao, [dia.date() for dia in opcoes.dia]) if opcoes.dia
                           else coletor_glm.coletar(conexao))
                 return 1 if coleta.falhas else 0
-            if opcoes.trabalho == "ana" and opcoes.cadastro:
-                return 1 if coletor_ana.atualizar_cadastro(conexao).falhas else 0
-            if opcoes.trabalho == "ana":
-                coleta = coletor_ana.coletar_ultimas(conexao)
-            elif opcoes.trabalho == "cemaden":
+            if opcoes.trabalho == "cemaden":
                 coleta = coletor_cemaden.coletar_ultimos(conexao)
             elif opcoes.extras:
                 coleta = coletor_inmet.coletar_extras(conexao)

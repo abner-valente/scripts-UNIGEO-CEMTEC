@@ -4,7 +4,7 @@ A ANA é simulada (`ana.cadastro`, `ana.estacao`, `ana.leituras` e `ana.atualiza
 teste, no formato do cliente). Os testes que gravam usam o banco de teste (as fixtures `conexao` e `limpa`,
 no conftest.py) e são pulados sem ele.
 """
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
@@ -91,6 +91,11 @@ def servico(monkeypatch):
     return simulado
 
 
+def abrir(conexao):
+    # Como o coletar.py passa a conexão ao coletor: o jeito de abri-la. Aqui é a do teste, que fica aberta
+    return lambda: nullcontext(conexao)
+
+
 def _contar(conexao, tabela: str) -> int:
     return conexao.execute(f"SELECT count(*) FROM {tabela}").fetchone()[0]
 
@@ -146,21 +151,21 @@ def test_as_janelas_do_historico_juntam_ate_30_dias_na_menor_janela_da_ana():
 # O CADASTRO
 # =====================================================
 def test_o_cadastro_grava_as_telemetricas_da_faixa_e_so_reescreve_o_que_mudou(limpa, servico, capsys):
-    primeiro = coletor_ana.atualizar_cadastro(limpa)
+    primeiro = coletor_ana.atualizar_cadastro(abrir(limpa))
 
     assert servico["cadastros"] == list(coletor_ana.UFS_DA_FAIXA)
     assert (primeiro.estacoes, primeiro.vizinhas, primeiro.mudadas, primeiro.falhas) == (3, 1, 3, [])
     assert banco.ler_ana_estacoes(limpa)["codigo"].tolist() == NA_FAIXA
     assert "3 telemétricas, 2 de MS e 1 dos vizinhos a até 100 km da divisa" in capsys.readouterr().out
 
-    assert coletor_ana.atualizar_cadastro(limpa).mudadas == 0
+    assert coletor_ana.atualizar_cadastro(abrir(limpa)).mudadas == 0
 
 
 def test_o_estado_cujo_inventario_falha_fica_como_esta_no_banco(limpa, servico, capsys):
-    coletor_ana.atualizar_cadastro(limpa)
+    coletor_ana.atualizar_cadastro(abrir(limpa))
     servico["sem_inventario"].add("PR")
 
-    cadastro = coletor_ana.atualizar_cadastro(limpa)
+    cadastro = coletor_ana.atualizar_cadastro(abrir(limpa))
 
     assert cadastro.falhas == ["PR"] and cadastro.estacoes == 2
     assert banco.ler_ana_estacoes(limpa)["codigo"].tolist() == NA_FAIXA
@@ -171,7 +176,7 @@ def test_o_estado_cujo_inventario_falha_fica_como_esta_no_banco(limpa, servico, 
 # DE HORA EM HORA
 # =====================================================
 def test_com_o_banco_vazio_a_coleta_busca_o_cadastro_e_os_dois_ultimos_dias(limpa, servico):
-    coleta = coletor_ana.coletar_ultimas(limpa, agora=AGORA)
+    coleta = coletor_ana.coletar_ultimas(abrir(limpa), agora=AGORA)
 
     assert servico["cadastros"] == list(coletor_ana.UFS_DA_FAIXA)
     assert servico["leituras"] == [(tuple(NA_FAIXA), date(2026, 12, 2), 2)]
@@ -179,10 +184,10 @@ def test_com_o_banco_vazio_a_coleta_busca_o_cadastro_e_os_dois_ultimos_dias(limp
 
 
 def test_de_hora_em_hora_vem_o_que_a_ana_gravou_desde_a_ultima_leitura(limpa, servico):
-    coletor_ana.coletar_ultimas(limpa, agora=AGORA)   # a última leitura é a das 09:00 de hoje, 12:00 UTC
+    coletor_ana.coletar_ultimas(abrir(limpa), agora=AGORA)   # a última leitura é a das 09:00 de hoje, 12:00 UTC
     servico["cadastros"].clear()
 
-    coleta = coletor_ana.coletar_ultimas(limpa, agora=AGORA)
+    coleta = coletor_ana.coletar_ultimas(abrir(limpa), agora=AGORA)
 
     assert servico["atualizadas"] == [(tuple(NA_FAIXA), 4)] and not servico["cadastros"]
     assert coleta.gravadas == 3
@@ -190,12 +195,12 @@ def test_de_hora_em_hora_vem_o_que_a_ana_gravou_desde_a_ultima_leitura(limpa, se
 
 
 def test_so_a_leitura_que_a_ana_corrigiu_e_reescrita(limpa, servico):
-    coletor_ana.coletar_ultimas(limpa, agora=AGORA)
-    coletor_ana.coletar_ultimas(limpa, agora=AGORA)   # a das 10:00
+    coletor_ana.coletar_ultimas(abrir(limpa), agora=AGORA)
+    coletor_ana.coletar_ultimas(abrir(limpa), agora=AGORA)   # a das 10:00
 
-    assert coletor_ana.coletar_ultimas(limpa, agora=AGORA).gravadas == 0
+    assert coletor_ana.coletar_ultimas(abrir(limpa), agora=AGORA).gravadas == 0
     servico["chuva"] = 1.4
-    assert coletor_ana.coletar_ultimas(limpa, agora=AGORA).gravadas == 3
+    assert coletor_ana.coletar_ultimas(abrir(limpa), agora=AGORA).gravadas == 3
     corrigidas = _ler(limpa).query("leitura_utc == @pd.Timestamp('2026-12-02 13:00', tz='UTC')")["chuva"]
     assert corrigidas.tolist() == pytest.approx([1.4] * 3)
 
@@ -203,7 +208,7 @@ def test_so_a_leitura_que_a_ana_corrigiu_e_reescrita(limpa, servico):
 def test_o_codigo_que_volta_fora_do_cadastro_entra_pelo_inventario(limpa, servico, capsys):
     servico["devolve"] = {66825000: 66825001, 64320000: 99999999}
 
-    coleta = coletor_ana.coletar_ultimas(limpa, agora=AGORA)
+    coleta = coletor_ana.coletar_ultimas(abrir(limpa), agora=AGORA)
 
     assert servico["estacoes"] == [66825001, 99999999]
     assert coleta.estacoes_novas == 1 and coleta.gravadas == 2 * 5 and not coleta.falhas
@@ -218,7 +223,7 @@ def test_a_consulta_que_falha_fica_para_a_proxima_e_as_outras_entram(limpa, serv
     monkeypatch.setattr(config, "ESTACOES_POR_CONSULTA_ANA", 1)
     servico["falhar"].add(64320000)
 
-    coleta = coletor_ana.coletar_ultimas(limpa, agora=AGORA)
+    coleta = coletor_ana.coletar_ultimas(abrir(limpa), agora=AGORA)
 
     assert coleta.consultas == 3 and coleta.falhas == ["estações 64320000 a 64320000"]
     assert coleta.gravadas == 2 * 5
@@ -230,7 +235,7 @@ def test_consultas_seguidas_sem_resposta_param_a_coleta(limpa, servico, monkeypa
     monkeypatch.setattr(coletor_ana, "FALHAS_SEGUIDAS", 2)
     servico["falhar"].update({2054014, 64320000})
 
-    coleta = coletor_ana.coletar_ultimas(limpa, agora=AGORA)
+    coleta = coletor_ana.coletar_ultimas(abrir(limpa), agora=AGORA)
 
     assert [codigos for codigos, _, _ in servico["leituras"]] == [(2054014,), (64320000,)]   # a terceira nem sai
     assert coleta.interrompida and coleta.gravadas == 0
@@ -239,7 +244,7 @@ def test_consultas_seguidas_sem_resposta_param_a_coleta(limpa, servico, monkeypa
 def test_o_dia_guardado_e_o_dia_de_brasilia_com_leitura_no_comeco_e_no_fim(limpa, servico):
     # 01/10 inteiro; 02/10 só a partir das 09:00 (a coleta dos últimos dias); 03/10 só com a leitura das
     # 23:30 de 02/10, que em UTC já é 03/10, e a das 22:30; 04/10 só com a da madrugada (o dia de hoje)
-    coletor_ana.atualizar_cadastro(limpa)
+    coletor_ana.atualizar_cadastro(abrir(limpa))
     leituras = leituras_de([66825000], [datetime(2026, 10, 1, 0, 30), datetime(2026, 10, 1, 22, 30),
                                         datetime(2026, 10, 2, 9, 0), datetime(2026, 10, 2, 23, 30),
                                         datetime(2026, 10, 3, 22, 30), datetime(2026, 10, 4, 0, 30)], {}, 0.0)
@@ -249,7 +254,7 @@ def test_o_dia_guardado_e_o_dia_de_brasilia_com_leitura_no_comeco_e_no_fim(limpa
 
 
 def test_a_ultima_leitura_nao_conta_a_do_relogio_adiantado(limpa, servico):
-    coletor_ana.atualizar_cadastro(limpa)
+    coletor_ana.atualizar_cadastro(abrir(limpa))
     assert banco.ultima_leitura_ana(limpa, AGORA) is None
 
     leituras = leituras_de([66825000], [datetime(2026, 12, 2, 9, 0), datetime(2026, 12, 4, 9, 0)], {}, 0.0)
@@ -265,7 +270,7 @@ def test_o_historico_grava_a_janela_inteira_ou_nada_e_retoma_so_o_que_falta(limp
     monkeypatch.setattr(config, "ESTACOES_POR_CONSULTA_ANA", 1)
     servico["falhar"].add((64320000, date(2015, 3, 1)))
 
-    primeira = coletor_ana.carregar_historico(limpa, date(2015, 1, 1), date(2015, 3, 1), agora=AGORA)
+    primeira = coletor_ana.carregar_historico(abrir(limpa), date(2015, 1, 1), date(2015, 3, 1), agora=AGORA)
 
     assert sorted({(ate, dias) for _, ate, dias in servico["leituras"]}) == [(date(2015, 1, 30), 30),
                                                                              (date(2015, 3, 1), 30)]
@@ -275,19 +280,19 @@ def test_o_historico_grava_a_janela_inteira_ou_nada_e_retoma_so_o_que_falta(limp
 
     servico["leituras"].clear()
     servico["falhar"].clear()
-    segunda = coletor_ana.carregar_historico(limpa, date(2015, 1, 1), date(2015, 3, 1), agora=AGORA)
+    segunda = coletor_ana.carregar_historico(abrir(limpa), date(2015, 1, 1), date(2015, 3, 1), agora=AGORA)
 
     assert {(ate, dias) for _, ate, dias in servico["leituras"]} == {(date(2015, 3, 1), 30)}
     assert not segunda.falhas and segunda.gravadas == 3 * 30 * 3
 
 
 def test_o_historico_nao_pede_o_futuro_e_pede_sempre_os_ultimos_dias(limpa, servico):
-    coletor_ana.carregar_historico(limpa, date(2026, 11, 25), date(2026, 12, 10), agora=AGORA)
+    coletor_ana.carregar_historico(abrir(limpa), date(2026, 11, 25), date(2026, 12, 10), agora=AGORA)
 
     assert [(ate, dias) for _, ate, dias in servico["leituras"]] == [(date(2026, 12, 2), 14)]
 
     servico["leituras"].clear()
-    coletor_ana.carregar_historico(limpa, date(2026, 11, 25), date(2026, 12, 10), agora=AGORA)
+    coletor_ana.carregar_historico(abrir(limpa), date(2026, 11, 25), date(2026, 12, 10), agora=AGORA)
 
     assert [(ate, dias) for _, ate, dias in servico["leituras"]] == [(date(2026, 12, 2), 2)]
 
@@ -297,11 +302,45 @@ def test_o_historico_para_quando_a_ana_sai_do_ar(limpa, servico, monkeypatch, ca
     monkeypatch.setattr(coletor_ana, "FALHAS_SEGUIDAS", 2)
     servico["falhar"].update({2054014, 64320000})
 
-    coleta = coletor_ana.carregar_historico(limpa, date(2015, 1, 1), date(2015, 3, 1), agora=AGORA)
+    coleta = coletor_ana.carregar_historico(abrir(limpa), date(2015, 1, 1), date(2015, 3, 1), agora=AGORA)
 
     assert {ate for _, ate, _ in servico["leituras"]} == {date(2015, 1, 30)}
     assert coleta.interrompida and coleta.gravadas == 0 and _contar(limpa, "ana_telemetria") == 0
     assert "a carga para aqui" in capsys.readouterr().out
+
+
+class Conexoes:
+    # O jeito de abrir a conexão do teste, que conta quantas estão abertas agora e quantas vezes abriu
+    def __init__(self, conexao):
+        self.conexao, self.abertas, self.vezes = conexao, 0, 0
+
+    @contextmanager
+    def __call__(self):
+        self.abertas += 1
+        self.vezes += 1
+        try:
+            yield self.conexao
+        finally:
+            self.abertas -= 1
+
+
+def test_a_conexao_fica_fechada_enquanto_a_ana_responde(limpa, servico, monkeypatch):
+    # O servidor derruba a conexão parada há 10 minutos: ela não pode esperar as consultas à ANA
+    conexoes = Conexoes(limpa)
+    for nome in ("cadastro", "estacao", "leituras", "atualizadas"):
+        def conferida(*args, _consulta=getattr(ana, nome), **kwargs):
+            assert conexoes.abertas == 0, "a conexão com o banco ficou aberta durante a consulta à ANA"
+            return _consulta(*args, **kwargs)
+        monkeypatch.setattr(ana, nome, conferida)
+    servico["devolve"] = {66825000: 66825001}   # o código fora do cadastro, que vai ao inventário
+
+    coletor_ana.coletar_ultimas(conexoes, agora=AGORA)                      # com o banco vazio: o cadastro antes
+    coletor_ana.coletar_ultimas(conexoes, agora=AGORA + timedelta(hours=1))
+    coletor_ana.carregar_historico(conexoes, date(2015, 1, 1), date(2015, 1, 10), agora=AGORA)
+
+    assert servico["estacoes"] and servico["atualizadas"] and len(servico["leituras"]) >= 2
+    assert conexoes.vezes > 0 and conexoes.abertas == 0
+    assert _contar(limpa, "ana_telemetria") > 0
 
 
 # =====================================================
@@ -336,7 +375,7 @@ def test_o_historico_do_coletar_vai_do_primeiro_ao_ultimo_dia_e_reconecta(servic
     monkeypatch.setattr(banco, "conectar", lambda *args, **kwargs: nullcontext("conexão"))
     pedidas = []
 
-    def carregar(conexao, desde, ate):
+    def carregar(conectar, desde, ate):
         pedidas.append((desde, ate))
         if len(pedidas) == 1:
             raise banco.ErroBanco("não foi possível conectar ao banco (BANCO_GRAVACAO): connection timeout expired")
