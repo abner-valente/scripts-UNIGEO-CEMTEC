@@ -17,7 +17,7 @@ Feitos para o Agendador de Tarefas do Windows, pelo servidor\\coletar.bat, e rod
     python coletar.py ana                            # de hora em hora: o que a ANA gravou nas telemétricas desde a última leitura
     python coletar.py ana --cadastro                 # uma vez por dia: as telemétricas de MS e dos vizinhos perto da divisa
     python coletar.py ana --historico 2015-01-01     # uma vez só: de hoje para trás até a data, retomando de onde parou
-    python coletar.py ana --historico 2015-01-01 --ate 2020-12-31   # de 31/12/2020 para trás até a data
+    python coletar.py ana --historico 2020-12-31 --ate 2015-01-01   # de 31/12/2020 para trás (as datas em qualquer ordem)
 
 A conexão é a BANCO_GRAVACAO do .env, no schema BANCO_SCHEMA (padrão: climageo). Com --teste
 (`python coletar.py inmet --teste`), é a BANCO_TESTE, no schema climageo_teste, que os testes
@@ -113,10 +113,10 @@ def argumentos(linha: list[str] | None = None) -> argparse.Namespace:
                           help=f"o inventário de MS e dos vizinhos, com as telemétricas a até {config.FAIXA_ANA_KM:g} km "
                                "da divisa (uma vez por dia)")
     modo_ana.add_argument("--historico", type=ler_data, metavar="DATA",
-                          help="os dias desde DATA (dias de Brasília), do mais novo para o mais antigo, pulando "
-                               "os que já estão no banco")
+                          help="os dias entre DATA e o --ate (dias de Brasília; as duas datas em qualquer ordem), "
+                               "do mais novo para o mais antigo, pulando os que já estão no banco")
     do_ana.add_argument("--ate", type=ler_data, metavar="DATA",
-                        help="com --historico: o dia mais novo, inclusive, por onde a carga começa (padrão: hoje)")
+                        help="com --historico: a outra ponta do período, inclusive (padrão: hoje)")
     opcoes = parser.parse_args(linha)
     if getattr(opcoes, "ate", None) and not opcoes.historico:
         parser.error("--ate só vale com --historico")

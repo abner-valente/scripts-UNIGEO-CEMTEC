@@ -304,6 +304,25 @@ def test_o_historico_vai_do_dia_mais_novo_para_o_mais_antigo(limpa, servico):
     assert pedidas == [(date(2015, 3, 31), 30), (date(2015, 3, 1), 30), (date(2015, 1, 30), 30)]
 
 
+def test_o_historico_aceita_as_duas_datas_em_qualquer_ordem(limpa, servico, capsys):
+    coletor_ana.carregar_historico(abrir(limpa), date(2015, 3, 1), date(2015, 1, 1), agora=AGORA)
+
+    pedidas = [(ate, dias) for _, ate, dias in servico["leituras"]]
+    assert pedidas == [(date(2015, 3, 1), 30), (date(2015, 1, 30), 30)]
+    assert "de 01/03/2015 para trás, até 01/01/2015" in capsys.readouterr().out
+
+
+def test_o_historico_usa_o_cadastro_do_banco_sem_baixar_o_inventario(limpa, servico, capsys):
+    coletor_ana.atualizar_cadastro(abrir(limpa))
+    servico["cadastros"].clear()
+
+    coletor_ana.carregar_historico(abrir(limpa), date(2015, 1, 1), date(2015, 1, 30), agora=AGORA)
+    coletor_ana.carregar_historico(abrir(limpa), date(2015, 1, 1), date(2015, 1, 30), agora=AGORA)
+
+    assert servico["cadastros"] == [] and len(servico["leituras"]) == 1
+    assert "Nada a pedir" in capsys.readouterr().out
+
+
 def test_o_historico_para_quando_a_ana_sai_do_ar(limpa, servico, monkeypatch, capsys):
     monkeypatch.setattr(config, "ESTACOES_POR_CONSULTA_ANA", 1)
     monkeypatch.setattr(coletor_ana, "FALHAS_SEGUIDAS", 2)

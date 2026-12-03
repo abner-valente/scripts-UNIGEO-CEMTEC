@@ -17,7 +17,9 @@ O `coletar.py` chama os três trabalhos:
   é o mais antigo. A janela entra inteira ou não entra: com uma consulta que
   falhou, ela fica para a próxima execução, que pede só os dias que faltam no banco (o dia pela
   metade conta como faltando: banco.dias_ana_guardados). Medido em 02/12/2026: ~1 a 2 min por
-  janela, ~145 janelas desde 2015, umas 4 horas.
+  janela, ~145 janelas desde 2015, umas 4 horas. As duas datas valem em qualquer ordem, e as
+  estações são as do cadastro do banco: o inventário só vem antes com o cadastro vazio (com a ANA
+  instável, ele levava minutos em cada retomada).
 
 A conexão com o banco abre só para ler e para gravar, e fica fechada enquanto a ANA responde: o
 servidor derruba a conexão parada há 10 minutos, e com a ANA instável (503 e 504 seguidos, cada um
@@ -193,20 +195,28 @@ def janela_das_ultimas(ultima: datetime | None, agora: datetime) -> tuple[str, i
     return "dias", next((janela for janela in ana.DIAS_DA_ANA if janela >= dias), max(ana.DIAS_DA_ANA))
 
 
-def coletar_ultimas(conectar: banco.Conectar, agora: datetime | None = None) -> Coleta:
-    comeco = time.monotonic()
-    agora = agora or datetime.now(timezone.utc)
+def _conhecidas(conectar: banco.Conectar) -> set[int]:
+    # As estações do cadastro do banco, que o trabalho do cadastro atualiza uma vez por dia. Com ele
+    # vazio (a primeira execução), o inventário vem antes
     with conectar() as conexao:
         conhecidas = _codigos_do_banco(conexao)
-        ultima = banco.ultima_leitura_ana(conexao, agora)
     if not conhecidas:
         print("🗂️ O cadastro da ANA está vazio no banco: antes das leituras, o inventário...")
         atualizar_cadastro(conectar)
         with conectar() as conexao:
             conhecidas = _codigos_do_banco(conexao)
-        if not conhecidas:
-            print("❌ Sem o cadastro, não há estação para pedir. A próxima execução tenta de novo.")
-            return Coleta(falhas=["cadastro"])
+    return conhecidas
+
+
+def coletar_ultimas(conectar: banco.Conectar, agora: datetime | None = None) -> Coleta:
+    comeco = time.monotonic()
+    agora = agora or datetime.now(timezone.utc)
+    conhecidas = _conhecidas(conectar)
+    if not conhecidas:
+        print("❌ Sem o cadastro, não há estação para pedir. A próxima execução tenta de novo.")
+        return Coleta(falhas=["cadastro"])
+    with conectar() as conexao:
+        ultima = banco.ultima_leitura_ana(conexao, agora)
     codigos = sorted(conhecidas)
     modo, quantos = janela_das_ultimas(ultima, agora)
     if modo == "horas":
@@ -254,22 +264,25 @@ def carregar_historico(conectar: banco.Conectar, desde: date = INICIO_DO_HISTORI
                        agora: datetime | None = None) -> Coleta:
     comeco = time.monotonic()
     hoje = _hoje(agora)
-    ate = min(ate or hoje, hoje)   # nada do futuro
-    atualizar_cadastro(conectar)
-    with conectar() as conexao:
-        conhecidas = _codigos_do_banco(conexao)
-        guardados = banco.dias_ana_guardados(conexao, desde, ate) if conhecidas and desde <= ate else set()
+    # As duas pontas em qualquer ordem: "--historico 2026-11-30 --ate 2018-05-15" é o mesmo período
+    desde, ate = sorted([desde, ate or hoje])
+    ate = min(ate, hoje)   # nada do futuro
+    conhecidas = _conhecidas(conectar)
     if not conhecidas:
         print("❌ Sem o cadastro, não há estação para pedir. Rode de novo mais tarde.")
         return Coleta(falhas=["cadastro"])
+    with conectar() as conexao:
+        guardados = banco.dias_ana_guardados(conexao, desde, ate) if desde <= ate else set()
     codigos = sorted(conhecidas)
     recentes = {hoje - timedelta(days=atras) for atras in range(DIAS_RECENTES)}
     faltam = [desde + timedelta(days=n) for n in range((ate - desde).days + 1)]
     faltam = [dia for dia in faltam if dia not in guardados or dia in recentes]
     consultas = janelas(faltam)[::-1]   # do mais novo para o mais antigo
-    print(f"📚 Carregando os dias de {_rotulo(desde)} a {_rotulo(ate)} (dias de Brasília): {len(faltam)} faltam no "
-          f"banco (os que já estão ficam), em {len(consultas)} janelas de até 30 dias, do dia mais novo para o "
-          f"mais antigo, com {len(lotes(codigos))} consultas cada...")
+    print(f"📚 Carregando de {_rotulo(ate)} para trás, até {_rotulo(desde)} (dias de Brasília): {len(faltam)} dias "
+          f"faltam no banco (os que já estão ficam), em {len(consultas)} janelas de até 30 dias, com "
+          f"{len(lotes(codigos))} consultas cada...")
+    if not consultas:
+        print("   Nada a pedir: todos os dias do período já estão no banco.")
     total = Coleta()
     for ultimo, dias in consultas:
         antes = time.monotonic()
