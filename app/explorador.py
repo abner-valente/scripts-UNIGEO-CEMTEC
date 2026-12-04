@@ -5594,10 +5594,8 @@ def pontos_do_periodo(uf: str, recorte: config.Recorte, inicio: datetime, fim: d
 
 
 def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str, play: Play,
-                            com_play: bool = True, rotulo: Callable[[pd.Timestamp], str] | None = None,
-                            marcar: bool = True) -> pd.Timestamp:
-    # `rotulo`: o que a linha do tempo escreve de cada parada; sem ele, o trecho do passo. Com
-    # `marcar` falso, quem chama marca o quadro como mostrado (quadro_mostrado) só depois de desenhá-lo
+                            com_play: bool = True, rotulo: Callable[[pd.Timestamp], str] | None = None) -> pd.Timestamp:
+    # `rotulo`: o que a linha do tempo escreve de cada parada; sem ele, o trecho do passo
     estado = st.session_state
     # O passo ou a velocidade mudaram: a página inteira, para refazer as paradas e o ritmo do play
     if ((estado.get(play.passo) or play.padrao) != passo
@@ -5649,17 +5647,9 @@ def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str
     with deslizante:
         st.html(_estilo_da_linha_do_tempo(play.quando, variaveis.marcas_dos_dias(paradas)))
         escolhida = st.select_slider("Quando", options=paradas, key=play.quando, format_func=rotulo or do_passo)
-    if marcar:
-        quadro_mostrado(play, escolhida, paradas)
+    estado[play.mostrado] = escolhida
+    estado[play.no_fim] = escolhida == paradas[-1]
     return escolhida
-
-
-def quadro_mostrado(play: Play, quadro: pd.Timestamp, paradas: list) -> None:
-    # O play só anda depois do quadro mostrado. Marcado só depois do mapa (o Mapa de camadas), o quadro
-    # que demorou mais que o passo do play não é pulado: o Streamlit interrompe a execução dele para a
-    # seguinte, que o desenha de novo, já com as cargas no cache, em vez de andar
-    st.session_state[play.mostrado] = quadro
-    st.session_state[play.no_fim] = quadro == paradas[-1]
 
 
 def quadro_dos_pontos(uf: str, recorte: config.Recorte, paradas: list, passo: str, cobertura: pd.DataFrame,
@@ -6370,7 +6360,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     fim_da_linha = fim_da_tela.floor("min")
     quadros = camadas.quadros_da_linha_do_tempo(fim_da_linha, PLAY_DAS_CAMADAS.passos[passo] // 60)
     duracao = timedelta(hours=chuva_calc.horas_da_janela(fim_da_linha, rotulo))
-    quadro = linha_do_tempo_com_play(quadros, passo, tocando, ritmo, PLAY_DAS_CAMADAS, marcar=False,
+    quadro = linha_do_tempo_com_play(quadros, passo, tocando, ritmo, PLAY_DAS_CAMADAS,
                                      rotulo=lambda fim: f"{fim - duracao:%d/%m %H:%M} a {fim:%d/%m %H:%M}")
     agora, tempo_real = (fim_da_tela, tempo_real_da_tela) if quadro == quadros[-1] else (quadro, False)
     mapa_tela, ficha_tela = st.columns(PROPORCAO_DO_MAPA_DE_CAMADAS)
@@ -6631,7 +6621,6 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                    + ("; **clique num ícone** para abrir a ficha." if pontos_dos_servicos else "."))
         for aviso in avisos:
             st.warning(aviso)
-        quadro_mostrado(PLAY_DAS_CAMADAS, quadro, quadros)
         if imovel is not None:
             quadro_do_imovel_nas_camadas(imovel, chuva, legenda_da_chuva, quando, uf)
     # O ponto clicado fica aberto até outro clique num ponto de serviço ou o botão de fechar. A seleção

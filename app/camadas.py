@@ -311,19 +311,19 @@ def fim_da_janela(escolhido, agora: pd.Timestamp) -> tuple[pd.Timestamp, bool]:
 
 
 # A linha do tempo do mapa (pedido de 04/12/2026): os últimos 30 dias até a data e hora escolhidas, ou
-# até agora, com a janela de tempo inteira terminando em cada quadro, de 6, 12, 24 ou 48 h em 6, 12, 24
-# ou 48 h
+# até agora, com a janela de tempo inteira terminando em cada quadro, andando de 1, 3, 6 ou 24 h (os de
+# 12 e 48 h da primeira versão confundiam)
 DIAS_DA_LINHA_DO_TEMPO = 30
-PASSOS_DA_LINHA_DO_TEMPO = (6, 12, 24, 48)
+PASSOS_DA_LINHA_DO_TEMPO = (1, 3, 6, 24)
 
 
 def quadros_da_linha_do_tempo(fim: pd.Timestamp, horas: int,
                               dias: int = DIAS_DA_LINHA_DO_TEMPO) -> list[pd.Timestamp]:
     # O fim de cada quadro: as horas do relógio do estado múltiplas do passo nos últimos `dias` (de 6
-    # em 6 h, a meia-noite, as 06:00, as 12:00 e as 18:00; de 48 em 48 h, a meia-noite de dias
-    # alternados) e, por último, o próprio `fim`. Os quadros não mudam com o passar das horas, e a
-    # carga deles fica no cache; só o último anda com o agora. Antes de 2019, a hora que o horário de
-    # verão pulou vai para a seguinte, como em fim_da_janela
+    # em 6 h, a meia-noite, as 06:00, as 12:00 e as 18:00; de 24 em 24 h, a meia-noite) e, por último,
+    # o próprio `fim`. Os quadros não mudam com o passar das horas, e a carga deles fica no cache; só o
+    # último anda com o agora. Antes de 2019, a hora que o horário de verão pulou vai para a seguinte,
+    # como em fim_da_janela
     relogio = fim.tz_localize(None)
     passo = f"{horas}h"
     marcas = pd.date_range((relogio - pd.Timedelta(days=dias)).ceil(passo), relogio.floor(passo), freq=passo)

@@ -343,10 +343,10 @@ def test_a_hora_que_o_horario_de_verao_pulou_vai_para_a_seguinte():
 
 
 @pytest.mark.parametrize("horas, quantos, primeiro, penultimo", [
+    (1, 721, "2026-10-31 11:00", "2026-11-30 10:00"),
+    (3, 241, "2026-10-31 12:00", "2026-11-30 09:00"),
     (6, 121, "2026-10-31 12:00", "2026-11-30 06:00"),
-    (12, 61, "2026-10-31 12:00", "2026-11-30 00:00"),
     (24, 31, "2026-11-01 00:00", "2026-11-30 00:00"),
-    (48, 16, "2026-11-01 00:00", "2026-11-29 00:00"),
 ])
 def test_os_quadros_da_linha_do_tempo_seguem_o_relogio_do_estado_e_terminam_agora(horas, quantos, primeiro,
                                                                                     penultimo):
