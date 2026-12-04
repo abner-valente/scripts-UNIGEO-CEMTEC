@@ -11,14 +11,14 @@ separar uns dos outros, com ~8 a 10 km de resolução, e não pega todos. O flas
 atividade elétrica, não o ponto exato de uma descarga.
 """
 import math
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
 import shapely
 
 from app import interativo
-from modulos import calculos, config
+from modulos import banco, calculos, config
 
 CREDITO = "NOAA (GOES-19/GLM)/SEMADESC"
 # As idades do mapa do Agora, do flash mais novo ao mais velho: até tantos minutos, esta cor
@@ -288,6 +288,34 @@ def dias_que_faltam(cobertura: pd.DataFrame, inicio: datetime, fim: datetime, fu
     tem = por_hora.reindex(esperadas)
     faltando = esperadas[(tem.isna() | (tem < config.ARQUIVOS_GLM_POR_HORA)).to_numpy()]
     return sorted({(hora - pd.Timedelta(hours=1)).tz_convert(fuso).date() for hora in faltando}, reverse=True)
+
+
+def andamento_da_busca(pedidos: pd.DataFrame, arquivos: dict, agora: datetime, por_dia: int) -> dict:
+    # O andamento dos pedidos de dias na NOAA que ainda não terminaram (a tabela vem com os outros
+    # dias de cada pedido): o dia que está sendo buscado, com os arquivos que já entraram, e o pedido
+    # inteiro, com os dias que já terminaram. O tempo que falta sai do ritmo do dia desde que ele
+    # começou, depois do primeiro minuto; antes disso, e com o dia ainda na fila, fica sem
+    pendentes = pedidos["situacao"].isin([banco.NA_FILA, banco.BUSCANDO])
+    lote = pedidos[pedidos["pedido_em"].isin(pedidos.loc[pendentes, "pedido_em"])]
+    buscando, ritmo = [], None
+    for linha in lote[lote["situacao"] == banco.BUSCANDO].sort_values("dia", ascending=False).itertuples():
+        feitos = int(arquivos.get(linha.dia, 0))
+        decorrido = (pd.Timestamp(agora) - linha.comecou_em).total_seconds() if pd.notna(linha.comecou_em) else 0.0
+        falta = None
+        if decorrido >= 60 and feitos > 0:
+            ritmo = feitos / decorrido
+            falta = timedelta(seconds=max(por_dia - feitos, 0) / ritmo)
+        buscando.append({"dia": linha.dia, "arquivos": feitos, "fracao": min(feitos / por_dia, 1.0), "falta": falta})
+    na_fila = lote[lote["situacao"] == banco.NA_FILA].sort_values(["pedido_em", "dia"], ascending=[True, False])
+    terminados = int(lote["situacao"].isin([banco.PRONTO, banco.FALHOU]).sum())
+    total = len(lote)
+    falta = None
+    if ritmo and all(dia["falta"] is not None for dia in buscando):
+        falta = (sum((dia["falta"] for dia in buscando), timedelta(0))
+                 + len(na_fila) * timedelta(seconds=por_dia / ritmo))
+    return {"buscando": buscando, "na_fila": na_fila["dia"].tolist(), "terminados": terminados, "total": total,
+            "fracao": (terminados + sum(dia["fracao"] for dia in buscando)) / total if total else 0.0,
+            "falta": falta}
 
 
 def total_no_estado(por_celula: pd.DataFrame, estado) -> int:

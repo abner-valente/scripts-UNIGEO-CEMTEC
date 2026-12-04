@@ -963,12 +963,18 @@ def pedir_dias_glm(conexao: psycopg.Connection, dias: Iterable) -> int:
 
 
 @_sem_deixar_transacao
-def pedidos_glm(conexao: psycopg.Connection, dias: Iterable | None = None) -> pd.DataFrame:
-    # Os pedidos dos dias, ou os que ainda não terminaram, do dia mais novo para o mais velho
+def pedidos_glm(conexao: psycopg.Connection, dias: Iterable | None = None, com_os_lotes: bool = False) -> pd.DataFrame:
+    # Os pedidos dos dias, ou os que ainda não terminaram, do dia mais novo para o mais velho. Com
+    # `com_os_lotes`, vêm também os outros dias pedidos junto (no mesmo clique, o mesmo pedido_em)
+    # com um dos dias que ainda não terminou: o painel mostra o andamento do pedido inteiro
     if dias is None:
         filtro, argumentos = sql.SQL("situacao IN (%s, %s)"), (NA_FILA, BUSCANDO)
     else:
         filtro, argumentos = sql.SQL("dia = ANY(%s::date[])"), (_dias(dias),)
+        if com_os_lotes:
+            filtro = sql.SQL("{} OR pedido_em IN (SELECT pedido_em FROM pedidos_glm WHERE dia = ANY(%s::date[]) "
+                             "AND situacao IN (%s, %s))").format(filtro)
+            argumentos += (_dias(dias), NA_FILA, BUSCANDO)
     tabela = _tabela(conexao, sql.SQL("SELECT dia, situacao, pedido_em, comecou_em, terminou_em, mensagem "
                                       "FROM pedidos_glm WHERE {} ORDER BY dia DESC").format(filtro), argumentos)
     return _horas_em_utc(tabela, ["pedido_em", "comecou_em", "terminou_em"])

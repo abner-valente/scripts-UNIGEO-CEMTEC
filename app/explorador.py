@@ -4957,6 +4957,14 @@ FALTA_QUE_AVISA = 0.01
 # fila (fonte.pedir_raios) e o coletar.py glm --pedidos, na máquina dos coletores, busca um por vez
 # no bucket da NOAA. A caixa do andamento se atualiza sozinha
 ATUALIZACAO_DOS_PEDIDOS = 20  # segundos
+# Os dias que esta sessão pediu na NOAA, ou viu na fila: quando um termina, aparece um aviso
+# flutuante, em qualquer página (pedido de 04/12/2026). Os avisos guardados esperam a página
+# recarregar inteira (st.rerun), que apagaria o aviso dado antes dele
+PEDIDOS_DA_SESSAO = "raios_pedidos_da_sessao"
+AVISOS_DOS_RAIOS = "raios_avisos"
+# A caixa do andamento da busca: o azul do st.info, que não aceita a barra dentro dele
+ESTILO_DA_BUSCA = ("<style>.st-key-andamento_dos_raios {background-color: rgba(45, 145, 235, 0.16); "
+                   "border-radius: 0.5rem; padding: 1rem 1.1rem;}</style>")
 ARQUIVOS_GLM_POR_DIA = 24 * config.ARQUIVOS_GLM_POR_HORA
 VISTAS_DOS_RAIOS = ("Agora", "Densidade")
 JANELAS_DA_DENSIDADE = {"24 h": 24, "48 h": 48, "72 h": 72, "Período": None}
@@ -5390,6 +5398,50 @@ def _dias_br(dias) -> str:
     return ", ".join(f"{dia:%d/%m/%Y}" for dia in sorted(dias))
 
 
+def _quanto_falta(falta: timedelta) -> str:
+    minutos = math.ceil(falta.total_seconds() / 60)
+    if minutos <= 1:
+        return "menos de 1 min"
+    return f"~{minutos} min" if minutos < 60 else f"~{minutos // 60} h {minutos % 60:02d} min"
+
+
+def _avisos_dos_dias_prontos(situacao: dict) -> list[tuple[str, str]]:
+    # Os dias que esta sessão pediu ou viu na fila e que já terminaram, um aviso para cada: eles saem
+    # da lista, e o aviso não se repete (nem entre a página Raios e o vigia das outras)
+    vistos = st.session_state.get(PEDIDOS_DA_SESSAO, set())
+    prontos = sorted(dia for dia in vistos if situacao.get(dia) not in fonte.PEDIDO_PENDENTE)
+    st.session_state[PEDIDOS_DA_SESSAO] = vistos - set(prontos)
+    return [(f"Raios de {dia:%d/%m/%Y}: algum arquivo não veio do bucket da NOAA. Dá para pedir de novo na "
+             "Densidade.", ":material/warning:") if situacao.get(dia) == fonte.PEDIDO_FALHOU else
+            (f"Raios de {dia:%d/%m/%Y} buscados na NOAA: o dia já está na Densidade.", ":material/check_circle:")
+            for dia in prontos]
+
+
+def andamento_da_busca_de_raios(pedidos: pd.DataFrame, arquivos: dict) -> None:
+    # A caixa azul com a barra do dia que está sendo buscado e a do pedido inteiro (pedido de 04/12/2026)
+    andamento = raios.andamento_da_busca(pedidos, arquivos, datetime.now(config.FUSO_UTC), ARQUIVOS_GLM_POR_DIA)
+    st.markdown(ESTILO_DA_BUSCA, unsafe_allow_html=True)
+    with st.container(key="andamento_dos_raios"):
+        st.markdown(":material/satellite_alt: Buscando na NOAA os dias pedidos, um por vez (~10 min cada). Pode sair "
+                    "da página: a busca continua, o mapa se atualiza sozinho e um aviso aparece quando cada dia "
+                    "ficar pronto.")
+        for dia in andamento["buscando"]:
+            texto = (f"**{dia['dia']:%d/%m/%Y}**: {inteiro_br(dia['arquivos'])} de {inteiro_br(ARQUIVOS_GLM_POR_DIA)} "
+                     f"arquivos de 20 s ({dia['fracao']:.0%})")
+            if dia["falta"] is not None:
+                texto += f", falta {_quanto_falta(dia['falta'])}"
+            st.progress(dia["fracao"], text=texto)
+        if andamento["total"] > 1 or not andamento["buscando"]:
+            texto = f"Pedido: {andamento['terminados']} de {andamento['total']} dias prontos"
+            if andamento["na_fila"]:
+                texto += " · na fila: " + ", ".join(f"{dia:%d/%m}" for dia in andamento["na_fila"])
+            if andamento["falta"] is not None:
+                texto += f" · falta {_quanto_falta(andamento['falta'])} no todo"
+            elif not andamento["buscando"]:
+                texto += " · a busca começa em até 1 minuto"
+            st.progress(andamento["fracao"], text=texto)
+
+
 @st.fragment(run_every=ATUALIZACAO_DOS_PEDIDOS)
 def busca_de_raios(dias: list[date]) -> None:
     # Os dias que faltam no período: o botão que os pede e o andamento dos que já foram pedidos
@@ -5399,8 +5451,9 @@ def busca_de_raios(dias: list[date]) -> None:
                    f"{len(dias) - len(buscaveis)} dias do período não podem ser buscados.")
     if not buscaveis:
         return
+    vistos = st.session_state.get(PEDIDOS_DA_SESSAO, set())
     try:
-        pedidos, andamento = fonte.pedidos_de_raios(buscaveis)
+        pedidos, arquivos = fonte.pedidos_de_raios(sorted(set(buscaveis) | vistos))
     except fonte.ErroFonte as erro:
         if "pedidos_glm" in str(erro):
             st.caption("A busca de dias na NOAA precisa da tabela dos pedidos no banco: `python coletar.py esquema`.")
@@ -5409,23 +5462,20 @@ def busca_de_raios(dias: list[date]) -> None:
         return
     situacao = dict(zip(pedidos["dia"], pedidos["situacao"]))
     pendentes = [dia for dia in buscaveis if situacao.get(dia) in fonte.PEDIDO_PENDENTE]
-    vistos = st.session_state.get("raios_pedidos_pendentes", set())
+    avisos = _avisos_dos_dias_prontos(situacao)
+    st.session_state[PEDIDOS_DA_SESSAO] = st.session_state[PEDIDOS_DA_SESSAO] | set(pendentes)
+    na_pagina = st.session_state.get("raios_pedidos_pendentes", set())
     st.session_state["raios_pedidos_pendentes"] = set(pendentes)
-    if any(dia in buscaveis and dia not in pendentes for dia in vistos):
+    if any(dia in buscaveis and dia not in pendentes for dia in na_pagina):
         # Um dia terminou e já está contado: o aviso e o mapa precisam da contagem nova
         carregar_raios_do_periodo.clear()
         carregar_alcance_dos_raios.clear()
+        st.session_state[AVISOS_DOS_RAIOS] = st.session_state.get(AVISOS_DOS_RAIOS, []) + avisos
         st.rerun()
+    for texto, icone in avisos:
+        st.toast(texto, icon=icone, duration="long")
     if pendentes:
-        linhas = [f"**{dia:%d/%m/%Y}**: buscando, {inteiro_br(andamento.get(dia, 0))} dos "
-                  f"{inteiro_br(ARQUIVOS_GLM_POR_DIA)} arquivos de 20 s"
-                  for dia in pendentes if situacao[dia] == fonte.PEDIDO_PENDENTE[1]]
-        na_fila = [dia for dia in pendentes if situacao[dia] == fonte.PEDIDO_PENDENTE[0]]
-        if na_fila:
-            linhas.append(f"Na fila: {_dias_br(na_fila)}")
-        st.info("Buscando na NOAA os dias pedidos, um por vez (~10 min cada). Pode sair da página: a busca "
-                "continua, e o mapa se atualiza sozinho quando o dia ficar pronto.\n\n" + "\n\n".join(linhas),
-                icon=":material/satellite_alt:")
+        andamento_da_busca_de_raios(pedidos, arquivos)
     prontos = [dia for dia in buscaveis if situacao.get(dia) == fonte.PEDIDO_PRONTO]
     if prontos:
         st.caption(f"Já buscados, mas a NOAA não tem todas as horas: {_dias_br(prontos)}.")
@@ -5450,7 +5500,27 @@ def busca_de_raios(dias: list[date]) -> None:
             st.error(f"Não foi possível gravar o pedido ({erro}).")
             return
         st.session_state["raios_pedidos_pendentes"] = set(pendentes) | set(pedir)
+        st.session_state[PEDIDOS_DA_SESSAO] = st.session_state[PEDIDOS_DA_SESSAO] | set(pedir)
         st.rerun(scope="fragment")
+
+
+@st.fragment(run_every=ATUALIZACAO_DOS_PEDIDOS)
+def vigia_dos_pedidos_de_raios() -> None:
+    # Em qualquer página, o aviso flutuante de quando um dia que esta sessão pediu (ou viu na fila)
+    # termina; o cache dos raios recomeça, para a Densidade e o mapa de camadas lerem o dia novo
+    vistos = st.session_state.get(PEDIDOS_DA_SESSAO, set())
+    if not vistos:
+        return
+    try:
+        pedidos, _ = fonte.pedidos_de_raios(sorted(vistos))
+    except fonte.ErroFonte:
+        return
+    avisos = _avisos_dos_dias_prontos(dict(zip(pedidos["dia"], pedidos["situacao"])))
+    if avisos:
+        carregar_raios_do_periodo.clear()
+        carregar_alcance_dos_raios.clear()
+    for texto, icone in avisos:
+        st.toast(texto, icon=icone, duration="long")
 
 
 def pagina_raios() -> None:
@@ -6268,4 +6338,10 @@ pagina = st.navigation({
         st.Page(pagina_camadas, title="Mapa de camadas", icon=":material/layers:", url_path="cicoe-camadas"),
     ],
 })
+# Os avisos dos dias de raios que terminaram enquanto a página Raios recarregava inteira
+for _texto, _icone in st.session_state.pop(AVISOS_DOS_RAIOS, []):
+    st.toast(_texto, icon=_icone, duration="long")
 pagina.run()
+# Embaixo da página, onde o trecho vazio não empurra nada; só para quem tem dia na fila
+if st.session_state.get(PEDIDOS_DA_SESSAO):
+    vigia_dos_pedidos_de_raios()

@@ -385,6 +385,19 @@ def test_o_pedido_abandonado_volta_para_a_fila(nossa):
     assert banco.proximo_pedido_glm(nossa, pd.Timestamp.now(tz="UTC") + timedelta(minutes=10)) == DIA_PEDIDO
 
 
+def test_os_pedidos_vem_com_os_outros_dias_do_mesmo_clique(nossa):
+    um, dois, tres = DIA_PEDIDO, DIA_PEDIDO - timedelta(days=1), DIA_PEDIDO - timedelta(days=2)
+    banco.pedir_dias_glm(nossa, [um, dois])
+    banco.pedir_dias_glm(nossa, [tres])                               # outro clique
+    assert banco.proximo_pedido_glm(nossa, pd.Timestamp.now(tz="UTC") - timedelta(hours=2)) == um
+    banco.terminar_pedido_glm(nossa, um, banco.PRONTO)
+    # O dois ainda está na fila: vem com o um, que foi pedido junto, e não com o três
+    assert list(banco.pedidos_glm(nossa, [dois], com_os_lotes=True)["dia"]) == [um, dois]
+    assert list(banco.pedidos_glm(nossa, [dois])["dia"]) == [dois]
+    # O um já terminou: sozinho, ele não puxa o pedido dele
+    assert list(banco.pedidos_glm(nossa, [um], com_os_lotes=True)["dia"]) == [um]
+
+
 def test_a_busca_dos_pedidos_traz_o_dia_e_o_conta(nossa, bucket, capsys):
     bucket.publicar(MEIA_NOITE, [CAMPO_GRANDE, CAMPO_GRANDE])
     bucket.publicar(MEIA_NOITE + timedelta(seconds=20), [CAMPO_GRANDE])

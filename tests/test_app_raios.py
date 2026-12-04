@@ -139,6 +139,43 @@ def test_os_dias_que_faltam_para_pedir_na_noaa():
         date(2026, 11, 19), date(2026, 11, 18), date(2026, 11, 17)]
 
 
+def test_o_andamento_da_busca_na_noaa():
+    hora = lambda texto: pd.Timestamp(texto, tz="UTC")
+    clique, outro_clique = hora("2026-12-04 11:05"), hora("2026-12-01 09:00")
+    pedidos = pd.DataFrame({
+        "dia": [date(2026, 8, 14), date(2026, 8, 13), date(2026, 8, 12), date(2026, 8, 1)],
+        "situacao": ["BUSCANDO", "NA_FILA", "NA_FILA", "PRONTO"],
+        "pedido_em": [clique, clique, clique, outro_clique],
+        "comecou_em": [hora("2026-12-04 11:06"), pd.NaT, pd.NaT, hora("2026-12-01 09:01")]})
+    # Dez minutos depois de começar, metade do dia: falta 10 min nele e 20 em cada um da fila
+    andamento = raios.andamento_da_busca(pedidos, {date(2026, 8, 14): 2160}, hora("2026-12-04 11:16"), 4320)
+    [dia] = andamento["buscando"]
+    assert (dia["dia"], dia["arquivos"], dia["fracao"]) == (date(2026, 8, 14), 2160, 0.5)
+    assert dia["falta"].total_seconds() == pytest.approx(600)
+    assert andamento["na_fila"] == [date(2026, 8, 13), date(2026, 8, 12)]
+    # O 01/08 é de outro pedido, que já terminou: fica fora
+    assert (andamento["terminados"], andamento["total"]) == (0, 3)
+    assert andamento["fracao"] == pytest.approx(0.5 / 3)
+    assert andamento["falta"].total_seconds() == pytest.approx(50 * 60)
+    # No primeiro minuto ainda não dá para saber o ritmo
+    cedo = raios.andamento_da_busca(pedidos, {date(2026, 8, 14): 100}, hora("2026-12-04 11:06:40"), 4320)
+    assert cedo["buscando"][0]["falta"] is None and cedo["falta"] is None
+    # Um dia do pedido já pronto, outro sendo buscado
+    meio = pedidos.assign(situacao=["PRONTO", "BUSCANDO", "NA_FILA", "PRONTO"],
+                          comecou_em=[hora("2026-12-04 11:06"), hora("2026-12-04 11:18"), pd.NaT,
+                                      hora("2026-12-01 09:01")])
+    andamento = raios.andamento_da_busca(meio, {date(2026, 8, 13): 1080}, hora("2026-12-04 11:23"), 4320)
+    assert (andamento["terminados"], andamento["total"], andamento["na_fila"]) == (1, 3, [date(2026, 8, 12)])
+    assert andamento["fracao"] == pytest.approx(1.25 / 3)
+    # Tudo na fila (a tarefa ainda não pegou o pedido) e nada pendente
+    fila = pedidos.assign(situacao=["NA_FILA", "NA_FILA", "NA_FILA", "PRONTO"])
+    andamento = raios.andamento_da_busca(fila, {}, hora("2026-12-04 11:05:30"), 4320)
+    assert andamento["buscando"] == [] and andamento["falta"] is None and andamento["fracao"] == 0
+    assert andamento["na_fila"] == [date(2026, 8, 14), date(2026, 8, 13), date(2026, 8, 12)]
+    nada = raios.andamento_da_busca(pedidos.assign(situacao="PRONTO"), {}, hora("2026-12-04 12:00"), 4320)
+    assert (nada["total"], nada["fracao"], nada["buscando"], nada["na_fila"]) == (0, 0.0, [], [])
+
+
 def test_o_total_no_estado_e_os_pixels_do_geotiff():
     por_celula = pd.DataFrame({"lon_celula": [-546, -580], "lat_celula": [-205, -205], "flashes": [10, 7]})
     assert raios.total_no_estado(por_celula, ESTADO) == 10

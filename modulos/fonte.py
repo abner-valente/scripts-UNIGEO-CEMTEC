@@ -362,9 +362,10 @@ PEDIDO_PRONTO, PEDIDO_FALHOU = banco.PRONTO, banco.FALHOU
 
 
 def pedidos_de_raios(dias) -> tuple[pd.DataFrame, dict]:
-    # Os pedidos dos dias e, dos que estão sendo buscados, quantos arquivos de 20 s já entraram
+    # Os pedidos dos dias (e dos outros dias pedidos junto com os que ainda não terminaram) e, dos que
+    # estão sendo buscados, quantos arquivos de 20 s já entraram
     with _conexao() as conexao:
-        pedidos = banco.pedidos_glm(conexao, dias)
+        pedidos = banco.pedidos_glm(conexao, dias, com_os_lotes=True)
         buscando = pedidos.loc[pedidos["situacao"] == banco.BUSCANDO, "dia"]
         return pedidos, banco.arquivos_dos_dias_da_glm_rt(conexao, buscando)
 
