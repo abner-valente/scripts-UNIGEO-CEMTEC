@@ -22,7 +22,7 @@
 # em uma hora como os outros: uma execucao presa seguraria as seguintes. O dia que ficou para tras
 # (a maquina ou a rede fora por mais de uma hora) e a mao: coletar.bat glm --dia 2026-11-26
 # Os pedidos do GLM a cada minuto: os dias que alguem pediu na pagina Raios do painel, um por vez
-# (~10 min por dia). Sem pedido, a execucao so olha a fila e sai.
+# (~3 min por dia). Sem pedido, a execucao so olha a fila e sai.
 # A ANA aos 35 minutos: as telemetricas medem de 15 em 15 minutos (as das hidreletricas, de hora em
 # hora) e a leitura chega 20 a 40 minutos depois. Cada execucao pede o que a ANA gravou desde a
 # ultima leitura do banco, com duas horas de folga (51 consultas, ~1 a 2 min). O cadastro uma vez

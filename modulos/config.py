@@ -277,7 +277,7 @@ DIAS_DOS_FLASHES_GLM = 30
 MINUTOS_PARA_A_HORA_ASSENTAR_GLM = 60
 # O dia que falta na contagem pode ser pedido pela página Raios (pedido de 03/12/2026): o painel põe
 # o dia na fila (a tabela pedidos_glm, com a conexão de gravação dos coletores) e o coletar.py glm
-# --pedidos o busca no bucket, ~10 min e ~1,2 GB por dia. Até 7 dias por clique, e só desde que o
+# --pedidos o busca no bucket, ~3 min e ~1,2 GB por dia. Até 7 dias por clique, e só desde que o
 # GOES-19 tem GLM no bucket da NOAA
 MAXIMO_DE_DIAS_POR_PEDIDO_GLM = 7
 PRIMEIRO_DIA_DO_GLM = date(2025, 1, 15)
@@ -288,7 +288,7 @@ URL_BUCKET_GLM = "https://noaa-goes19.s3.amazonaws.com"
 PRODUTO_GLM = "GLM-L2-LCFA"
 SEGUNDOS_DO_ARQUIVO_GLM = 20
 TIMEOUT_GLM = 60                     # segundos
-DOWNLOADS_SIMULTANEOS_GLM = 8        # na busca de um dia: ~4.300 arquivos em ~10 min, contra ~70 em fila
+DOWNLOADS_SIMULTANEOS_GLM = 8        # na busca de um dia: ~4.300 arquivos em ~3 min, contra ~70 em fila
 # O trecho de 20 s que não tem arquivo no bucket tanto tempo depois de a hora fechar foi perdido pela
 # NOAA: vira "sem cena" no controle, e a hora fica com os 180 arquivos contados
 MINUTOS_PARA_DAR_O_ARQUIVO_POR_PERDIDO = 15

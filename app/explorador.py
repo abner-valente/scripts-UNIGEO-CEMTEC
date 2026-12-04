@@ -5422,7 +5422,7 @@ def andamento_da_busca_de_raios(pedidos: pd.DataFrame, arquivos: dict) -> None:
     andamento = raios.andamento_da_busca(pedidos, arquivos, datetime.now(config.FUSO_UTC), ARQUIVOS_GLM_POR_DIA)
     st.markdown(ESTILO_DA_BUSCA, unsafe_allow_html=True)
     with st.container(key="andamento_dos_raios"):
-        st.markdown(":material/satellite_alt: Buscando na NOAA os dias pedidos, um por vez (~10 min cada). Pode sair "
+        st.markdown(":material/satellite_alt: Buscando na NOAA os dias pedidos, um por vez (~3 min cada). Pode sair "
                     "da página: a busca continua, o mapa se atualiza sozinho e um aviso aparece quando cada dia "
                     "ficar pronto.")
         for dia in andamento["buscando"]:
@@ -5491,7 +5491,7 @@ def busca_de_raios(dias: list[date]) -> None:
     if len(a_pedir) > len(pedir):
         rotulo += f" (os mais recentes dos {len(a_pedir)})"
     if st.button(rotulo, icon=":material/satellite_alt:", key="pedir_raios",
-                 help=f"{_dias_br(pedir)}. O coletor busca um dia por vez no bucket da NOAA (~10 min e ~1,2 GB "
+                 help=f"{_dias_br(pedir)}. O coletor busca um dia por vez no bucket da NOAA (~3 min e ~1,2 GB "
                       f"cada), até {config.MAXIMO_DE_DIAS_POR_PEDIDO_GLM} por clique, e a contagem deles fica "
                       "guardada no banco."):
         try:

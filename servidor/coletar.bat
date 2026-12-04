@@ -13,7 +13,7 @@ REM                                   raios do GOES, sem API, so no banco; apaga
 REM                                   flashes com mais de 30 dias, ja contados
 REM   coletar.bat glm                 a cada minuto (leva poucos segundos): os flashes do GOES, do
 REM                                   bucket da NOAA para a glm_rt
-REM   coletar.bat glm --pedidos       a cada minuto (sem pedido, poucos segundos; ~10 min por dia
+REM   coletar.bat glm --pedidos       a cada minuto (sem pedido, poucos segundos; ~3 min por dia
 REM                                   pedido): os dias que o painel pediu na pagina Raios
 REM   coletar.bat ana                 de hora em hora, aos 35 minutos (leva ~1 a 2 min): as
 REM                                   telemetricas da ANA em MS e perto da divisa
@@ -35,7 +35,7 @@ REM python coletar.py inmet --historico 2018-01-01
 REM python coletar.py cemaden --historico 2015-03-01
 REM python coletar.py ana --historico 2015-01-01
 REM python coletar.py raios      (a primeira vez, ~20 min: conta o historico do GLM que ja esta no banco)
-REM python coletar.py glm --dia 2026-11-26   (um dia do GLM que ficou para tras, ~10 min)
+REM python coletar.py glm --dia 2026-11-26   (um dia do GLM que ficou para tras, ~3 min)
 
 setlocal
 cd /d "%~dp0.."
