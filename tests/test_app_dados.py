@@ -85,6 +85,21 @@ def test_varias_sai_na_ordem_pedida_e_separa_quem_falhou(cache_temporario, monke
     assert falharam == ["Fantasma"]
 
 
+def test_o_trecho_recortado_de_uma_carga_maior_e_o_mesmo_da_consulta_do_trecho(cache_temporario, monkeypatch,
+                                                                                serie):
+    # A linha do tempo do mapa de camadas carrega os 30 dias uma vez e recorta cada quadro
+    monkeypatch.setattr(inmet, "baixar_dados_estacao",
+                        lambda codigo, inicio, fim, fuso=None: serie("2026-09-08", "2026-09-16 05:00"))
+    semana = Periodo.de_datas(date(2026, 9, 9), date(2026, 9, 15))
+    carga, _ = coleta.varias(("A702", "A703"), ("Campo Grande", "Bonito"), *semana.janela)
+    trecho, _ = coleta.varias(("A702", "A703"), ("Campo Grande", "Bonito"), *DIA.janela)
+
+    recortado = coleta.no_trecho(carga, *DIA.janela)
+
+    assert len(carga) == 2 * 7 * 24 and len(trecho) == 2 * 24
+    pd.testing.assert_frame_equal(recortado, trecho)
+
+
 def test_hora_guardada_vazia_e_reconsultada(cache_temporario, monkeypatch, serie):
     chamadas = []
     resposta = serie("2026-09-15", "2026-09-16 05:00")

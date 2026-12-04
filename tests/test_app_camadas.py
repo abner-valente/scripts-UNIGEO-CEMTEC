@@ -342,6 +342,39 @@ def test_a_hora_que_o_horario_de_verao_pulou_vai_para_a_seguinte():
     assert fim == pd.Timestamp("2018-11-04 01:00", tz=FUSO_MS)
 
 
+@pytest.mark.parametrize("horas, quantos, primeiro, penultimo", [
+    (6, 121, "2026-10-31 12:00", "2026-11-30 06:00"),
+    (12, 61, "2026-10-31 12:00", "2026-11-30 00:00"),
+    (24, 31, "2026-11-01 00:00", "2026-11-30 00:00"),
+    (48, 16, "2026-11-01 00:00", "2026-11-29 00:00"),
+])
+def test_os_quadros_da_linha_do_tempo_seguem_o_relogio_do_estado_e_terminam_agora(horas, quantos, primeiro,
+                                                                                    penultimo):
+    # 30 dias para trás de 30/11 10:42: de passo em passo pelo relógio de MS, e o último é o agora
+    quadros = camadas.quadros_da_linha_do_tempo(AGORA, horas)
+
+    assert len(quadros) == quantos
+    assert quadros[0] == pd.Timestamp(primeiro, tz=FUSO_MS)
+    assert quadros[-2:] == [pd.Timestamp(penultimo, tz=FUSO_MS), AGORA]
+    assert {depois - antes for antes, depois in zip(quadros[:-2], quadros[1:-1])} == {pd.Timedelta(hours=horas)}
+
+
+def test_a_data_escolhida_na_hora_do_passo_nao_sai_duas_vezes_na_linha_do_tempo():
+    fim = pd.Timestamp("2026-11-20 18:00", tz=FUSO_MS)
+
+    quadros = camadas.quadros_da_linha_do_tempo(fim, 6)
+
+    assert quadros[0] == pd.Timestamp("2026-10-21 18:00", tz=FUSO_MS)   # os 30 dias inteiros
+    assert quadros[-2:] == [pd.Timestamp("2026-11-20 12:00", tz=FUSO_MS), fim]
+
+
+def test_na_linha_do_tempo_a_meia_noite_que_o_horario_de_verao_pulou_vai_para_a_01h():
+    quadros = camadas.quadros_da_linha_do_tempo(pd.Timestamp("2018-11-10 00:00", tz=FUSO_MS), 24)
+
+    assert pd.Timestamp("2018-11-04 01:00", tz=FUSO_MS) in quadros
+    assert pd.Timestamp("2018-11-05 00:00", tz=FUSO_MS) in quadros
+
+
 def celulas_de(nome: str, valores: list[float], mais_proxima: str) -> pd.DataFrame:
     # Como interativo.celulas_do_ponto: o valor na primeira linha do balão e a estação na última
     return pd.DataFrame({"celula": [7, 8], "Longitude": [-54.6, -54.5], "Latitude": [-20.4, -20.4],

@@ -5000,10 +5000,10 @@ def contorno_do_estado(uf: str):
 
 
 @st.cache_data(ttl=ATUALIZACAO_DOS_RAIOS, show_spinner=False, max_entries=6)
-def carregar_raios_recentes(minuto: str, ate: datetime | None = None) -> tuple[pd.DataFrame, pd.Timestamp | None, datetime]:
-    # Um cache por minuto: quem abre a página no mesmo minuto não consulta o banco de novo. `ate` é a
-    # data e hora escolhidas no Mapa de camadas, no lugar de agora
-    agora = ate or datetime.now(config.FUSO_UTC)
+def carregar_raios_recentes(minuto: str) -> tuple[pd.DataFrame, pd.Timestamp | None, datetime]:
+    # Um cache por minuto: quem abre a página no mesmo minuto não consulta o banco de novo. Um momento
+    # passado (no Mapa de camadas) lê só os minutos dele, em carregar_raios_do_quadro
+    agora = datetime.now(config.FUSO_UTC)
     flashes, ultimo = fonte.raios_recentes(agora - timedelta(hours=raios.HORAS_DO_GRAFICO), agora)
     return flashes, ultimo, agora
 
@@ -5594,7 +5594,10 @@ def pontos_do_periodo(uf: str, recorte: config.Recorte, inicio: datetime, fim: d
 
 
 def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str, play: Play,
-                            com_play: bool = True) -> pd.Timestamp:
+                            com_play: bool = True, rotulo: Callable[[pd.Timestamp], str] | None = None,
+                            marcar: bool = True) -> pd.Timestamp:
+    # `rotulo`: o que a linha do tempo escreve de cada parada; sem ele, o trecho do passo. Com
+    # `marcar` falso, quem chama marca o quadro como mostrado (quadro_mostrado) só depois de desenhá-lo
     estado = st.session_state
     # O passo ou a velocidade mudaram: a página inteira, para refazer as paradas e o ritmo do play
     if ((estado.get(play.passo) or play.padrao) != passo
@@ -5639,16 +5642,24 @@ def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str
                                             for nome, segundos in ritmos.items()) + ".")
     minutos = timedelta(minutes=play.passos[passo])
 
-    def rotulo(marca: pd.Timestamp) -> str:
+    def do_passo(marca: pd.Timestamp) -> str:
         comeco = marca - minutos if play.pelo_fim else marca
         return f"{comeco:%d/%m %H:%M} às {comeco + minutos:%H:%M}"
 
     with deslizante:
         st.html(_estilo_da_linha_do_tempo(play.quando, variaveis.marcas_dos_dias(paradas)))
-        escolhida = st.select_slider("Quando", options=paradas, key=play.quando, format_func=rotulo)
-    estado[play.mostrado] = escolhida
-    estado[play.no_fim] = escolhida == paradas[-1]
+        escolhida = st.select_slider("Quando", options=paradas, key=play.quando, format_func=rotulo or do_passo)
+    if marcar:
+        quadro_mostrado(play, escolhida, paradas)
     return escolhida
+
+
+def quadro_mostrado(play: Play, quadro: pd.Timestamp, paradas: list) -> None:
+    # O play só anda depois do quadro mostrado. Marcado só depois do mapa (o Mapa de camadas), o quadro
+    # que demorou mais que o passo do play não é pulado: o Streamlit interrompe a execução dele para a
+    # seguinte, que o desenha de novo, já com as cargas no cache, em vez de andar
+    st.session_state[play.mostrado] = quadro
+    st.session_state[play.no_fim] = quadro == paradas[-1]
 
 
 def quadro_dos_pontos(uf: str, recorte: config.Recorte, paradas: list, passo: str, cobertura: pd.DataFrame,
@@ -6040,28 +6051,54 @@ PROPORCAO_DOS_CONTROLES = [1.3, 1, 1.3, 0.9, 0.9]
 ALTURA_DO_MAPA_DE_CAMADAS = 1008
 LEGENDA_DAS_ESTACOES = [("rgb({}, {}, {})".format(*interativo.COR_DA_ESTACAO[:3]), "Estação do INMET"),
                         ("rgb({}, {}, {})".format(*interativo.COR_DO_CEMADEN), "Pluviômetro do CEMADEN")]
+# A linha do tempo com play, como as da página Raios (pedido de 04/12/2026): os 30 dias até a data e
+# hora escolhidas, ou até agora (camadas.quadros_da_linha_do_tempo). Cada quadro mostra a janela de
+# tempo inteira terminando nele, e o passo é de quanto a linha anda. As leituras dos 30 dias vêm de uma
+# vez (chuva_das_camadas): um quadro novo só recorta, interpola e desenha
+RITMOS_DAS_CAMADAS = {"Lento": 3.0, "Normal": 2.0, "Rápido": 1.5}
+PLAY_DAS_CAMADAS = Play(
+    tocando="camadas_tocando", quando="quando_camadas", mostrado="camadas_mostrado", passo="passo_camadas",
+    ritmo="ritmo_camadas", botao="play_camadas",
+    passos={f"{horas} h": horas * 60 for horas in camadas.PASSOS_DA_LINHA_DO_TEMPO},
+    ritmos={f"{horas} h": RITMOS_DAS_CAMADAS for horas in camadas.PASSOS_DA_LINHA_DO_TEMPO}, padrao="24 h",
+    ajuda_do_passo="De quanto a linha do tempo anda de um quadro para o outro. Cada quadro mostra a janela de tempo "
+                   "inteira terminando nele: com a janela de 24 h e o passo de 6 h, as 24 h até as 00:00, até as "
+                   "06:00, até as 12:00... O último quadro é o da data e hora escolhidas, ou o de agora.",
+    pelo_fim=True)
 
 
 def _em_utc(momento) -> datetime:
     return pd.Timestamp(momento).tz_convert(config.FUSO_UTC).to_pydatetime()
 
 
-def chuva_das_camadas(rotulo: str, hora: pd.Timestamp) -> dict | None:
+def carga_das_camadas(fim_da_linha: pd.Timestamp, rotulo: str) -> tuple[datetime, datetime]:
+    # O trecho das leituras que vem do banco de uma vez: a janela do primeiro quadro da linha do tempo,
+    # com a folga de 3 h de chuva_das_camadas, até a hora cheia do último. Custa o mesmo que só 24 h
+    # (~1,5 s, quase tudo para abrir o cache de cada estação), e a chave muda de hora em hora
+    fim = fim_da_linha.floor("h")
+    comeco, _ = chuva_calc.janela(fim - timedelta(days=camadas.DIAS_DA_LINHA_DO_TEMPO), rotulo)
+    return _em_utc(comeco - timedelta(hours=3)), _em_utc(fim)
+
+
+def chuva_das_camadas(rotulo: str, hora: pd.Timestamp, carga: tuple[datetime, datetime]) -> dict | None:
     # A chuva da janela até a última hora com leitura do INMET (a da hora cheia de agora pode ainda
     # não ter chegado): as estações do estado, as vizinhas e os pluviômetros do CEMADEN, sem as que a
     # equipe retirou dos mapas de chuva e, nas janelas de 96 h e 30 dias, sem as que a regra da chuva
-    # tira (`automaticas`, com o motivo). As cargas têm cache, com a hora cheia na chave
+    # tira (`automaticas`, com o motivo). As leituras vêm da `carga` (carga_das_camadas), com cache, e
+    # a janela é recortada dela
     uf = config.UF
     comeco, _ = chuva_calc.janela(hora, rotulo)
     desde, fim = _em_utc(comeco - timedelta(hours=3)), _em_utc(hora)
     estacoes, vizinhas = carregar_estacoes(uf), estacoes_vizinhas(uf, avisar=False)
-    leituras, _ = carregar_leituras(tuple(estacoes["CD_ESTACAO"]), tuple(estacoes["Estação"]), desde, fim, uf,
+    da_carga, _ = carregar_leituras(tuple(estacoes["CD_ESTACAO"]), tuple(estacoes["Estação"]), *carga, uf,
                                     "Consultando a chuva")
+    leituras = coleta.no_trecho(da_carga, desde, fim)
     if leituras.empty or chuva_calc.COLUNA not in leituras or leituras[chuva_calc.COLUNA].isna().all():
         return None
-    apoio, _ = carregar_leituras(tuple(vizinhas["CD_ESTACAO"]), tuple(vizinhas["Estação"]), desde, fim, uf,
-                                 "Consultando a chuva das estações vizinhas")
-    do_cemaden = carregar_chuva_cemaden(desde, fim, uf)
+    apoio_da_carga, _ = carregar_leituras(tuple(vizinhas["CD_ESTACAO"]), tuple(vizinhas["Estação"]), *carga, uf,
+                                          "Consultando a chuva das estações vizinhas")
+    apoio = coleta.no_trecho(apoio_da_carga, desde, fim)
+    do_cemaden = coleta.no_trecho(carregar_chuva_cemaden(*carga, uf), desde, fim)
     ate = leituras.loc[leituras[chuva_calc.COLUNA].notna(), "dt_local"].max()
     comeco, _ = chuva_calc.janela(ate, rotulo)
     automaticas = (chuva_calc.invalidas([pd.concat([leituras, apoio], ignore_index=True), do_cemaden], comeco, ate,
@@ -6272,10 +6309,11 @@ def mascara_de_hoje(hoje: pd.Timestamp) -> str:
         for pedaco, texto in (("day", f"{hoje:%d}"), ("month", f"{hoje:%m}"), ("year", f"{hoje:%Y}"))) + "</style>"
 
 
-@st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
-def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imovel: car.Imovel | None) -> None:
-    # Os filtros, as camadas, o mapa e as legendas se refazem sozinhos a cada minuto, pelos raios
-    # recentes; mexer neles refaz só este trecho. Cada camada só é carregada se estiver ligada
+def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imovel: car.Imovel | None,
+                      passo: str, tocando: bool, ritmo: str) -> None:
+    # Um fragmento feito na hora, em pagina_camadas: os filtros, a linha do tempo, as camadas, o mapa e
+    # as legendas se refazem sozinhos a cada minuto, pelos raios recentes, ou a cada passo do play;
+    # mexer neles refaz só este trecho. Cada camada só é carregada se estiver ligada
     # (camadas.montar). Pedidos de 26/11/2026: ao lado do mapa, só a ficha da ocorrência clicada;
     # embaixo, as legendas lado a lado. De 30/11/2026: os filtros numa linha só acima do mapa e, no
     # lugar do quadro de camadas, o botão "Camadas" com a lista (a alternativa C do protótipo)
@@ -6291,17 +6329,18 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     escolhido = momento_tela.datetime_input(
         "Data e hora", value=None, step=timedelta(hours=1), format="DD/MM/YYYY", key="momento_camadas",
         help="Para pesquisar um evento: a janela de tempo" + (" e os raios terminam" if com_raios else " termina")
-             + " na data e hora escolhidas. Vazio, com a data de hoje em cinza, o mapa fica no agora e se atualiza "
-               "sozinho a cada minuto.")
+             + " na data e hora escolhidas, e a linha do tempo volta 30 dias a partir delas. Vazio, com a data de "
+               "hoje em cinza, o mapa fica no agora e se atualiza sozinho a cada minuto.")
     escolha = janela_tela.selectbox(
         "Janela de tempo", list(JANELAS_DAS_CAMADAS), index=list(JANELAS_DAS_CAMADAS).index("24 h"),
         key="janela_camadas",
         help="A chuva" + (" e a densidade de raios contam" if com_raios else " conta")
              + " para trás a partir da última hora com leitura do INMET; os relatos do CICOE, a partir de agora, "
                "pela data e horário da observação. Com a data e hora escolhidas, tudo conta a partir delas. Os "
-               "30 dias são as últimas 720 h, e não o mês do calendário, como o Mensal da página Chuva.")
+               "30 dias são as últimas 720 h, e não o mês do calendário, como o Mensal da página Chuva. Na linha "
+               "do tempo, cada quadro mostra a janela inteira terminando nele.")
     rotulo = JANELAS_DAS_CAMADAS[escolha]
-    agora, tempo_real = camadas.fim_da_janela(escolhido, pd.Timestamp.now(tz=recorte.fuso))
+    fim_da_tela, tempo_real_da_tela = camadas.fim_da_janela(escolhido, pd.Timestamp.now(tz=recorte.fuso))
     janela_raios = None
     if com_raios:
         janela_raios = raios_tela.segmented_control(
@@ -6325,11 +6364,21 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             st.caption(f"**{grupo}**")
             for camada in do_grupo:
                 st.toggle(f":material/{camada.icone}: {camada.nome}", value=camada.ligada, key=f"camada_{camada.chave}")
+    # A linha do tempo: o último quadro é o da data e hora escolhidas, ou o agora, que anda a cada
+    # minuto (sem os segundos, para a linha não mudar a cada passo do play); os de antes são horas
+    # cheias, e neles tudo conta até o fim do quadro, como com uma data e hora escolhidas
+    fim_da_linha = fim_da_tela.floor("min")
+    quadros = camadas.quadros_da_linha_do_tempo(fim_da_linha, PLAY_DAS_CAMADAS.passos[passo] // 60)
+    duracao = timedelta(hours=chuva_calc.horas_da_janela(fim_da_linha, rotulo))
+    quadro = linha_do_tempo_com_play(quadros, passo, tocando, ritmo, PLAY_DAS_CAMADAS, marcar=False,
+                                     rotulo=lambda fim: f"{fim - duracao:%d/%m %H:%M} a {fim:%d/%m %H:%M}")
+    agora, tempo_real = (fim_da_tela, tempo_real_da_tela) if quadro == quadros[-1] else (quadro, False)
     mapa_tela, ficha_tela = st.columns(PROPORCAO_DO_MAPA_DE_CAMADAS)
     pilha = camadas.empilhadas(ligadas, catalogo)
     hora = agora.floor("h")
     # Com o imóvel do CAR, a chuva vem mesmo com as camadas dela desligadas: o resumo do imóvel a usa
-    chuva = chuva_das_camadas(rotulo, hora) if ligadas & DAS_LEITURAS or imovel is not None else None
+    chuva = (chuva_das_camadas(rotulo, hora, carga_das_camadas(fim_da_linha, rotulo))
+             if ligadas & DAS_LEITURAS or imovel is not None else None)
     automaticas = chuva["automaticas"] if chuva is not None else {}
     with lugar_da_gaveta:
         gaveta_das_retiradas("camadas", GRANDEZAS_DAS_CAMADAS, carregar_estacoes(uf), estacoes_vizinhas(uf),
@@ -6500,11 +6549,15 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
 
     def dos_raios_recentes(opacidade: float) -> list[pdk.Layer]:
         # Como o Agora da página Raios: um a um, e acima de raios.LIMITE_DE_PONTOS os mais velhos em
-        # quadradinhos. Com a data e hora escolhidas, os minutos contam até elas
-        minuto = datetime.now(config.FUSO_UTC) if tempo_real else _em_utc(agora)
+        # quadradinhos. Com a data e hora escolhidas, ou num quadro de antes na linha do tempo, os
+        # minutos contam até elas, e só eles vêm do banco, como num quadro do Agora
         try:
-            flashes, ultimo, instante = carregar_raios_recentes(minuto.strftime("%Y%m%d%H%M"),
-                                                                None if tempo_real else minuto)
+            if tempo_real:
+                minuto = datetime.now(config.FUSO_UTC)
+                flashes, ultimo, instante = carregar_raios_recentes(minuto.strftime("%Y%m%d%H%M"))
+            else:
+                instante, ultimo = _em_utc(agora), None
+                flashes = carregar_raios_do_quadro(instante - timedelta(minutes=janela_raios), instante)
         except fonte.ErroFonte as erro:
             avisos.append(f"Não foi possível ler os raios no banco ({erro}).")
             return []
@@ -6514,14 +6567,15 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             avisos.append(f"O GLM não chega ao banco {desde}: os raios mostram o que chegou até lá.")
         legendas["raios_recentes"] = camadas.legenda(raios.rotulos_das_idades(),
                                                      f"Raios: {raios.LEGENDA_DO_TEMPO.lower()} desde o flash")
-        pontos, resto = raios.um_a_um_e_o_resto(flashes, instante, janela_raios, recorte.fuso)
+        pontos, resto = raios.um_a_um_e_o_resto(flashes, instante, janela_raios, recorte.fuso, ao_vivo=tempo_real)
         dos_minutos = (f"raios dos últimos {janela_raios} min" if tempo_real
                        else f"raios dos {janela_raios} min até {agora:%d/%m %H:%M}")
         resumo.append(f"{dos_minutos}: {inteiro_br(len(pontos) + len(resto))} flashes"
                       + (f", os {inteiro_br(len(resto))} mais velhos em quadradinhos" if not resto.empty else ""))
         pecas = camadas.flashes_por_tempo(pontos, opacidade)
         if not resto.empty:
-            celulas = raios.celulas_da_janela(raios.em_celulas(resto, instante), instante, janela_raios, recorte.fuso)
+            celulas = raios.celulas_da_janela(raios.em_celulas(resto, instante), instante, janela_raios, recorte.fuso,
+                                              ao_vivo=tempo_real)
             pecas = [camadas.quadradinhos(celulas, "raios_recentes_celulas", opacidade), *pecas]
         return pecas
 
@@ -6577,6 +6631,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                    + ("; **clique num ícone** para abrir a ficha." if pontos_dos_servicos else "."))
         for aviso in avisos:
             st.warning(aviso)
+        quadro_mostrado(PLAY_DAS_CAMADAS, quadro, quadros)
         if imovel is not None:
             quadro_do_imovel_nas_camadas(imovel, chuva, legenda_da_chuva, quando, uf)
     # O ponto clicado fica aberto até outro clique num ponto de serviço ou o botão de fechar. A seleção
@@ -6604,7 +6659,8 @@ def pagina_camadas() -> None:
     com_raios = fonte.tem_raios()
     st.caption(f"Os produtos do painel como camadas de um SIG, em {config.NOME_UF}: ligue e desligue no botão "
                "**Camadas**, acima do mapa. Ele se atualiza sozinho a cada minuto; com uma data e hora escolhidas, "
-               "mostra a janela até elas."
+               "mostra a janela até elas. Na linha do tempo, logo acima do mapa, ele volta até 30 dias: cada quadro "
+               "mostra a janela de tempo inteira até ele, e o ▶ anda de passo em passo."
                + ("" if com_raios else " Os raios só vêm do banco: lendo das APIs, as camadas deles não aparecem."))
     # A mesma gaveta das outras páginas (pedido de 26/11/2026), com uma lista por grandeza das camadas:
     # a lista é da sessão e vale em todas as páginas; a ficha dos relatos pula as da lista da chuva. Ela
@@ -6613,7 +6669,14 @@ def pagina_camadas() -> None:
     # do trecho que se atualiza a cada minuto, porque o Streamlit não deixa esse trecho escrever nela
     with st.sidebar:
         imovel = imovel_da_barra()
-    corpo_das_camadas(com_raios, servicos.camadas_dos_servicos() + camadas.disponiveis(com_raios), imovel)
+    # Tocando, o corpo se refaz no ritmo do play; parado, a cada minuto (veja linha_do_tempo_com_play)
+    estado = st.session_state
+    passo = estado.get(PLAY_DAS_CAMADAS.passo) or PLAY_DAS_CAMADAS.padrao
+    tocando = bool(estado.get(PLAY_DAS_CAMADAS.tocando))
+    ritmo = estado.get(PLAY_DAS_CAMADAS.ritmo) or "Normal"
+    corpo = st.fragment(corpo_das_camadas,
+                        run_every=PLAY_DAS_CAMADAS.ritmos[passo][ritmo] if tocando else ATUALIZACAO_DOS_RAIOS)
+    corpo(com_raios, servicos.camadas_dos_servicos() + camadas.disponiveis(com_raios), imovel, passo, tocando, ritmo)
 
 
 # A previsão não usa nenhum filtro do observado (estado, período, estações), e numa aba ela ficaria
@@ -6648,9 +6711,11 @@ pagina = st.navigation({
 # Os avisos dos dias de raios que terminaram enquanto a página Raios recarregava inteira
 for _texto, _icone in st.session_state.pop(AVISOS_DOS_RAIOS, []):
     st.toast(_texto, icon=_icone, duration="long")
+# Os plays não voltam tocando: o dos raios fora da página Raios e o do mapa de camadas fora dele
 if getattr(pagina, "url_path", "") != "raios":
-    # Os plays dos raios não voltam tocando
     st.session_state[TOCANDO_OS_RAIOS] = st.session_state[PLAY_DO_AGORA.tocando] = False
+if getattr(pagina, "url_path", "") != "cicoe-camadas":
+    st.session_state[PLAY_DAS_CAMADAS.tocando] = False
 pagina.run()
 # Embaixo da página, onde o trecho vazio não empurra nada; só para quem tem dia na fila
 if st.session_state.get(PEDIDOS_DA_SESSAO):
