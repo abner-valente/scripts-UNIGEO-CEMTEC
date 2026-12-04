@@ -1764,7 +1764,7 @@ def janela_do_periodo(intervalo: tuple, recorte: config.Recorte) -> tuple[dateti
 @st.cache_resource(show_spinner=False, max_entries=ESTADOS_NA_MEMORIA)
 def contornos_interativos(uf: str) -> tuple[dict, dict]:
     base = base_cartografica(uf)
-    return base.uf.__geo_interface__, interativo.municipios(base)
+    return interativo.estado(base), interativo.municipios(base)
 
 
 @st.cache_resource(show_spinner=False, max_entries=ESTADOS_NA_MEMORIA)
@@ -4846,7 +4846,7 @@ def tabela_das_estacoes(uf: str) -> pd.DataFrame:
 def mapa_das_estacoes(tabela: pd.DataFrame, destacadas: pd.Series, uf: str) -> pdk.Deck:
     # O mapa navegável com cada estação e o nome dela ao lado; as que a busca achou, em vermelho, e
     # os pluviômetros do CEMADEN em laranja, como nos Mapas interativos
-    base = base_cartografica(uf)
+    estado, municipios = contornos_interativos(uf)
     cores = {"INMET": [31, 78, 121, 225], "CEMADEN": [*interativo.COR_DO_CEMADEN, 235]}
     pontos = pd.DataFrame({
         "nome": tabela["Estação"], "rede": tabela["Rede"], "municipio": tabela["Município"].fillna("—"),
@@ -4860,10 +4860,10 @@ def mapa_das_estacoes(tabela: pd.DataFrame, destacadas: pd.Series, uf: str) -> p
     nomes = camadas.rotulos(pontos, "nome", ["Longitude", "Latitude"], [11, 0], get_text_anchor="start",
                             get_alignment_baseline="center")
     pilha = [
-        pdk.Layer("GeoJsonLayer", data=base.municipios[[referencia.COLUNA_DO_MUNICIPIO, "geometry"]].__geo_interface__,
-                  stroked=True, filled=False, get_line_color=[110, 110, 110, 140], line_width_min_pixels=0.5),
-        pdk.Layer("GeoJsonLayer", data=base.uf.__geo_interface__, stroked=True, filled=False,
-                  get_line_color=[40, 40, 40], line_width_min_pixels=1.5),
+        pdk.Layer("GeoJsonLayer", data=municipios, stroked=True, filled=False, get_line_color=[110, 110, 110, 140],
+                  line_width_min_pixels=0.5),
+        pdk.Layer("GeoJsonLayer", data=estado, stroked=True, filled=False, get_line_color=[40, 40, 40],
+                  line_width_min_pixels=1.5),
         # O ponto fica do mesmo tamanho na tela em qualquer zoom (pedido da equipe, 24/11/2026): em metros,
         # sem teto, ele crescia ao aproximar e cobria os vizinhos, como os pluviômetros de Bonito. O nome
         # começa logo depois dele
@@ -4876,9 +4876,10 @@ def mapa_das_estacoes(tabela: pd.DataFrame, destacadas: pd.Series, uf: str) -> p
     visao = visao_inicial(config.recorte_de(uf))
     visao["zoom"] = round(visao["zoom"] - 0.7, 1)
     # O fundo claro da Carto, como era o do Mapa Navegação: os nomes escuros se leem nele em qualquer tema
-    return pdk.Deck(layers=pilha, map_style=pdk.map_styles.LIGHT, initial_view_state=pdk.ViewState(**visao),
-                    tooltip={"html": "<b>{nome}</b><br/>Rede: {rede}<br/>Município: {municipio}<br/>Código: {codigo}<br/>"
-                                     "Altitude: {altitude}<br/>Em operação desde: {desde}"})
+    balao = ("<b>{nome}</b><br/>Rede: {rede}<br/>Município: {municipio}<br/>Código: {codigo}<br/>"
+             "Altitude: {altitude}<br/>Em operação desde: {desde}")
+    return camadas.Deck(layers=pilha, map_style=pdk.map_styles.LIGHT, initial_view_state=pdk.ViewState(**visao),
+                        tooltip={"html": balao})
 
 
 def localizacao_das_estacoes(uf: str) -> None:

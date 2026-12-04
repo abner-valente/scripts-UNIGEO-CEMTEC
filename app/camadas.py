@@ -9,12 +9,14 @@ mesmas dos Mapas, da Chuva e dos Raios: uma camada desenhada num lugar sai igual
 Sem tela: o que é Streamlit fica no explorador.
 """
 import html
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 import pydeck as pdk
+from pydeck.bindings import json_tools
 
 from app import interativo, superficie
 from modulos import config
@@ -191,13 +193,21 @@ def flashes_por_tempo(pontos: pd.DataFrame, opacidade: float | None = None) -> l
             for indice, (cor, dela) in enumerate(pontos.groupby(pontos["cor"].map(tuple), sort=False))]
 
 
+class Deck(pdk.Deck):
+    # O deck vai ao navegador como um texto JSON a cada vez que o mapa se refaz, e o do pydeck sai
+    # indentado: cada número numa linha, atrás de dezenas de espaços. Nos contornos, a indentação era
+    # dois terços do peso. Este é o mesmo JSON, sem os espaços
+    def to_json(self) -> str:
+        return json.dumps(self, sort_keys=True, default=json_tools.default_serialize, separators=(",", ":"))
+
+
 def deck(pilha: list[pdk.Layer], visao: pdk.ViewState, com_fundo: bool, balao: dict = interativo.BALAO) -> pdk.Deck:
     # Com o fundo, o da Carto, claro ou escuro como o tema (é o que o Streamlit põe com map_style=None):
     # países, cidades, estradas e rios, da internet. Sem ele, nada vem da rede
     if com_fundo:
-        return pdk.Deck(layers=pilha, map_style=None, initial_view_state=visao, tooltip=balao)
-    return pdk.Deck(layers=pilha, map_provider=None, map_style=interativo.ESTILO_SEM_FUNDO, initial_view_state=visao,
-                    tooltip=balao)
+        return Deck(layers=pilha, map_style=None, initial_view_state=visao, tooltip=balao)
+    return Deck(layers=pilha, map_provider=None, map_style=interativo.ESTILO_SEM_FUNDO, initial_view_state=visao,
+                tooltip=balao)
 
 
 # =====================================================

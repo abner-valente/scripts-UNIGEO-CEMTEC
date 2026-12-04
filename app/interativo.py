@@ -10,6 +10,7 @@ import json
 from dataclasses import dataclass
 from urllib.parse import quote
 
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import shapely
@@ -156,10 +157,30 @@ def _pontos_da_rede(pontos: pd.DataFrame, coluna: str, legenda: str, unidade: st
     return tabela
 
 
+# Os contornos vão inteiros ao navegador a cada quadro, e no play do mapa de camadas eram ~10 dos ~12 MB
+# do deck (04/12/2026). Com 4 casas decimais (~11 m), sem a altitude zero que o shapefile dos
+# municípios traz e com o estado simplificado a ~30 m (de 18,9 mil para 8 mil vértices; os municípios
+# já vêm simplificados a ~100 m de shp/), e o JSON compacto de camadas.Deck, ficam em ~1,1 MB
+CASAS_DOS_CONTORNOS = 4
+TOLERANCIA_DO_ESTADO = 0.0003
+
+
+def leve(contornos: gpd.GeoSeries, tolerancia: float = 0.0) -> gpd.GeoSeries:
+    geometrias = shapely.force_2d(np.asarray(contornos))
+    if tolerancia:
+        geometrias = shapely.simplify(geometrias, tolerancia, preserve_topology=True)
+    return gpd.GeoSeries(shapely.transform(geometrias, lambda xy: np.round(xy, CASAS_DOS_CONTORNOS)),
+                         index=contornos.index, crs=contornos.crs)
+
+
+def estado(base) -> dict:
+    return gpd.GeoDataFrame(geometry=leve(base.uf.geometry, TOLERANCIA_DO_ESTADO)).__geo_interface__
+
+
 def municipios(base) -> dict:
     # Os limites, com o nome no balão (os mesmos campos do balão das estações)
-    tabela = base.municipios[[COLUNA_DO_MUNICIPIO, "geometry"]].rename(columns={COLUNA_DO_MUNICIPIO: "titulo"})
-    return tabela.assign(detalhe="Município").__geo_interface__
+    return gpd.GeoDataFrame({"titulo": base.municipios[COLUNA_DO_MUNICIPIO], "detalhe": "Município"},
+                            geometry=leve(base.municipios.geometry)).__geo_interface__
 
 
 RUMOS = ["N", "NE", "L", "SE", "S", "SO", "O", "NO"]
