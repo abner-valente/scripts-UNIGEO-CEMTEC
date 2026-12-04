@@ -29,6 +29,66 @@ def test_a_cor_de_cada_idade():
         "até 5 min", "5 a 15 min", "15 a 30 min", "30 a 60 min"]
 
 
+def test_as_idades_que_cabem_no_quadro():
+    assert raios.idades_ate(5) == [(5, "#fff200")]
+    assert [rotulo for _, rotulo in raios.rotulos_das_idades(15)] == ["até 5 min", "5 a 15 min"]
+    assert raios.idades_ate() == raios.IDADES and len(raios.rotulos_das_idades(60)) == 4
+
+
+def test_o_fim_da_linha_do_tempo_do_agora():
+    # O arquivo de 17:01:40 vai até 17:02:00: o fim é 17:02; o de 17:01:50, até 17:02:10, fica em 17:03
+    assert raios.fim_do_agora(pd.Timestamp("2026-11-18 17:01:40", tz="UTC")) == pd.Timestamp("2026-11-18 17:02", tz="UTC")
+    assert raios.fim_do_agora(pd.Timestamp("2026-11-18 17:01:50", tz="UTC")) == pd.Timestamp("2026-11-18 17:03", tz="UTC")
+
+
+def test_os_quadros_da_linha_do_tempo_do_agora():
+    fim = pd.Timestamp("2026-11-18 17:22", tz="UTC")
+    quadros = raios.quadros_do_agora(fim, 60)
+    # Pelo relógio, só os que cabem inteiros nas 24 h, e por último os 60 min até agora (que se
+    # sobrepõem ao das 17:00)
+    assert len(quadros) == 24 and quadros[0] == pd.Timestamp("2026-11-17 19:00", tz="UTC")
+    assert quadros[-2:] == [pd.Timestamp("2026-11-18 17:00", tz="UTC"), fim]
+    cinco = raios.quadros_do_agora(fim, 5)
+    assert len(cinco) == 288 and cinco[0] == pd.Timestamp("2026-11-17 17:30", tz="UTC") and cinco[-1] == fim
+    assert all(quadro.minute % 5 == 0 for quadro in cinco[:-1])
+    # Com o fim no relógio, o último quadro não se repete
+    redondo = raios.quadros_do_agora(pd.Timestamp("2026-11-18 17:30", tz="UTC"), 15)
+    assert len(redondo) == 96 and redondo[-1] == pd.Timestamp("2026-11-18 17:30", tz="UTC")
+    assert redondo[0] - pd.Timedelta(minutes=15) == pd.Timestamp("2026-11-17 17:30", tz="UTC")
+
+
+def test_onde_a_linha_do_tempo_fica_quando_as_paradas_mudam():
+    hora = lambda texto: pd.Timestamp(f"2026-11-18 {texto}", tz="UTC")
+    fins = [hora("15:00"), hora("16:00"), hora("17:00"), hora("17:22")]
+    assert raios.parada_da_linha_do_tempo(fins, None, pelo_fim=True) == hora("17:22")
+    assert raios.parada_da_linha_do_tempo(fins, hora("16:00"), pelo_fim=True) == hora("16:00")
+    # Do passo de 5 min (o quadro que acaba às 15:25) para o de 60: o que acaba às 16:00, que o contém
+    assert raios.parada_da_linha_do_tempo(fins, hora("15:25"), pelo_fim=True) == hora("16:00")
+    # O quadro dos últimos minutos andou: quem estava nele acompanha; quem saiu da janela vai ao começo
+    assert raios.parada_da_linha_do_tempo(fins, hora("17:21"), pelo_fim=True, no_fim=True) == hora("17:22")
+    assert raios.parada_da_linha_do_tempo(fins, hora("14:00"), pelo_fim=True) == hora("15:00")
+    # Pelo começo (o Período): a última que começa antes; sem nenhuma, o fim
+    comecos = [hora("14:00"), hora("15:00"), hora("16:00")]
+    assert raios.parada_da_linha_do_tempo(comecos, hora("15:30"), pelo_fim=False) == hora("15:00")
+    assert raios.parada_da_linha_do_tempo(comecos, hora("13:00"), pelo_fim=False) == hora("16:00")
+
+
+def test_as_horas_do_grafico_do_agora():
+    horas = raios.horas_do_grafico(pd.Timestamp("2026-11-18 17:22", tz="UTC"))
+    assert len(horas) == 25 and horas[0] == pd.Timestamp("2026-11-17 18:00", tz="UTC")
+    assert horas[-1] == pd.Timestamp("2026-11-18 18:00", tz="UTC")
+
+
+def test_o_balao_de_um_quadro_passado_diz_o_dia():
+    pontos = raios.pontos_por_idade(flashes((2, -54.6, -20.4)), AGORA, 15, MS, ao_vivo=False)
+    assert pontos["detalhe"].tolist() == ["18/11/2026"]
+    celulas = raios.celulas_da_janela(raios.em_celulas(flashes((2, -54.6, -20.4)), AGORA), AGORA, 15, MS,
+                                      ao_vivo=False)
+    assert celulas["detalhe"][0].startswith("o mais novo às 13:00:30 de 18/11\nCélula de 0,1°")
+    assert "(há 2 min)" in raios.celulas_da_janela(raios.em_celulas(flashes((2, -54.6, -20.4)), AGORA), AGORA, 15,
+                                                   MS)["detalhe"][0]
+
+
 def test_os_pontos_da_janela_vem_do_mais_velho_ao_mais_novo():
     pontos = raios.pontos_por_idade(flashes((2, -54.6, -20.4), (40, -54.6, -20.4), (0.5, -55, -21), (70, -55, -21)),
                                     AGORA, 60, MS)
@@ -271,6 +331,7 @@ def test_sem_banco_a_fonte_nao_tem_raios():
     assert fonte.alcance_dos_raios() == (None, None)
     assert list(fonte.celulas_do_circulo(AGORA, AGORA, [5, 60]).columns) == fonte.COLUNAS_CELULAS_DO_CIRCULO
     assert fonte.raios_do_circulo(AGORA, AGORA).empty
+    assert fonte.raios_da_caixa(AGORA, AGORA).empty and fonte.ultimo_do_glm(AGORA) is None
 
 
 # =====================================================

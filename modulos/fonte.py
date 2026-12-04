@@ -330,6 +330,22 @@ def raios_recentes(desde: datetime, ate: datetime) -> tuple[pd.DataFrame, pd.Tim
         return banco.ler_raios_recentes(conexao, desde, ate), banco.ultimo_arquivo_do_glm(conexao, desde)
 
 
+def raios_da_caixa(desde: datetime, ate: datetime) -> pd.DataFrame:
+    # Os flashes de [desde, ate) na caixa do estado: um quadro da linha do tempo do Agora
+    if not _do_banco():
+        return pd.DataFrame(columns=COLUNAS_RAIOS_RECENTES)
+    with _conexao() as conexao:
+        return banco.ler_raios_recentes(conexao, desde, ate)
+
+
+def ultimo_do_glm(desde: datetime) -> pd.Timestamp | None:
+    # O arquivo processado mais novo do GLM desde então: até ele, os flashes estão no banco
+    if not _do_banco():
+        return None
+    with _conexao() as conexao:
+        return banco.ultimo_arquivo_do_glm(conexao, desde)
+
+
 def celulas_do_circulo(desde: datetime, ate: datetime, idades: list[int]) -> pd.DataFrame:
     # Os flashes de [desde, ate) no círculo de Campo Grande e fora da caixa do estado, por célula de
     # 0,1° e faixa de idade

@@ -5085,16 +5085,36 @@ def mapa_do_circulo(uf: str, celulas: pdk.Layer, pontos: list[pdk.Layer], com_an
     return camadas.deck(pilha, visao, com_fundo)
 
 
-@st.cache_data(ttl=ATUALIZACAO_DOS_RAIOS, show_spinner=False, max_entries=3)
-def carregar_celulas_do_circulo(agora: datetime) -> pd.DataFrame:
-    # Pelo mesmo "agora" dos flashes da caixa (carregar_raios_recentes), um por minuto
-    return fonte.celulas_do_circulo(agora - timedelta(minutes=raios.IDADES[-1][0]), agora,
-                                    [limite for limite, _ in raios.IDADES])
+@st.cache_data(ttl=ATUALIZACAO_DOS_RAIOS, show_spinner=False, max_entries=4)
+def carregar_ultimo_do_glm(minuto: str) -> pd.Timestamp | None:
+    # O arquivo do GLM mais novo no banco, nas 24 h da linha do tempo do Agora: um por minuto
+    return fonte.ultimo_do_glm(datetime.now(config.FUSO_UTC) - timedelta(hours=raios.HORAS_DO_AGORA))
 
 
-@st.cache_data(ttl=ATUALIZACAO_DOS_RAIOS, show_spinner=False, max_entries=2)
-def carregar_raios_do_circulo(agora: datetime) -> pd.DataFrame:
-    return fonte.raios_do_circulo(agora - timedelta(minutes=raios.IDADES[-1][0]), agora)
+# Um quadro da linha do tempo do Agora quase não muda depois que passa (um arquivo atrasado entra em
+# até 5 min); o dos últimos minutos muda de chave a cada minuto. Tocando de 5 em 5 min, as 24 h são
+# 288 quadros, cada um com uma consulta pequena
+@st.cache_data(ttl=300, show_spinner=False, max_entries=64)
+def carregar_raios_do_quadro(inicio: datetime, fim: datetime) -> pd.DataFrame:
+    return fonte.raios_da_caixa(inicio, fim)
+
+
+@st.cache_data(ttl=300, show_spinner=False, max_entries=64)
+def carregar_celulas_do_quadro(inicio: datetime, fim: datetime) -> pd.DataFrame:
+    return fonte.celulas_do_circulo(inicio, fim, [limite for limite, _ in raios.IDADES])
+
+
+@st.cache_data(ttl=300, show_spinner=False, max_entries=4)
+def carregar_raios_do_circulo(inicio: datetime, fim: datetime) -> pd.DataFrame:
+    return fonte.raios_do_circulo(inicio, fim)
+
+
+@st.cache_data(ttl=600, show_spinner=False, max_entries=60)
+def carregar_momentos_da_hora(fim_da_hora: datetime, uf: str, versao: str) -> pd.Series:
+    # Os horários dos flashes de dentro do estado numa hora, para o gráfico das 24 h do Agora. A hora
+    # fechada fica guardada (`versao` vazia); a que ainda recebe arquivos muda de versão a cada minuto
+    caixa = fonte.raios_da_caixa(fim_da_hora - timedelta(hours=1), fim_da_hora)
+    return caixa.loc[raios.no_estado(caixa, contorno_do_estado(uf)), "hora_utc"].reset_index(drop=True)
 
 
 def espec_do_circulo(agora: datetime, minutos: int, fuso) -> mapas.EspecMapa:
@@ -5108,28 +5128,29 @@ def espec_do_circulo(agora: datetime, minutos: int, fuso) -> mapas.EspecMapa:
 def figura_do_circulo(flashes: pd.DataFrame, agora: datetime, minutos: int, base: mapas.BaseCartografica, regiao,
                       fuso, com_aneis: bool, com_municipios: bool, tela: mapas.Tela | None = None) -> Figure:
     aneis = raios.aneis()
-    return mapas.mapa_do_circulo(raios.flashes_da_janela(flashes, agora, minutos), raios.IDADES,
-                                 [rotulo for _, rotulo in raios.rotulos_das_idades()],
+    return mapas.mapa_do_circulo(raios.flashes_da_janela(flashes, agora, minutos), raios.idades_ate(minutos),
+                                 [rotulo for _, rotulo in raios.rotulos_das_idades(minutos)],
                                  espec_do_circulo(agora, minutos, fuso), base, regiao,
                                  aneis if com_aneis else aneis.iloc[:0], config.CENTRO_DOS_RAIOS,
                                  config.NOME_DO_CENTRO_DOS_RAIOS, raios.quadro_do_circulo(),
                                  legenda=raios.LEGENDA_DO_TEMPO, com_municipios=com_municipios, tela=tela)
 
 
-@st.cache_data(show_spinner=False, max_entries=6)
-def png_do_circulo(agora: datetime, minutos: int, uf: str, com_aneis: bool, com_municipios: bool, _fuso) -> bytes:
-    figura = figura_do_circulo(carregar_raios_do_circulo(agora), agora, minutos, base_cartografica(uf),
-                               regiao_do_boletim(), _fuso, com_aneis, com_municipios, tela=mapas.Tela())
+@st.cache_data(ttl=300, show_spinner=False, max_entries=6)
+def png_do_circulo(fim: datetime, minutos: int, uf: str, com_aneis: bool, com_municipios: bool, _fuso) -> bytes:
+    flashes = carregar_raios_do_circulo(fim - timedelta(minutes=minutos), fim)
+    figura = figura_do_circulo(flashes, fim, minutos, base_cartografica(uf), regiao_do_boletim(), _fuso, com_aneis,
+                               com_municipios, tela=mapas.Tela())
     arquivo = io.BytesIO()
     figura.savefig(arquivo, format="png", dpi=DPI_MAPA, bbox_inches="tight", facecolor="white")
     return arquivo.getvalue()
 
 
-def desenho_do_circulo(agora: datetime, minutos: int, uf: str, fuso, com_aneis: bool, com_municipios: bool):
+def desenho_do_circulo(fim: datetime, minutos: int, uf: str, fuso, com_aneis: bool, com_municipios: bool):
     # Como o da densidade: a base pronta antes, e os flashes lidos só no clique
     base, regiao = base_cartografica(uf), regiao_do_boletim()
-    inicio = agora - timedelta(minutes=raios.IDADES[-1][0])
-    return lambda: figura_do_circulo(fonte.raios_do_circulo(inicio, agora), agora, minutos, base, regiao, fuso,
+    inicio = fim - timedelta(minutes=minutos)
+    return lambda: figura_do_circulo(fonte.raios_do_circulo(inicio, fim), fim, minutos, base, regiao, fuso,
                                      com_aneis, com_municipios)
 
 
@@ -5139,15 +5160,15 @@ def figura_do_estado(flashes: pd.DataFrame, agora: datetime, minutos: int, uf: s
     inicio, fim = (agora - timedelta(minutes=minutos)).astimezone(fuso), agora.astimezone(fuso)
     espec = mapas.EspecMapa(tabela="", coluna="", arquivo="", cmap="", unidade="", ranking="", credito=raios.CREDITO,
                             titulo=f"Raios em {uf}", subtitulo=f"Flashes do GLM de {inicio:%d/%m/%Y %H:%M} a {fim:%H:%M}")
-    return mapas.mapa_de_flashes(raios.flashes_da_janela(flashes, agora, minutos), raios.IDADES,
-                                 [rotulo for _, rotulo in raios.rotulos_das_idades()], espec, base,
+    return mapas.mapa_de_flashes(raios.flashes_da_janela(flashes, agora, minutos), raios.idades_ate(minutos),
+                                 [rotulo for _, rotulo in raios.rotulos_das_idades(minutos)], espec, base,
                                  legenda=raios.LEGENDA_DO_TEMPO, tela=tela)
 
 
-@st.cache_data(show_spinner=False, max_entries=6)
-def png_do_estado(agora: datetime, minutos: int, uf: str, _flashes: pd.DataFrame, _fuso) -> bytes:
-    # Os flashes são os de carregar_raios_recentes do mesmo minuto: o "agora" já diz quais são
-    figura = figura_do_estado(_flashes, agora, minutos, uf, base_cartografica(uf), _fuso, tela=mapas.Tela())
+@st.cache_data(ttl=300, show_spinner=False, max_entries=6)
+def png_do_estado(fim: datetime, minutos: int, uf: str, _flashes: pd.DataFrame, _fuso) -> bytes:
+    # Os flashes são os do quadro (carregar_raios_do_quadro): o fim e os minutos já dizem quais são
+    figura = figura_do_estado(_flashes, fim, minutos, uf, base_cartografica(uf), _fuso, tela=mapas.Tela())
     arquivo = io.BytesIO()
     figura.savefig(arquivo, format="png", dpi=DPI_MAPA, bbox_inches="tight", facecolor="white")
     return arquivo.getvalue()
@@ -5158,42 +5179,51 @@ def desenho_do_estado(flashes: pd.DataFrame, agora: datetime, minutos: int, uf: 
     return lambda: figura_do_estado(flashes, agora, minutos, uf, base, fuso)
 
 
-def raios_no_circulo(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, dentro: np.ndarray, agora: datetime,
-                     janela: int, vista: str, com_aneis: bool, com_municipios: bool) -> None:
+def quando_do_quadro(inicio: datetime, fim: datetime, fuso, ao_vivo: bool) -> str:
+    de, ate = inicio.astimezone(fuso), fim.astimezone(fuso)
+    minutos = round((fim - inicio).total_seconds() / 60)
+    return f"nos últimos {minutos} min (até {ate:%H:%M})" if ao_vivo else f"de {de:%d/%m %H:%M} às {ate:%H:%M}"
+
+
+def raios_no_circulo(uf: str, recorte: config.Recorte, inicio: datetime, fim: datetime, navegavel: bool,
+                     ao_vivo: bool, com_aneis: bool, com_municipios: bool, rodape: str) -> None:
+    minutos = round((fim - inicio).total_seconds() / 60)
     nome = f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS}"
     try:
-        if vista == VISTAS_DO_AGORA[0]:
-            pontos, celulas, no_resto = raios.agora_no_circulo(flashes, dentro, carregar_celulas_do_circulo(agora),
-                                                               agora, janela, recorte.fuso)
+        if navegavel:
+            caixa = carregar_raios_do_quadro(inicio, fim)
+            dentro = raios.no_estado(caixa, contorno_do_estado(uf))
+            pontos, celulas, no_resto = raios.agora_no_circulo(caixa, dentro, carregar_celulas_do_quadro(inicio, fim),
+                                                               fim, minutos, recorte.fuso, ao_vivo)
         else:
-            png = png_do_circulo(agora, janela, uf, com_aneis, com_municipios, recorte.fuso)
+            png = png_do_circulo(fim, minutos, uf, com_aneis, com_municipios, recorte.fuso)
     except fonte.ErroFonte as erro:
         st.error(f"Não foi possível ler os raios do círculo no banco ({erro}). A página tenta de novo a cada minuto.")
         return
-    if vista == VISTAS_DO_AGORA[0]:
+    quando = quando_do_quadro(inicio, fim, recorte.fuso, ao_vivo)
+    if navegavel:
         st.pydeck_chart(mapa_do_circulo(uf, camadas.quadradinhos(celulas, "celulas_do_circulo"),
                                         camadas.flashes_por_tempo(pontos), com_aneis, com_municipios),
                         key="mapa_raios_circulo", height=ALTURA_MAPA)
         escala_no_mapa("escala_raios_circulo",
-                       camadas.legenda(raios.rotulos_das_idades(), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
+                       camadas.legenda(raios.rotulos_das_idades(minutos), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
         total = len(pontos) + int(celulas["flashes"].sum())
-        st.caption(f"{inteiro_br(total)} flashes nos últimos {janela} min até {nome}. Os de {uf} vão um a um "
+        st.caption(f"{inteiro_br(total)} flashes a até {nome} {quando}. Os de {uf} vão um a um "
                    f"({inteiro_br(len(pontos))})"
                    + (f", e os {inteiro_br(no_resto)} mais velhos, que passam de {inteiro_br(raios.LIMITE_DE_PONTOS)}, em "
                       "quadradinhos, para o mapa não pesar no navegador" if no_resto else "")
                    + "; os de fora, em quadradinhos de 0,1° (~10 km) na cor do flash mais novo. **Passe o mouse** "
-                     "num flash ou num quadradinho para ver a hora e quantos são. Atualiza sozinho a cada minuto.")
+                     "num flash ou num quadradinho para ver a hora e quantos são. " + rodape)
     else:
         _, meio_da_tela, _ = st.columns([1, 3, 1])
         with meio_da_tela:
             st.image(png, width="stretch")
-        st.caption(f"Os flashes dos últimos {janela} min até {nome}, um a um, na cor do tempo, como no PNG do "
-                   "boletim. Atualiza sozinho a cada minuto.")
-    fim_local = agora.astimezone(recorte.fuso)
+        st.caption(f"Os flashes a até {nome} {quando}, um a um, na cor do tempo, como no PNG do boletim. " + rodape)
+    fim_local = fim.astimezone(recorte.fuso)
     arquivo = f"Mapa_raios_{config.RAIO_DOS_RAIOS_KM}km_{fim_local:%Y%m%d_%H%M}.png"
     with menu_de_baixar("raios_circulo"):
         botao_do_boletim("raios_circulo", arquivo,
-                         desenho_do_circulo(agora, janela, uf, recorte.fuso, com_aneis, com_municipios))
+                         desenho_do_circulo(fim, minutos, uf, recorte.fuso, com_aneis, com_municipios))
 
 
 def grafico_dos_raios(barras: pd.DataFrame, uf: str) -> alt.Chart:
@@ -5208,7 +5238,8 @@ def grafico_dos_raios(barras: pd.DataFrame, uf: str) -> alt.Chart:
 
 
 @st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
-def raios_agora(uf: str, recorte: config.Recorte) -> None:
+def cartoes_do_agora(uf: str, recorte: config.Recorte) -> None:
+    # As contagens de agora, de dentro do estado, e o aviso do GLM parado: fora da linha do tempo
     try:
         flashes, ultimo, agora = carregar_raios_recentes(datetime.now(config.FUSO_UTC).strftime("%Y%m%d%H%M"))
     except fonte.ErroFonte as erro:
@@ -5227,16 +5258,21 @@ def raios_agora(uf: str, recorte: config.Recorte) -> None:
     colunas[3].metric("Dados até", f"{ultimo.tz_convert(recorte.fuso):%H:%M:%S}" if ultimo is not None else "—",
                       help="O começo do arquivo de 20 s mais novo do GLM no banco. Ele chega uns 40 s depois; a "
                            "página se atualiza sozinha a cada minuto.")
-    um, dois, tres = st.columns([1.1, 1.4, 1])
+
+
+def raios_agora(uf: str, recorte: config.Recorte) -> None:
+    # O Agora (pedido de 04/12/2026): as contagens de agora em cima; embaixo, as 24 h até o último
+    # arquivo do GLM numa linha do tempo de 5, 15, 30 ou 60 min por quadro, que acompanha o tempo real
+    # quando está no fim, com o play no mapa navegável (no boletim, a linha do tempo é só de arrastar)
+    cartoes_do_agora(uf, recorte)
+    um, dois = st.columns([1.1, 1])
     alcance = um.segmented_control("Alcance", ALCANCES_DO_AGORA, default=ALCANCES_DO_AGORA[0], key="alcance_raios_agora",
                                    help=f"Até {raios.em_km(config.RAIO_DOS_RAIOS_KM)} de "
                                         f"{config.NOME_DO_CENTRO_DOS_RAIOS}, para ver o que vem do sul, ou só {uf} e "
                                         "~1° em volta, com os flashes um a um.") or ALCANCES_DO_AGORA[0]
-    janela = dois.segmented_control("Últimos", raios.JANELAS_DO_AGORA, default=raios.JANELAS_DO_AGORA[-1],
-                                    format_func=lambda minutos: f"{minutos} min",
-                                    key="janela_raios_agora") or raios.JANELAS_DO_AGORA[-1]
-    vista = tres.segmented_control("Mapa", VISTAS_DO_AGORA, default=VISTAS_DO_AGORA[0],
+    vista = dois.segmented_control("Mapa", VISTAS_DO_AGORA, default=VISTAS_DO_AGORA[0],
                                    key="vista_raios_agora") or VISTAS_DO_AGORA[0]
+    com_aneis = com_municipios = False
     if alcance == ALCANCES_DO_AGORA[0]:
         distancias = ", ".join(raios.em_km(km) for km in config.ANEIS_DOS_RAIOS_KM)
         com_aneis = um.checkbox("Anéis de distância", value=True, key="aneis_raios_agora",
@@ -5245,50 +5281,111 @@ def raios_agora(uf: str, recorte: config.Recorte) -> None:
         com_municipios = um.checkbox(f"Municípios de {uf}", value=True, key="municipios_raios_agora",
                                      help=f"As divisas dos municípios de {uf}, no mapa navegável e no PNG do "
                                           "boletim.")
-        raios_no_circulo(uf, recorte, flashes, dentro, agora, janela, vista, com_aneis, com_municipios)
+    navegavel = vista == VISTAS_DO_AGORA[0]
+    if not navegavel:
+        st.session_state[PLAY_DO_AGORA.tocando] = False
+    passo = st.session_state.get(PLAY_DO_AGORA.passo) or PLAY_DO_AGORA.padrao
+    if passo not in PLAY_DO_AGORA.passos:
+        passo = PLAY_DO_AGORA.padrao
+    ritmo = st.session_state.get(PLAY_DO_AGORA.ritmo) or "Normal"
+    tocando = bool(st.session_state.get(PLAY_DO_AGORA.tocando))
+    quadro = st.fragment(quadro_do_agora,
+                         run_every=PLAY_DO_AGORA.ritmos[passo][ritmo] if tocando else ATUALIZACAO_DOS_RAIOS)
+    quadro(uf, recorte, alcance, navegavel, passo, tocando, ritmo, com_aneis, com_municipios)
+    grafico_do_agora(uf, recorte)
+
+
+def quadro_do_agora(uf: str, recorte: config.Recorte, alcance: str, navegavel: bool, passo: str, tocando: bool,
+                    ritmo: str, com_aneis: bool, com_municipios: bool) -> None:
+    try:
+        ultimo = carregar_ultimo_do_glm(datetime.now(config.FUSO_UTC).strftime("%Y%m%d%H%M"))
+    except fonte.ErroFonte as erro:
+        st.error(f"Não foi possível ler os raios no banco ({erro}). A página tenta de novo a cada minuto.")
+        return
+    if ultimo is None:
+        st.info(f"Nenhum arquivo do GLM chegou ao banco nas últimas {raios.HORAS_DO_AGORA} h: o coletor do GLM "
+                "(`python coletar.py glm`, de minuto em minuto) pode estar parado.")
+        return
+    minutos = PLAY_DO_AGORA.passos[passo]
+    paradas = [quadro.tz_convert(recorte.fuso) for quadro in raios.quadros_do_agora(raios.fim_do_agora(ultimo), minutos)]
+    escolhida = linha_do_tempo_com_play(paradas, passo, tocando, ritmo, PLAY_DO_AGORA, com_play=navegavel)
+    fim = escolhida.tz_convert("UTC").to_pydatetime()
+    inicio = fim - timedelta(minutes=minutos)
+    ao_vivo = escolhida == paradas[-1]
+    rodape = (f"A linha do tempo vai {raios.HORAS_DO_AGORA} h para trás e, no fim, acompanha o tempo real (atualiza "
+              f"sozinha a cada minuto); o ▶ toca de {passo} em {passo}." if navegavel else
+              f"Arraste a linha do tempo para ver as {raios.HORAS_DO_AGORA} h; no fim, ela acompanha o tempo real "
+              "(atualiza sozinha a cada minuto).")
+    if alcance == ALCANCES_DO_AGORA[0]:
+        raios_no_circulo(uf, recorte, inicio, fim, navegavel, ao_vivo, com_aneis, com_municipios, rodape)
     else:
-        raios_no_estado(uf, recorte, flashes, agora, janela, vista)
-    st.altair_chart(grafico_dos_raios(raios.por_barra(flashes[dentro], agora, recorte.fuso), uf), width="stretch")
-    st.caption(f"Os flashes dentro de {uf} a cada {raios.MINUTOS_POR_BARRA} min, nas últimas "
-               f"{raios.HORAS_DO_GRAFICO} h: mostra se a atividade cresce ou enfraquece. A última barra está em "
-               "andamento.")
+        raios_no_estado(uf, recorte, inicio, fim, navegavel, ao_vivo, rodape)
 
 
-def raios_no_estado(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, agora: datetime, janela: int,
-                    vista: str) -> None:
-    fim_local = agora.astimezone(recorte.fuso)
+@st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
+def grafico_do_agora(uf: str, recorte: config.Recorte) -> None:
+    agora = datetime.now(config.FUSO_UTC)
+    minuto = agora.strftime("%Y%m%d%H%M")
+    try:
+        ultimo = carregar_ultimo_do_glm(minuto)
+        if ultimo is None:
+            return
+        fim = raios.fim_do_agora(ultimo)
+        # As horas que ainda podem receber arquivos mudam de versão a cada minuto; as outras ficam
+        momentos = [carregar_momentos_da_hora(hora.to_pydatetime(), uf,
+                                              minuto if hora > agora - timedelta(minutes=70) else "")
+                    for hora in raios.horas_do_grafico(fim)]
+    except fonte.ErroFonte as erro:
+        st.error(f"Não foi possível ler os raios no banco ({erro}). A página tenta de novo a cada minuto.")
+        return
+    flashes = pd.DataFrame({"hora_utc": pd.to_datetime(pd.concat(momentos, ignore_index=True), utc=True)})
+    barras = raios.por_barra(flashes, fim - pd.Timedelta(seconds=1), recorte.fuso, horas=raios.HORAS_DO_AGORA)
+    st.altair_chart(grafico_dos_raios(barras, uf), width="stretch")
+    st.caption(f"Os flashes dentro de {uf} a cada {raios.MINUTOS_POR_BARRA} min, nas {raios.HORAS_DO_AGORA} h da linha "
+               "do tempo: mostra se a atividade cresce ou enfraquece. A última barra está em andamento.")
+
+
+def raios_no_estado(uf: str, recorte: config.Recorte, inicio: datetime, fim: datetime, navegavel: bool,
+                    ao_vivo: bool, rodape: str) -> None:
+    minutos = round((fim - inicio).total_seconds() / 60)
+    try:
+        flashes = carregar_raios_do_quadro(inicio, fim)
+    except fonte.ErroFonte as erro:
+        st.error(f"Não foi possível ler os raios no banco ({erro}). A página tenta de novo a cada minuto.")
+        return
+    quando = quando_do_quadro(inicio, fim, recorte.fuso, ao_vivo)
+    fim_local = fim.astimezone(recorte.fuso)
     arquivo = f"Mapa_raios_{uf}_{fim_local:%Y%m%d_%H%M}.png"
-    if vista == VISTAS_DO_AGORA[0]:
-        mapa_navegavel_do_estado(uf, recorte, flashes, agora, janela)
+    if navegavel:
+        mapa_navegavel_do_estado(uf, recorte, flashes, fim, minutos, ao_vivo, quando, rodape)
     else:
         _, meio_da_tela, _ = st.columns([1, 3, 1])
         with meio_da_tela:
-            st.image(png_do_estado(agora, janela, uf, flashes, recorte.fuso), width="stretch")
-        st.caption(f"Os flashes dos últimos {janela} min em {uf} e em volta, um a um, na cor do tempo, como no PNG do "
-                   "boletim. Atualiza sozinho a cada minuto.")
+            st.image(png_do_estado(fim, minutos, uf, flashes, recorte.fuso), width="stretch")
+        st.caption(f"Os flashes {quando} em {uf} e em volta, um a um, na cor do tempo, como no PNG do boletim. "
+                   + rodape)
     with menu_de_baixar("raios_estado"):
-        botao_do_boletim("raios_estado", arquivo,
-                         desenho_do_estado(flashes, agora, janela, uf, recorte.fuso))
+        botao_do_boletim("raios_estado", arquivo, desenho_do_estado(flashes, fim, minutos, uf, recorte.fuso))
 
 
-def mapa_navegavel_do_estado(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, agora: datetime,
-                             janela: int) -> None:
+def mapa_navegavel_do_estado(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, fim: datetime, minutos: int,
+                             ao_vivo: bool, quando: str, rodape: str) -> None:
     # Os flashes um a um, como no mapa de camadas (pedido de 30/11/2026), até raios.LIMITE_DE_PONTOS;
     # acima disso, os mais velhos vão em quadradinhos, por baixo
-    pontos, resto = raios.um_a_um_e_o_resto(flashes, agora, janela, recorte.fuso)
+    pontos, resto = raios.um_a_um_e_o_resto(flashes, fim, minutos, recorte.fuso, ao_vivo)
     pecas = camadas.flashes_por_tempo(pontos)
     if not resto.empty:
-        celulas = raios.celulas_da_janela(raios.em_celulas(resto, agora), agora, janela, recorte.fuso)
+        celulas = raios.celulas_da_janela(raios.em_celulas(resto, fim), fim, minutos, recorte.fuso, ao_vivo)
         pecas = [camadas.quadradinhos(celulas, "celulas_do_estado"), *pecas]
     st.pydeck_chart(mapa_dos_raios(uf, pecas, por_cima=True), key="mapa_raios_agora", height=ALTURA_MAPA)
     escala_no_mapa("escala_raios_agora",
-                   camadas.legenda(raios.rotulos_das_idades(), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
-    st.caption(f"{inteiro_br(len(pontos) + len(resto))} flashes nos últimos {janela} min no mapa, de {uf} e de até ~1° "
-               "em volta, um a um, com a cor do tempo: o mais novo por cima"
+                   camadas.legenda(raios.rotulos_das_idades(minutos), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
+    st.caption(f"{inteiro_br(len(pontos) + len(resto))} flashes {quando} no mapa, de {uf} e de até ~1° em volta, um a "
+               "um, com a cor do tempo: o mais novo por cima"
                + (f". Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)}, os {inteiro_br(len(resto))} mais velhos vão em "
                   "quadradinhos de 0,1° (~10 km), para o mapa não pesar no navegador" if not resto.empty else "")
                + f". **Passe o mouse** num flash para ver a hora. As contagens acima são só de dentro de {uf}. "
-                 "Atualiza sozinho a cada minuto.")
+               + rodape)
 
 
 def espec_da_densidade(quando: str, uf: str, rodape: str) -> mapas.EspecMapa:
@@ -5430,22 +5527,57 @@ def periodo_de_raios(uf: str, recorte: config.Recorte) -> None:
                          geotiff_dos_raios(por_celula, uf, quando))
 
 
-# O play da linha do tempo dos pontos (pedido de 04/12/2026): tocando, o quadro se refaz sozinho a
-# cada tantos segundos e anda um passo, de 1 h (os pontos da hora, com a cor do quarto dela) ou de
-# 10 min (só os flashes daqueles 10 minutos). Ligar e desligar refaz a página inteira: é quando o
+# O play das linhas do tempo dos raios (pedido de 04/12/2026): tocando, o quadro se refaz sozinho a
+# cada tantos segundos e anda um passo. Ligar e desligar refaz a página inteira: é quando o
 # Streamlit liga ou desliga o "rodar sozinho" de um fragmento (o navegador zera os timers a cada
-# página inteira). Fora dos Pontos (Agora, Densidade, Boletim ou outra página), o play para
-PASSOS_DO_PLAY = {"1 h": 60, "10 min": 10}
+# página inteira). Fora do mapa que toca (outra vista, outro mapa ou outra página), o play para.
 # Abaixo de ~0,6 s por quadro o servidor não acompanha: em 0,2 s, saía ~1 quadro por segundo, e
 # alguns fora de ordem (medido em 17/11/2026, o dia mais cheio, no painel de teste)
-RITMOS_DO_PLAY = {"1 h": {"Lento": 3.0, "Normal": 2.0, "Rápido": 1.0},
-                  "10 min": {"Lento": 1.0, "Normal": 0.8, "Rápido": 0.6}}
+RITMOS_DE_HORA = {"Lento": 3.0, "Normal": 2.0, "Rápido": 1.0}
+RITMOS_DE_MINUTOS = {"Lento": 1.0, "Normal": 0.8, "Rápido": 0.6}
+
+
+@dataclass(frozen=True)
+class Play:
+    # As chaves da Session State e as opções de uma linha do tempo com play
+    tocando: str
+    quando: str
+    mostrado: str
+    passo: str
+    ritmo: str
+    botao: str
+    passos: dict          # o rótulo do passo e os minutos dele
+    ritmos: dict          # para cada passo, a velocidade e os segundos por quadro
+    padrao: str           # o passo de quem chega
+    ajuda_do_passo: str
+    pelo_fim: bool        # as paradas são o fim de cada quadro (o Agora), e não o começo (o Período)
+
+    @property
+    def no_fim(self) -> str:
+        return f"{self.mostrado}_no_fim"
+
+
+# Os pontos do Período: de 1 h (os pontos da hora, com a cor do quarto dela) ou de 10 min (só os
+# flashes daqueles 10 minutos)
+PASSOS_DO_PLAY = {"1 h": 60, "10 min": 10}
 COR_DOS_10_MIN = "#fff200"
 TOCANDO_OS_RAIOS = "raios_tocando"
-HORA_MOSTRADA_DOS_RAIOS = "raios_hora_mostrada"
-QUANDO_DOS_RAIOS = "quando_raios_periodo"
-RITMO_DOS_RAIOS = "ritmo_raios"
-PASSO_DOS_RAIOS = "passo_raios"
+PLAY_DOS_PONTOS = Play(
+    tocando=TOCANDO_OS_RAIOS, quando="quando_raios_periodo", mostrado="raios_hora_mostrada", passo="passo_raios",
+    ritmo="ritmo_raios", botao="play_raios", passos=PASSOS_DO_PLAY,
+    ritmos={"1 h": RITMOS_DE_HORA, "10 min": RITMOS_DE_MINUTOS}, padrao="1 h",
+    ajuda_do_passo="1 h: os flashes da hora, com a cor do quarto dela. 10 min: só os flashes daqueles 10 minutos, numa "
+                   "cor só.", pelo_fim=False)
+# O Agora: as 24 h até o último arquivo do GLM, de 5, 15, 30 ou 60 min por quadro
+PLAY_DO_AGORA = Play(
+    tocando="raios_agora_tocando", quando="quando_raios_agora", mostrado="raios_agora_mostrado",
+    passo="passo_raios_agora", ritmo="ritmo_raios_agora", botao="play_raios_agora",
+    passos={f"{minutos} min": minutos for minutos in raios.PASSOS_DO_AGORA},
+    ritmos={f"{minutos} min": RITMOS_DE_MINUTOS if minutos <= 15 else RITMOS_DE_HORA
+            for minutos in raios.PASSOS_DO_AGORA},
+    padrao=f"{raios.PASSOS_DO_AGORA[-1]} min",
+    ajuda_do_passo="Quantos minutos de flashes vão em cada quadro, com a cor do tempo até o fim dele, e de quanto a "
+                   "linha do tempo anda. O último quadro é sempre o dos últimos tantos minutos.", pelo_fim=True)
 
 
 def pontos_do_periodo(uf: str, recorte: config.Recorte, inicio: datetime, fim: datetime, cobertura: pd.DataFrame,
@@ -5453,67 +5585,75 @@ def pontos_do_periodo(uf: str, recorte: config.Recorte, inicio: datetime, fim: d
     # Os flashes de dentro do estado hora a hora, um a um, com a cor do quarto da hora em que caíram
     # (pedido de 04/12/2026): a linha do tempo é a dos Mapas do observado, com o play
     comecos = raios.horas_do_periodo(inicio, fim, recorte.fuso)
-    passo = st.session_state.get(PASSO_DOS_RAIOS) or "1 h"
+    passo = st.session_state.get(PLAY_DOS_PONTOS.passo) or PLAY_DOS_PONTOS.padrao
     paradas = raios.paradas_do_play(comecos, PASSOS_DO_PLAY[passo])
-    tocando = bool(st.session_state.get(TOCANDO_OS_RAIOS)) and len(paradas) > 1
-    ritmo = st.session_state.get(RITMO_DOS_RAIOS) or "Normal"
-    quadro = st.fragment(quadro_dos_pontos, run_every=RITMOS_DO_PLAY[passo][ritmo] if tocando else None)
+    tocando = bool(st.session_state.get(PLAY_DOS_PONTOS.tocando)) and len(paradas) > 1
+    ritmo = st.session_state.get(PLAY_DOS_PONTOS.ritmo) or "Normal"
+    quadro = st.fragment(quadro_dos_pontos, run_every=PLAY_DOS_PONTOS.ritmos[passo][ritmo] if tocando else None)
     quadro(uf, recorte, paradas, passo, cobertura, agora, tocando, ritmo)
 
 
-def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str) -> pd.Timestamp:
+def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str, play: Play,
+                            com_play: bool = True) -> pd.Timestamp:
+    estado = st.session_state
     # O passo ou a velocidade mudaram: a página inteira, para refazer as paradas e o ritmo do play
-    if ((st.session_state.get(PASSO_DOS_RAIOS) or "1 h") != passo
-            or (tocando and (st.session_state.get(RITMO_DOS_RAIOS) or "Normal") != ritmo)):
+    if ((estado.get(play.passo) or play.padrao) != passo
+            or (tocando and (estado.get(play.ritmo) or "Normal") != ritmo)):
         st.rerun()
-    if len(paradas) == 1:
-        return paradas[0]
-    atual = st.session_state.get(QUANDO_DOS_RAIOS)
-    if atual not in paradas:
-        # Do passo de 10 min para o de 1 h, a hora em que estava; sem ela, o fim
-        antes = [parada for parada in paradas if isinstance(atual, pd.Timestamp) and parada <= atual]
-        atual = antes[-1] if antes else paradas[-1]
+    # Quem estava no último quadro e não arrastou a linha do tempo acompanha o fim (o Agora)
+    arrastou = estado.get(play.quando) != estado.get(play.mostrado)
+    no_fim = play.pelo_fim and estado.get(play.no_fim, True) and not arrastou
     # Sempre pela Session State: com as paradas novas (outro passo), o Streamlit trata a linha do tempo
     # como outra e, sem isto, ela voltaria para o começo
-    st.session_state[QUANDO_DOS_RAIOS] = atual
+    estado[play.quando] = raios.parada_da_linha_do_tempo(paradas, estado.get(play.quando), play.pelo_fim, no_fim)
+    if len(paradas) == 1:
+        estado[play.mostrado] = paradas[0]
+        estado[play.no_fim] = True
+        return paradas[0]
     # O quadro que veio sozinho, e não de um clique no play ou na linha do tempo, anda um passo; no
     # fim, o play para
-    sozinho = (not st.session_state.get("play_raios")
-               and st.session_state[QUANDO_DOS_RAIOS] == st.session_state.get(HORA_MOSTRADA_DOS_RAIOS))
+    sozinho = not estado.get(play.botao) and estado[play.quando] == estado.get(play.mostrado)
     if tocando and sozinho:
-        seguinte = paradas.index(st.session_state[QUANDO_DOS_RAIOS]) + 1
+        seguinte = paradas.index(estado[play.quando]) + 1
         if seguinte < len(paradas):
-            st.session_state[QUANDO_DOS_RAIOS] = paradas[seguinte]
+            estado[play.quando] = paradas[seguinte]
         else:
-            st.session_state[TOCANDO_OS_RAIOS] = False
+            estado[play.tocando] = False
             st.rerun()
-    botao, deslizante, de_quanto, velocidade = st.columns([1, 11, 2, 2], vertical_alignment="bottom")
-    if botao.button("", icon=":material/pause:" if tocando else ":material/play_arrow:", key="play_raios",
-                    help="Pausar" if tocando else "Tocar, um passo atrás do outro (do começo, se estiver no fim)"):
-        if not tocando and st.session_state[QUANDO_DOS_RAIOS] == paradas[-1]:
-            st.session_state[QUANDO_DOS_RAIOS] = paradas[0]
-        st.session_state[TOCANDO_OS_RAIOS] = not tocando
-        st.rerun()
-    de_quanto.selectbox("Passo", list(PASSOS_DO_PLAY), key=PASSO_DOS_RAIOS,
-                        help="1 h: os flashes da hora, com a cor do quarto dela. 10 min: só os flashes daqueles 10 "
-                             "minutos, numa cor só.")
-    ritmos = RITMOS_DO_PLAY[passo]
-    velocidade.selectbox("Velocidade", list(ritmos), index=list(ritmos).index("Normal"), key=RITMO_DOS_RAIOS,
-                         help="; ".join(f"{nome}: um passo a cada {segundos:g} s".replace(".", ",")
-                                        for nome, segundos in ritmos.items()) + ".")
-    minutos = PASSOS_DO_PLAY[passo]
+    if com_play:
+        botao, deslizante, de_quanto, velocidade = st.columns([1, 10, 2.5, 2.5], vertical_alignment="bottom")
+        if botao.button("", icon=":material/pause:" if tocando else ":material/play_arrow:", key=play.botao,
+                        help="Pausar" if tocando else "Tocar, um passo atrás do outro (do começo, se estiver no fim)"):
+            if not tocando and estado[play.quando] == paradas[-1]:
+                estado[play.quando] = paradas[0]
+            estado[play.tocando] = not tocando
+            st.rerun()
+    else:
+        deslizante, de_quanto = st.columns([13.5, 2.5], vertical_alignment="bottom")
+    de_quanto.selectbox("Passo", list(play.passos), index=list(play.passos).index(play.padrao), key=play.passo,
+                        help=play.ajuda_do_passo)
+    if com_play:
+        ritmos = play.ritmos[passo]
+        velocidade.selectbox("Velocidade", list(ritmos), index=list(ritmos).index("Normal"), key=play.ritmo,
+                             help="; ".join(f"{nome}: um passo a cada {segundos:g} s".replace(".", ",")
+                                            for nome, segundos in ritmos.items()) + ".")
+    minutos = timedelta(minutes=play.passos[passo])
+
+    def rotulo(marca: pd.Timestamp) -> str:
+        comeco = marca - minutos if play.pelo_fim else marca
+        return f"{comeco:%d/%m %H:%M} às {comeco + minutos:%H:%M}"
+
     with deslizante:
-        st.html(_estilo_da_linha_do_tempo(QUANDO_DOS_RAIOS, variaveis.marcas_dos_dias(paradas)))
-        comeco = st.select_slider(
-            "Quando", options=paradas, key=QUANDO_DOS_RAIOS,
-            format_func=lambda marca: f"{marca:%d/%m %H:%M} às {marca + timedelta(minutes=minutos):%H:%M}")
-    st.session_state[HORA_MOSTRADA_DOS_RAIOS] = comeco
-    return comeco
+        st.html(_estilo_da_linha_do_tempo(play.quando, variaveis.marcas_dos_dias(paradas)))
+        escolhida = st.select_slider("Quando", options=paradas, key=play.quando, format_func=rotulo)
+    estado[play.mostrado] = escolhida
+    estado[play.no_fim] = escolhida == paradas[-1]
+    return escolhida
 
 
 def quadro_dos_pontos(uf: str, recorte: config.Recorte, paradas: list, passo: str, cobertura: pd.DataFrame,
                       agora: datetime, tocando: bool, ritmo: str) -> None:
-    comeco = linha_do_tempo_com_play(paradas, passo, tocando, ritmo)
+    comeco = linha_do_tempo_com_play(paradas, passo, tocando, ritmo, PLAY_DOS_PONTOS)
     minutos = PASSOS_DO_PLAY[passo]
     inicio_da_hora = comeco.floor("h")
     hora = (inicio_da_hora + pd.Timedelta(hours=1)).tz_convert("UTC")
@@ -5698,8 +5838,9 @@ def pagina_raios() -> None:
         st.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
                     help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado e "
                          "dos municípios (no círculo do Agora, os estados do Brasil e os países em volta).")
-    st.caption(SOBRE_O_GLM + f" O **Agora** mostra os flashes da última hora até "
-               f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS} e se atualiza sozinho; o "
+    st.caption(SOBRE_O_GLM + f" O **Agora** mostra as últimas {raios.HORAS_DO_AGORA} h até "
+               f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS}, numa linha do tempo que "
+               "acompanha o tempo real; o "
                f"**Período**, os flashes de {uf} hora a hora, um a um, e os do período por km².")
     vista = st.segmented_control("Ver", VISTAS_DOS_RAIOS, default=VISTAS_DOS_RAIOS[0], key="vista_raios",
                                  label_visibility="collapsed") or VISTAS_DOS_RAIOS[0]
@@ -5707,6 +5848,7 @@ def pagina_raios() -> None:
         st.session_state[TOCANDO_OS_RAIOS] = False
         raios_agora(uf, recorte)
     else:
+        st.session_state[PLAY_DO_AGORA.tocando] = False
         periodo_de_raios(uf, recorte)
 
 
@@ -6507,7 +6649,8 @@ pagina = st.navigation({
 for _texto, _icone in st.session_state.pop(AVISOS_DOS_RAIOS, []):
     st.toast(_texto, icon=_icone, duration="long")
 if getattr(pagina, "url_path", "") != "raios":
-    st.session_state[TOCANDO_OS_RAIOS] = False     # o play dos raios não volta tocando
+    # Os plays dos raios não voltam tocando
+    st.session_state[TOCANDO_OS_RAIOS] = st.session_state[PLAY_DO_AGORA.tocando] = False
 pagina.run()
 # Embaixo da página, onde o trecho vazio não empurra nada; só para quem tem dia na fila
 if st.session_state.get(PEDIDOS_DA_SESSAO):

@@ -1,8 +1,10 @@
 """Os raios do GOES-19 (GLM) no painel: as contas da página Raios, sem tela, para poder ser testado.
 
-- **Agora**: os flashes recentes, cada um com a cor da idade, e a contagem a cada 5 minutos. No
-  círculo de 1.500 km de Campo Grande, os de dentro do estado vão um a um e os de fora em
-  quadradinhos de 0,1°: um ponto por flash pesaria ~10 a 25 MB por minuto no navegador;
+- **Agora**: as 24 h até o último arquivo do GLM no banco, numa linha do tempo de 5, 15, 30 ou 60
+  minutos por quadro, com um play; cada flash com a cor da idade até o fim do quadro, e a contagem
+  a cada 5 minutos. No círculo de 1.500 km de Campo Grande, os de dentro do estado vão um a um e
+  os de fora em quadradinhos de 0,1°: um ponto por flash pesaria ~10 a 25 MB por minuto no
+  navegador;
 - **Período** (até 04/12/2026, Densidade): os flashes de MS hora a hora, um a um, com a cor do
   quarto da hora em que caíram (os pontos que o coletor guarda para sempre), com um play que anda
   de hora em hora ou de 10 em 10 minutos, e os flashes do
@@ -28,7 +30,11 @@ CREDITO = "NOAA (GOES-19/GLM)/SEMADESC"
 IDADES = [(5, "#fff200"), (15, "#ff9900"), (30, "#ff2a00"), (60, "#a3007d")]
 # O título da legenda dessas cores: "Tempo", e não "Idade do flash" (pedido da equipe, 24/11/2026)
 LEGENDA_DO_TEMPO = "Tempo"
-JANELAS_DO_AGORA = [15, 30, 60]   # minutos no mapa (cada uma termina numa das idades)
+JANELAS_DO_AGORA = [15, 30, 60]   # minutos no mapa de camadas (cada uma termina numa das idades)
+# A linha do tempo do Agora (pedido de 04/12/2026): as 24 h até o último arquivo do GLM no banco, de
+# tantos minutos por quadro; cada flash com a cor da idade até o fim do quadro
+PASSOS_DO_AGORA = (5, 15, 30, 60)
+HORAS_DO_AGORA = 24
 # Os flashes de MS (e, no alcance do estado e no mapa de camadas, os da caixa) vão um a um até este
 # tanto na janela (pedido de 30/11/2026: até ali era 5 mil, e acima disso viravam quadradinhos).
 # Acima dele, os mais novos vão um a um e os mais velhos em quadradinhos (um_a_um_e_o_resto). Cada
@@ -58,10 +64,15 @@ def cor_da_idade(minutos: float) -> str | None:
     return None
 
 
-def rotulos_das_idades() -> list[tuple[str, str]]:
-    # (cor, rótulo) para a legenda: "até 5 min", "5 a 15 min"...
+def idades_ate(minutos: int = IDADES[-1][0]) -> list[tuple[int, str]]:
+    # As idades que cabem num quadro de `minutos`: o de 5 min só tem a primeira
+    return [(limite, cor) for limite, cor in IDADES if limite <= minutos]
+
+
+def rotulos_das_idades(minutos: int = IDADES[-1][0]) -> list[tuple[str, str]]:
+    # (cor, rótulo) para a legenda: "até 5 min", "5 a 15 min"... só as que cabem em `minutos`
     rotulos, anterior = [], 0
-    for limite, cor in IDADES:
+    for limite, cor in idades_ate(minutos):
         rotulos.append((cor, f"até {limite} min" if anterior == 0 else f"{anterior} a {limite} min"))
         anterior = limite
     return rotulos
@@ -123,9 +134,10 @@ def horas_do_periodo(inicio: datetime, fim: datetime, fuso) -> list[pd.Timestamp
     return list(comecos.tz_convert(fuso))
 
 
-def pontos_por_idade(flashes: pd.DataFrame, agora: datetime, minutos: int, fuso) -> pd.DataFrame:
+def pontos_por_idade(flashes: pd.DataFrame, agora: datetime, minutos: int, fuso, ao_vivo: bool = True) -> pd.DataFrame:
     # Os flashes dos últimos `minutos`, com a cor da idade e o balão do mapa. Os mais velhos vêm
-    # primeiro, para o mais novo ficar por cima no desenho
+    # primeiro, para o mais novo ficar por cima no desenho. Num quadro passado da linha do tempo
+    # (`ao_vivo` falso), o balão diz o dia, e não "há tantos minutos"
     idade = idade_em_minutos(flashes["hora_utc"], agora)
     dentro = (idade >= 0) & (idade < minutos)
     pontos = flashes.loc[dentro, ["hora_utc", "longitude", "latitude"]].assign(idade=idade[dentro])
@@ -133,8 +145,10 @@ def pontos_por_idade(flashes: pd.DataFrame, agora: datetime, minutos: int, fuso)
     # 4 casas (~10 m, e o GLM vê a ~8 km): menos texto no mapa que vai ao navegador a cada minuto
     pontos[["longitude", "latitude"]] = pontos[["longitude", "latitude"]].round(4)
     pontos["cor"] = [interativo.rgba(cor_da_idade(valor)) for valor in pontos["idade"]]
-    pontos["titulo"] = [f"Flash às {hora:%H:%M:%S}" for hora in pontos["hora_utc"].dt.tz_convert(fuso)]
-    pontos["detalhe"] = [_ha(valor) for valor in pontos["idade"]]
+    locais = pontos["hora_utc"].dt.tz_convert(fuso)
+    pontos["titulo"] = [f"Flash às {hora:%H:%M:%S}" for hora in locais]
+    pontos["detalhe"] = ([_ha(valor) for valor in pontos["idade"]] if ao_vivo else
+                         [f"{hora:%d/%m/%Y}" for hora in locais])
     return pontos.drop(columns=["hora_utc"])
 
 
@@ -164,7 +178,8 @@ def em_celulas(flashes: pd.DataFrame, agora: datetime) -> pd.DataFrame:
         flashes=("hora_utc", "size"), mais_novo=("hora_utc", "max"))
 
 
-def celulas_da_janela(celulas: pd.DataFrame, agora: datetime, minutos: int, fuso) -> pd.DataFrame:
+def celulas_da_janela(celulas: pd.DataFrame, agora: datetime, minutos: int, fuso,
+                      ao_vivo: bool = True) -> pd.DataFrame:
     # Um quadradinho por célula com os flashes dos últimos `minutos` (as faixas de idade até ali),
     # na cor da idade do mais novo, com o balão do mapa
     faixas = [faixa for faixa, (limite, _) in enumerate(IDADES) if limite <= minutos]
@@ -181,8 +196,8 @@ def celulas_da_janela(celulas: pd.DataFrame, agora: datetime, minutos: int, fuso
     tabela["Latitude"] = ((tabela["lat_celula"] + 0.5) * passo).round(4)
     tabela["cor"] = [interativo.rgba(cor_da_idade(valor), 230) for valor in tabela["idade"]]
     tabela["titulo"] = [f"{n} flash" + ("es" if n != 1 else "") for n in tabela["flashes"]]
-    tabela["detalhe"] = [f"o mais novo às {hora:%H:%M:%S} ({_ha(valor)})\nCélula de 0,1° em {abs(lat):.2f}° S, "
-                         f"{abs(lon):.2f}° O".replace(".", ",")
+    tabela["detalhe"] = [f"o mais novo às {hora:%H:%M:%S} " + (f"({_ha(valor)})" if ao_vivo else f"de {hora:%d/%m}")
+                         + f"\nCélula de 0,1° em {abs(lat):.2f}° S, {abs(lon):.2f}° O".replace(".", ",")
                          for hora, valor, lon, lat in zip(tabela["mais_novo"].dt.tz_convert(fuso), tabela["idade"],
                                                           tabela["Longitude"], tabela["Latitude"])]
     return tabela.drop(columns=["idade"])
@@ -192,27 +207,68 @@ def _ha(minutos: float) -> str:
     return f"há {int(minutos)} min" if minutos >= 1 else "há menos de 1 min"
 
 
-def um_a_um_e_o_resto(flashes: pd.DataFrame, agora: datetime, minutos: int,
-                      fuso) -> tuple[pd.DataFrame, pd.DataFrame]:
+def um_a_um_e_o_resto(flashes: pd.DataFrame, agora: datetime, minutos: int, fuso,
+                      ao_vivo: bool = True) -> tuple[pd.DataFrame, pd.DataFrame]:
     # Os flashes dos últimos `minutos`: os LIMITE_DE_PONTOS mais novos um a um (pontos_por_idade) e os
     # mais velhos que passam disso como vieram, para os quadradinhos (em_celulas)
     idade = idade_em_minutos(flashes["hora_utc"], agora) if not flashes.empty else pd.Series(dtype=float)
     na_janela = flashes[((idade >= 0) & (idade < minutos)).to_numpy()].sort_values("hora_utc", kind="stable")
     sobra = max(len(na_janela) - LIMITE_DE_PONTOS, 0)
-    return pontos_por_idade(na_janela.iloc[sobra:], agora, minutos, fuso), na_janela.iloc[:sobra]
+    return pontos_por_idade(na_janela.iloc[sobra:], agora, minutos, fuso, ao_vivo), na_janela.iloc[:sobra]
 
 
 def agora_no_circulo(flashes: pd.DataFrame, dentro: np.ndarray, de_fora: pd.DataFrame, agora: datetime,
-                     minutos: int, fuso) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+                     minutos: int, fuso, ao_vivo: bool = True) -> tuple[pd.DataFrame, pd.DataFrame, int]:
     # O mapa do círculo: os flashes de dentro do estado um a um (até LIMITE_DE_PONTOS, os mais novos)
     # e o resto em quadradinhos: os da caixa que ficam fora do estado e os do estado que passam do
     # limite, contados aqui, e os de fora da caixa, já contados no banco. O número do fim é quantos do
     # estado foram para os quadradinhos
-    pontos, resto = um_a_um_e_o_resto(flashes[dentro], agora, minutos, fuso)
+    pontos, resto = um_a_um_e_o_resto(flashes[dentro], agora, minutos, fuso, ao_vivo)
     da_caixa = pd.concat([flashes[~dentro], resto], ignore_index=True) if not resto.empty else flashes[~dentro]
     contadas = [tabela for tabela in (em_celulas(da_caixa, agora), de_fora) if not tabela.empty]
     celulas = pd.concat(contadas, ignore_index=True) if contadas else pd.DataFrame(columns=COLUNAS_DAS_CELULAS)
-    return pontos, celulas_da_janela(celulas, agora, minutos, fuso), len(resto)
+    return pontos, celulas_da_janela(celulas, agora, minutos, fuso, ao_vivo), len(resto)
+
+
+def fim_do_agora(ultimo) -> pd.Timestamp:
+    # O fim da linha do tempo do Agora: o minuto que vem depois do fim do arquivo de 20 s mais novo
+    return (pd.Timestamp(ultimo).tz_convert("UTC") + pd.Timedelta(seconds=config.SEGUNDOS_DO_ARQUIVO_GLM)).ceil("min")
+
+
+def quadros_do_agora(fim, minutos: int, horas: int = HORAS_DO_AGORA) -> list[pd.Timestamp]:
+    # O fim de cada quadro da linha do tempo do Agora: nas `horas` até `fim`, de `minutos` em `minutos`
+    # pelo relógio (os rótulos não mudam a cada minuto), e por último os `minutos` até `fim`, que se
+    # sobrepõem ao quadro de antes: é o "últimos tantos minutos" de sempre
+    fim = pd.Timestamp(fim).tz_convert("UTC")
+    passo = f"{minutos}min"
+    primeiro = (fim - pd.Timedelta(hours=horas) + pd.Timedelta(minutes=minutos)).ceil(passo)
+    quadros = list(pd.date_range(primeiro, fim.floor(passo), freq=passo)) if primeiro <= fim.floor(passo) else []
+    if not quadros or quadros[-1] != fim:
+        quadros.append(fim)
+    return quadros
+
+
+def horas_do_grafico(fim, horas: int = HORAS_DO_AGORA) -> list[pd.Timestamp]:
+    # O fim de cada hora do relógio que toca as `horas` até `fim`: o gráfico do Agora lê hora a hora
+    fim = pd.Timestamp(fim).tz_convert("UTC")
+    return list(pd.date_range((fim - pd.Timedelta(hours=horas)).floor("h") + pd.Timedelta(hours=1), fim.ceil("h"),
+                              freq="h"))
+
+
+def parada_da_linha_do_tempo(paradas: list, atual, pelo_fim: bool, no_fim: bool = False) -> pd.Timestamp:
+    # Onde a linha do tempo fica quando as paradas mudam (outro passo, outro período, a janela do Agora
+    # que andou). Sem nada escolhido, ou acompanhando o fim, no fim; a mesma, se ainda existe. Senão,
+    # com as paradas pelo fim de cada quadro (o Agora), a primeira que termina depois dela, e, pelo
+    # começo (o Período), a última que começa antes
+    if atual is None or no_fim or not isinstance(atual, pd.Timestamp):
+        return paradas[-1]
+    if atual in paradas:
+        return atual
+    if pelo_fim:
+        depois = [parada for parada in paradas if parada >= atual]
+        return depois[0] if depois else paradas[-1]
+    antes = [parada for parada in paradas if parada <= atual]
+    return antes[-1] if antes else paradas[-1]
 
 
 def aneis(centro: tuple[float, float] = config.CENTRO_DOS_RAIOS,
