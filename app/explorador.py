@@ -4945,15 +4945,17 @@ def localizacao_das_estacoes(uf: str) -> None:
 # =====================================================
 # Os flashes do GLM que o nosso coletor (`python coletar.py glm`, a cada minuto) grava na glm_rt. O
 # Agora lê direto dali (o arquivo de 20 s chega com ~1 a 1,5 min de atraso) e se atualiza sozinho a
-# cada minuto; a Densidade lê a contagem por hora do coletor dos raios (`python coletar.py raios`),
-# porque um mês de flashes levaria minutos. Prioridades da equipe (23/11/2026): o monitoramento, depois a densidade de um período,
-# com todos os flashes, de qualquer qualidade, espalhados pelo estado (sem a conta por estação)
+# cada minuto; o Período (até 04/12/2026, a Densidade) lê o que o coletor dos raios (`python
+# coletar.py raios`) guarda: os flashes de MS um a um, para sempre, e a contagem por hora e célula,
+# porque um mês de flashes do círculo levaria minutos. Prioridades da equipe (23/11/2026): o
+# monitoramento, depois a densidade de um período, com todos os flashes, de qualquer qualidade,
+# espalhados pelo estado (sem a conta por estação)
 ATUALIZACAO_DOS_RAIOS = 60     # segundos
 ATRASO_ACEITO_DOS_RAIOS = timedelta(minutes=10)
 # O tempo real do GLM perde uns 8 dos 4.320 arquivos de 20 s por dia (0,2%, visto em 24/11/2026):
 # abaixo de 1% faltando o mapa não muda, e o aviso só apareceria sempre
 FALTA_QUE_AVISA = 0.01
-# O dia que falta na contagem pode ser pedido pela Densidade (pedido de 03/12/2026): o clique põe na
+# O dia que falta na contagem pode ser pedido pelo Período (pedido de 03/12/2026): o clique põe na
 # fila (fonte.pedir_raios) e o coletar.py glm --pedidos, na máquina dos coletores, busca um por vez
 # no bucket da NOAA. A caixa do andamento se atualiza sozinha
 ATUALIZACAO_DOS_PEDIDOS = 20  # segundos
@@ -4966,10 +4968,11 @@ AVISOS_DOS_RAIOS = "raios_avisos"
 ESTILO_DA_BUSCA = ("<style>.st-key-andamento_dos_raios {background-color: rgba(45, 145, 235, 0.16); "
                    "border-radius: 0.5rem; padding: 1rem 1.1rem;}</style>")
 ARQUIVOS_GLM_POR_DIA = 24 * config.ARQUIVOS_GLM_POR_HORA
-VISTAS_DOS_RAIOS = ("Agora", "Densidade")
-JANELAS_DA_DENSIDADE = {"24 h": 24, "48 h": 48, "72 h": 72, "Período": None}
-VISTAS_DA_DENSIDADE = ("Navegável", "Boletim")
-VISTAS_DO_AGORA = VISTAS_DA_DENSIDADE
+# Agora e Período (pedido de 04/12/2026): o Agora como era; o Período, com o período dentro dele (e
+# não na barra lateral), os pontos de MS hora a hora, a densidade do período e o PNG dela
+VISTAS_DOS_RAIOS = ("Agora", "Período")
+MAPAS_DO_PERIODO = ("Pontos", "Densidade", "Boletim")
+VISTAS_DO_AGORA = ("Navegável", "Boletim")
 # O Agora mostra o círculo de config.RAIO_DOS_RAIOS_KM em volta de Campo Grande (pedido da equipe,
 # 24/11/2026) ou só MS e ~1° em volta, como era: lá, todos os flashes vão um a um
 ALCANCES_DO_AGORA = (f"Até {raios.em_km(config.RAIO_DOS_RAIOS_KM)}", config.UF)
@@ -5322,7 +5325,27 @@ def geotiff_dos_raios(por_celula: pd.DataFrame, uf: str, quando: str):
     return gravar
 
 
-def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> None:
+@st.cache_data(ttl=300, show_spinner=False, max_entries=24)
+def carregar_pontos_dos_raios(hora: datetime) -> pd.DataFrame:
+    return fonte.pontos_de_raios(hora)
+
+
+def periodo_dos_raios(uf: str, recorte: config.Recorte) -> tuple[date, date] | None:
+    # O período fica dentro do Período (pedido de 04/12/2026), e não na barra lateral: os dias de MS,
+    # desde que o GOES-19 tem GLM no bucket da NOAA
+    hoje = datetime.now(recorte.fuso).date()
+    intervalo = st.date_input("Período", min_value=config.PRIMEIRO_DIA_DO_GLM, max_value=hoje, format="DD/MM/YYYY",
+                              value=st.session_state.get("periodo_raios_guardado", (hoje - timedelta(days=1), hoje)),
+                              help=f"Os dias de {uf}, de 00:00 a 24:00 (até a última hora contada). O dia que falta "
+                                   "no banco pode ser buscado na NOAA logo abaixo.")
+    if len(intervalo) != 2:
+        st.info("Escolha a data inicial e a final.")
+        return None
+    st.session_state["periodo_raios_guardado"] = intervalo
+    return intervalo
+
+
+def periodo_de_raios(uf: str, recorte: config.Recorte) -> None:
     try:
         primeira, ultima = carregar_alcance_dos_raios()
     except fonte.ErroFonte as erro:
@@ -5332,16 +5355,14 @@ def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> No
         st.info("A contagem dos raios ainda não começou no banco. Ela vem do coletor (`python coletar.py raios`), "
                 "que roda de 10 em 10 minutos.")
         return
-    rotulo = st.segmented_control("Janela", list(JANELAS_DA_DENSIDADE), default="24 h", key="janela_raios_densidade",
-                                  help="As de 24 a 72 h terminam na última hora contada; a do período vai do primeiro "
-                                       "ao último dia da barra lateral, até a última hora contada.") or "24 h"
-    horas = JANELAS_DA_DENSIDADE[rotulo]
-    if horas is None:
-        inicio, fim = janela_do_periodo(intervalo, recorte)
-        fim = min(fim, ultima.to_pydatetime())     # as horas que ainda não passaram não faltam
-    else:
-        fim = ultima.to_pydatetime()
-        inicio = fim - timedelta(hours=horas)
+    intervalo = periodo_dos_raios(uf, recorte)
+    if intervalo is None:
+        return
+    inicio, fim = janela_do_periodo(intervalo, recorte)
+    fim = min(fim, ultima.to_pydatetime())     # as horas que ainda não passaram não faltam
+    if fim <= inicio:
+        st.info("Ainda não há hora contada nesse período.")
+        return
     try:
         por_celula, cobertura = carregar_raios_do_periodo(inicio, fim)
     except fonte.ErroFonte as erro:
@@ -5361,20 +5382,34 @@ def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> No
     if faltam["ultima"] is not None:
         st.caption(f"A última hora ({fim_local - timedelta(hours=1):%H:%M} às {fim_local:%H:%M}) ainda está "
                    f"chegando: {faltam['ultima']} dos {config.ARQUIVOS_GLM_POR_HORA} arquivos de 20 s.")
-    dias = raios.dias_que_faltam(cobertura, inicio, fim, recorte.fuso, datetime.now(config.FUSO_UTC))
+    agora = datetime.now(config.FUSO_UTC)
+    sem_pontos = raios.dias_sem_pontos(cobertura, inicio, fim, recorte.fuso, agora)
+    if sem_pontos:
+        quais = (f"de {_dias_br(sem_pontos)}" if len(sem_pontos) == 1 else
+                 f"de {len(sem_pontos)} dias do período ({_dias_br(sem_pontos)})")
+        st.caption(f"Os pontos {quais} não estão no banco: os flashes um a um ficavam só {config.DIAS_DOS_FLASHES_GLM} dias "
+                   "até 04/12/2026, e a contagem por célula ficou. Buscado de novo na NOAA, o dia volta com os "
+                   "pontos, e eles ficam.")
+    dias = raios.dias_que_faltam(cobertura, inicio, fim, recorte.fuso, agora)
     if dias:
-        busca_de_raios(dias)
+        busca_de_raios(dias, sem_pontos)
     total = raios.total_no_estado(por_celula, contorno_do_estado(uf))
     rodape = f"{inteiro_br(total)} flashes no estado, contados em células de 0,1°"
     um, dois = st.columns(2)
-    um.metric(f"Flashes em {uf}", inteiro_br(total))
+    um.metric(f"Flashes em {uf}", inteiro_br(total), help=f"No período inteiro, {quando}.")
     tabela = raios.densidade(por_celula)
     maior = float(tabela["densidade"].max()) if not tabela.empty else 0.0
     dois.metric("Maior densidade", f"{maior:.2f} {raios.UNIDADE_DENSIDADE}".replace(".", ","),
-                help="A da célula de 0,1° com mais flashes por km², no mapa inteiro (o estado e ~1° em volta).")
-    vista = st.segmented_control("Mapa", VISTAS_DA_DENSIDADE, default=VISTAS_DA_DENSIDADE[0],
-                                 key="vista_raios_densidade") or VISTAS_DA_DENSIDADE[0]
-    if vista == VISTAS_DA_DENSIDADE[0]:
+                help="A da célula de 0,1° com mais flashes por km², no período inteiro e no mapa inteiro (o estado e "
+                     "~1° em volta).")
+    mapa = st.segmented_control("Mapa", MAPAS_DO_PERIODO, default=MAPAS_DO_PERIODO[0], key="mapa_raios_periodo",
+                                help="Os pontos: os flashes de dentro do estado, um a um, hora a hora. A densidade e o "
+                                     "boletim: os flashes do período inteiro por km², em células de 0,1°.") \
+        or MAPAS_DO_PERIODO[0]
+    if mapa == MAPAS_DO_PERIODO[0]:
+        pontos_do_periodo(uf, recorte, inicio, fim, cobertura, agora)
+        return
+    if mapa == MAPAS_DO_PERIODO[1]:
         camada = camadas.quadradinhos(raios.celulas_do_mapa(por_celula), "celulas")
         st.pydeck_chart(mapa_dos_raios(uf, [camada], por_cima=False), key="mapa_raios_densidade", height=ALTURA_MAPA)
         classes = list(zip(raios.CORES_DENSIDADE, raios.rotulos_das_classes()))[::-1]
@@ -5392,6 +5427,48 @@ def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> No
         botao_do_boletim("raios", arquivo, desenho_da_densidade(por_celula, quando, uf, rodape))
         botao_do_geotiff("raios", nome_do_geotiff(arquivo),
                          geotiff_dos_raios(por_celula, uf, quando))
+
+
+def pontos_do_periodo(uf: str, recorte: config.Recorte, inicio: datetime, fim: datetime, cobertura: pd.DataFrame,
+                      agora: datetime) -> None:
+    # Os flashes de dentro do estado hora a hora, um a um, com a cor do quarto da hora em que caíram
+    # (pedido de 04/12/2026): a linha do tempo é a dos Mapas do observado
+    comecos = raios.horas_do_periodo(inicio, fim, recorte.fuso)
+    comeco = comecos[0] if len(comecos) == 1 else linha_do_tempo(
+        "Quando", comecos, "quando_raios_periodo",
+        lambda marca: f"{marca:%d/%m %H:%M} às {marca + timedelta(hours=1):%H:%M}")
+    hora = (comeco + pd.Timedelta(hours=1)).tz_convert("UTC")
+    rotulo = f"{comeco:%d/%m/%Y}, das {comeco:%H:%M} às {comeco + timedelta(hours=1):%H:%M}"
+    linha = cobertura[cobertura["hora_utc"] == hora]
+    copiados = float(linha["pontos"].iloc[0]) if not linha.empty else math.nan
+    if math.isnan(copiados):
+        if linha.empty:
+            st.info(f"A hora de {rotulo}, não está na contagem: os pontos dela também não.")
+        elif hora <= pd.Timestamp(agora) - pd.Timedelta(days=config.DIAS_DOS_FLASHES_GLM):
+            st.info(f"Os pontos de {rotulo}, não estão no banco: busque o dia na NOAA, logo acima, para vê-los.")
+        else:
+            st.info(f"Os pontos de {rotulo}, ainda estão sendo copiados pelo coletor dos raios, que roda de 10 em 10 "
+                    "minutos.")
+        st.pydeck_chart(mapa_dos_raios(uf, [], por_cima=True), key="mapa_raios_pontos", height=ALTURA_MAPA)
+        return
+    try:
+        flashes = carregar_pontos_dos_raios(hora.to_pydatetime())
+    except fonte.ErroFonte as erro:
+        st.error(f"Não foi possível ler os pontos dos raios no banco ({erro}).")
+        return
+    sobra = max(len(flashes) - raios.LIMITE_DE_PONTOS, 0)
+    pontos = raios.pontos_por_quarto(flashes.iloc[sobra:], hora, recorte.fuso)
+    st.pydeck_chart(mapa_dos_raios(uf, camadas.flashes_por_tempo(pontos), por_cima=True), key="mapa_raios_pontos",
+                    height=ALTURA_MAPA)
+    escala_no_mapa("escala_raios_pontos",
+                   camadas.legenda(raios.rotulos_dos_quartos(), raios.LEGENDA_DOS_QUARTOS, sobre_o_mapa=True))
+    chegando = hora > pd.Timestamp(agora).floor("h")
+    st.caption(f"{inteiro_br(len(flashes))} flashes em {uf} em {rotulo} (horário de {uf}), um a um, com a cor do quarto "
+               "da hora em que caíram: o mais novo por cima"
+               + (f". Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)}, ficam os {inteiro_br(raios.LIMITE_DE_PONTOS)} "
+                  "mais novos" if sobra else "")
+               + (". A hora ainda está chegando" if chegando else "")
+               + ". **Passe o mouse** num flash para ver a hora; a linha do tempo anda de hora em hora.")
 
 
 def _dias_br(dias) -> str:
@@ -5412,8 +5489,9 @@ def _avisos_dos_dias_prontos(situacao: dict) -> list[tuple[str, str]]:
     prontos = sorted(dia for dia in vistos if situacao.get(dia) not in fonte.PEDIDO_PENDENTE)
     st.session_state[PEDIDOS_DA_SESSAO] = vistos - set(prontos)
     return [(f"Raios de {dia:%d/%m/%Y}: algum arquivo não veio do bucket da NOAA. Dá para pedir de novo na "
-             "Densidade.", ":material/warning:") if situacao.get(dia) == fonte.PEDIDO_FALHOU else
-            (f"Raios de {dia:%d/%m/%Y} buscados na NOAA: o dia já está na Densidade.", ":material/check_circle:")
+             "página Raios, no Período.", ":material/warning:") if situacao.get(dia) == fonte.PEDIDO_FALHOU else
+            (f"Raios de {dia:%d/%m/%Y} buscados na NOAA: o dia já está na página Raios, no Período.",
+             ":material/check_circle:")
             for dia in prontos]
 
 
@@ -5443,8 +5521,9 @@ def andamento_da_busca_de_raios(pedidos: pd.DataFrame, arquivos: dict) -> None:
 
 
 @st.fragment(run_every=ATUALIZACAO_DOS_PEDIDOS)
-def busca_de_raios(dias: list[date]) -> None:
-    # Os dias que faltam no período: o botão que os pede e o andamento dos que já foram pedidos
+def busca_de_raios(dias: list[date], sem_pontos=()) -> None:
+    # Os dias que faltam no período: o botão que os pede e o andamento dos que já foram pedidos. O
+    # dia já buscado que está sem os pontos (os flashes dele saíram da glm_rt) pode ser pedido de novo
     buscaveis = [dia for dia in dias if dia >= config.PRIMEIRO_DIA_DO_GLM]
     if len(buscaveis) < len(dias):
         st.caption(f"Antes de {config.PRIMEIRO_DIA_DO_GLM:%d/%m/%Y} o GOES-19 não tinha GLM no bucket da NOAA: "
@@ -5469,6 +5548,7 @@ def busca_de_raios(dias: list[date]) -> None:
     if any(dia in buscaveis and dia not in pendentes for dia in na_pagina):
         # Um dia terminou e já está contado: o aviso e o mapa precisam da contagem nova
         carregar_raios_do_periodo.clear()
+        carregar_pontos_dos_raios.clear()
         carregar_alcance_dos_raios.clear()
         st.session_state[AVISOS_DOS_RAIOS] = st.session_state.get(AVISOS_DOS_RAIOS, []) + avisos
         st.rerun()
@@ -5476,7 +5556,7 @@ def busca_de_raios(dias: list[date]) -> None:
         st.toast(texto, icon=icone, duration="long")
     if pendentes:
         andamento_da_busca_de_raios(pedidos, arquivos)
-    prontos = [dia for dia in buscaveis if situacao.get(dia) == fonte.PEDIDO_PRONTO]
+    prontos = [dia for dia in buscaveis if situacao.get(dia) == fonte.PEDIDO_PRONTO and dia not in sem_pontos]
     if prontos:
         st.caption(f"Já buscados, mas a NOAA não tem todas as horas: {_dias_br(prontos)}.")
     falharam = [dia for dia in buscaveis if situacao.get(dia) == fonte.PEDIDO_FALHOU]
@@ -5507,7 +5587,7 @@ def busca_de_raios(dias: list[date]) -> None:
 @st.fragment(run_every=ATUALIZACAO_DOS_PEDIDOS)
 def vigia_dos_pedidos_de_raios() -> None:
     # Em qualquer página, o aviso flutuante de quando um dia que esta sessão pediu (ou viu na fila)
-    # termina; o cache dos raios recomeça, para a Densidade e o mapa de camadas lerem o dia novo
+    # termina; o cache dos raios recomeça, para o Período e o mapa de camadas lerem o dia novo
     vistos = st.session_state.get(PEDIDOS_DA_SESSAO, set())
     if not vistos:
         return
@@ -5518,6 +5598,7 @@ def vigia_dos_pedidos_de_raios() -> None:
     avisos = _avisos_dos_dias_prontos(dict(zip(pedidos["dia"], pedidos["situacao"])))
     if avisos:
         carregar_raios_do_periodo.clear()
+        carregar_pontos_dos_raios.clear()
         carregar_alcance_dos_raios.clear()
     for texto, icone in avisos:
         st.toast(texto, icon=icone, duration="long")
@@ -5525,24 +5606,21 @@ def vigia_dos_pedidos_de_raios() -> None:
 
 def pagina_raios() -> None:
     st.title("Raios (GOES-19)")
+    # Só MS (pedido de 04/12/2026): sem o estado na barra lateral, e o período fica dentro do Período
+    uf, recorte = config.UF, config.recorte_de(config.UF)
     with st.sidebar:
-        st.header("Filtros")
-        uf, recorte, intervalo = filtros_de_estado_e_periodo()
         st.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
                     help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado e "
                          "dos municípios (no círculo do Agora, os estados do Brasil e os países em volta).")
-    if uf != config.UF:
-        st.info(f"Os raios são contados só em {config.NOME_UF} e em volta: escolha {config.UF} na barra lateral.")
-        st.stop()
     st.caption(SOBRE_O_GLM + f" O **Agora** mostra os flashes da última hora até "
-               f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS} e se atualiza sozinho; a "
-               "**Densidade**, os de um período, por km².")
+               f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS} e se atualiza sozinho; o "
+               f"**Período**, os flashes de {uf} hora a hora, um a um, e os do período por km².")
     vista = st.segmented_control("Ver", VISTAS_DOS_RAIOS, default=VISTAS_DOS_RAIOS[0], key="vista_raios",
                                  label_visibility="collapsed") or VISTAS_DOS_RAIOS[0]
     if vista == VISTAS_DOS_RAIOS[0]:
         raios_agora(uf, recorte)
     else:
-        densidade_de_raios(uf, recorte, intervalo)
+        periodo_de_raios(uf, recorte)
 
 
 # =====================================================

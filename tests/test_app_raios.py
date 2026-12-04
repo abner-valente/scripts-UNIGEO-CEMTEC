@@ -139,6 +139,57 @@ def test_os_dias_que_faltam_para_pedir_na_noaa():
         date(2026, 11, 19), date(2026, 11, 18), date(2026, 11, 17)]
 
 
+def test_os_dias_sem_os_pontos_do_estado():
+    hora = lambda texto: pd.Timestamp(texto, tz="UTC")
+    # De 01/11 a 03/11 de MS, com tudo contado; agora é 03/12, 12:30 UTC
+    inicio, fim = hora("2026-11-01 04:00"), hora("2026-11-04 04:00")
+    horas = pd.date_range(inicio + pd.Timedelta(hours=1), fim, freq="h")
+    cobertura = pd.DataFrame({"hora_utc": horas, "arquivos": 180, "sem_arquivo": 0, "flashes": 1, "pontos": 1.0})
+    agora = hora("2026-12-03 12:30")
+    assert raios.dias_sem_pontos(cobertura, inicio, fim, config.FUSO_MS, agora) == []
+    # Uma hora do dia 02 contada antes de 04/12/2026, sem os pontos: os flashes dela já saíram da glm_rt
+    sem = cobertura.assign(pontos=np.where(cobertura["hora_utc"] == hora("2026-11-02 15:00"), np.nan, 1.0))
+    assert raios.dias_sem_pontos(sem, inicio, fim, config.FUSO_MS, agora) == [date(2026, 11, 2)]
+    assert raios.dias_que_faltam(sem, inicio, fim, config.FUSO_MS, agora) == [date(2026, 11, 2)]
+    # A hora que nem está na contagem falta por ela, e não pelos pontos
+    fora = sem[sem["hora_utc"] != hora("2026-11-01 15:00")]
+    assert raios.dias_sem_pontos(fora, inicio, fim, config.FUSO_MS, agora) == [date(2026, 11, 2)]
+    assert raios.dias_que_faltam(fora, inicio, fim, config.FUSO_MS, agora) == [date(2026, 11, 2), date(2026, 11, 1)]
+    # Com menos de 30 dias, os flashes ainda estão na glm_rt: o coletor copia os pontos sozinho
+    recente = hora("2026-11-04 03:00")
+    ainda = cobertura.assign(pontos=np.where(cobertura["hora_utc"] == recente, np.nan, 1.0))
+    assert raios.dias_sem_pontos(ainda, inicio, fim, config.FUSO_MS, hora("2026-12-03 12:30")) == []
+    # Sem a coluna (o painel antes do esquema novo), nada falta por ela
+    assert raios.dias_sem_pontos(sem.drop(columns="pontos"), inicio, fim, config.FUSO_MS, agora) == []
+
+
+def test_os_pontos_pelo_quarto_da_hora():
+    hora = pd.Timestamp("2026-12-03 19:00", tz="UTC")       # de 14:00 às 15:00 de MS
+    momentos = ["2026-12-03 18:50:00", "2026-12-03 18:00:05", "2026-12-03 18:59:59", "2026-12-03 17:59:58",
+                "2026-12-03 18:15:00", "2026-12-03 18:44:59"]
+    flashes = pd.DataFrame({"hora_utc": pd.to_datetime(momentos, utc=True), "longitude": -54.123456,
+                            "latitude": [-20.0, -20.1, -20.2, -20.3, -20.4, -20.5]})
+    pontos = raios.pontos_por_quarto(flashes, hora, config.FUSO_MS)
+    # Do começo da hora para o fim; o que começou pouco antes do primeiro arquivo fica no primeiro quarto
+    assert list(pontos["latitude"]) == [-20.3, -20.1, -20.4, -20.5, -20.0, -20.2]
+    cores = [raios.interativo.rgba(cor) for _, cor in raios.QUARTOS_DA_HORA]
+    assert list(pontos["cor"]) == [cores[0], cores[0], cores[1], cores[2], cores[3], cores[3]]
+    assert list(pontos["titulo"])[:2] == ["Flash às 13:59:58", "Flash às 14:00:05"]
+    assert set(pontos["detalhe"]) == {"03/12/2026"} and np.allclose(pontos["longitude"], -54.1235)
+    assert list(pontos.columns) == ["longitude", "latitude", "cor", "titulo", "detalhe"]
+    assert raios.pontos_por_quarto(flashes.iloc[:0], hora, config.FUSO_MS).empty
+    assert raios.rotulos_dos_quartos() == [("#fff200", "hh:00 a hh:15"), ("#ff9900", "hh:15 a hh:30"),
+                                           ("#ff2a00", "hh:30 a hh:45"), ("#a3007d", "hh:45 a hh:59")]
+
+
+def test_as_horas_do_periodo():
+    inicio, fim = pd.Timestamp("2026-12-02 04:00", tz="UTC"), pd.Timestamp("2026-12-02 07:00", tz="UTC")
+    horas = raios.horas_do_periodo(inicio, fim, config.FUSO_MS)
+    assert [f"{hora:%d/%m %H:%M}" for hora in horas] == ["02/12 00:00", "02/12 01:00", "02/12 02:00"]
+    assert raios.horas_do_periodo(inicio, inicio + pd.Timedelta(hours=1), config.FUSO_MS) == [
+        pd.Timestamp("2026-12-02 00:00", tz=config.FUSO_MS)]
+
+
 def test_o_andamento_da_busca_na_noaa():
     hora = lambda texto: pd.Timestamp(texto, tz="UTC")
     clique, outro_clique = hora("2026-12-04 11:05"), hora("2026-12-01 09:00")

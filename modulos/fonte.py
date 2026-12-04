@@ -313,7 +313,7 @@ def tem_ana() -> bool:
 # =====================================================
 COLUNAS_RAIOS_RECENTES = ["hora_utc", "longitude", "latitude"]
 COLUNAS_RAIOS_POR_CELULA = ["lon_celula", "lat_celula", "flashes"]
-COLUNAS_COBERTURA_RAIOS = ["hora_utc", "arquivos", "sem_arquivo", "flashes"]
+COLUNAS_COBERTURA_RAIOS = ["hora_utc", "arquivos", "sem_arquivo", "flashes", "pontos"]
 COLUNAS_CELULAS_DO_CIRCULO = ["lon_celula", "lat_celula", "faixa", "flashes", "mais_novo"]
 
 
@@ -353,6 +353,14 @@ def raios_do_periodo(inicio: datetime, fim: datetime) -> tuple[pd.DataFrame, pd.
         return pd.DataFrame(columns=COLUNAS_RAIOS_POR_CELULA), pd.DataFrame(columns=COLUNAS_COBERTURA_RAIOS)
     with _conexao() as conexao:
         return banco.ler_raios_por_celula(conexao, inicio, fim), banco.cobertura_dos_raios(conexao, inicio, fim)
+
+
+def pontos_de_raios(hora: datetime) -> pd.DataFrame:
+    # Os flashes de dentro do estado da hora que termina em `hora`, um a um (a raios_glm_pontos)
+    if not _do_banco():
+        return pd.DataFrame(columns=COLUNAS_RAIOS_RECENTES)
+    with _conexao() as conexao:
+        return banco.ler_pontos_de_raios(conexao, hora)
 
 
 # Os dias pedidos pela página Raios: o painel lê com a conexão de leitura e põe na fila com a de

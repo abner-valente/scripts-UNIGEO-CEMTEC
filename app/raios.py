@@ -3,8 +3,10 @@
 - **Agora**: os flashes recentes, cada um com a cor da idade, e a contagem a cada 5 minutos. No
   círculo de 1.500 km de Campo Grande, os de dentro do estado vão um a um e os de fora em
   quadradinhos de 0,1°: um ponto por flash pesaria ~10 a 25 MB por minuto no navegador;
-- **Densidade**: os flashes de um período por km², nas células de 0,1° que o coletor conta. O dia
-  que falta na contagem pode ser pedido dali: o coletor o busca no bucket da NOAA.
+- **Período** (até 04/12/2026, Densidade): os flashes de MS hora a hora, um a um, com a cor do
+  quarto da hora em que caíram (os pontos que o coletor guarda para sempre), e os flashes do
+  período por km², nas células de 0,1° que o coletor conta. O dia que falta pode ser pedido dali:
+  o coletor o busca no bucket da NOAA.
 
 O GLM é um sensor óptico em órbita: vê os raios dentro da nuvem e os que chegam ao solo, sem
 separar uns dos outros, com ~8 a 10 km de resolução, e não pega todos. O flash marca onde houve
@@ -62,6 +64,46 @@ def rotulos_das_idades() -> list[tuple[str, str]]:
         rotulos.append((cor, f"até {limite} min" if anterior == 0 else f"{anterior} a {limite} min"))
         anterior = limite
     return rotulos
+
+
+# Os pontos do Período (pedido de 04/12/2026): a cor diz em que quarto da hora o flash caiu, nas
+# mesmas quatro cores do Agora
+QUARTOS_DA_HORA = [(15, "#fff200"), (30, "#ff9900"), (45, "#ff2a00"), (60, "#a3007d")]
+LEGENDA_DOS_QUARTOS = "Minutos"
+
+
+def rotulos_dos_quartos() -> list[tuple[str, str]]:
+    # (cor, rótulo) para a legenda: "hh:00 a hh:15"... e "hh:45 a hh:59"
+    rotulos, anterior = [], 0
+    for limite, cor in QUARTOS_DA_HORA:
+        rotulos.append((cor, f"hh:{anterior:02d} a hh:{min(limite, 59):02d}"))
+        anterior = limite
+    return rotulos
+
+
+def pontos_por_quarto(flashes: pd.DataFrame, hora: datetime, fuso) -> pd.DataFrame:
+    # Os flashes da hora que termina em `hora`, com a cor do quarto da hora e o balão do mapa, do
+    # começo da hora para o fim (o mais novo por cima). O flash que começou pouco antes do primeiro
+    # arquivo da hora fica nela, como na contagem, e no primeiro quarto
+    comeco = pd.Timestamp(hora).tz_convert("UTC") - pd.Timedelta(hours=1)
+    pontos = flashes.sort_values("hora_utc", kind="stable").reset_index(drop=True)
+    minutos = ((pontos["hora_utc"] - comeco).dt.total_seconds() / 60).clip(lower=0).to_numpy()
+    quarto = np.minimum(np.searchsorted([limite for limite, _ in QUARTOS_DA_HORA[:-1]], minutos, side="right"),
+                        len(QUARTOS_DA_HORA) - 1)
+    cores = [interativo.rgba(cor) for _, cor in QUARTOS_DA_HORA]
+    pontos[["longitude", "latitude"]] = pontos[["longitude", "latitude"]].round(4)
+    pontos["cor"] = [cores[indice] for indice in quarto]
+    locais = pontos["hora_utc"].dt.tz_convert(fuso)
+    pontos["titulo"] = [f"Flash às {momento:%H:%M:%S}" for momento in locais]
+    pontos["detalhe"] = [f"{momento:%d/%m/%Y}" for momento in locais]
+    return pontos.drop(columns=["hora_utc"])
+
+
+def horas_do_periodo(inicio: datetime, fim: datetime, fuso) -> list[pd.Timestamp]:
+    # O começo (no fuso) de cada hora de (início, fim]: a linha do tempo dos pontos
+    comecos = pd.date_range(pd.Timestamp(inicio).tz_convert("UTC"),
+                            pd.Timestamp(fim).tz_convert("UTC") - pd.Timedelta(hours=1), freq="h")
+    return list(comecos.tz_convert(fuso))
 
 
 def pontos_por_idade(flashes: pd.DataFrame, agora: datetime, minutos: int, fuso) -> pd.DataFrame:
@@ -276,18 +318,46 @@ def horas_que_faltam(cobertura: pd.DataFrame, inicio: datetime, fim: datetime,
             "previstos": config.ARQUIVOS_GLM_POR_HORA * len(contadas), "ultima": ultima}
 
 
-def dias_que_faltam(cobertura: pd.DataFrame, inicio: datetime, fim: datetime, fuso, agora: datetime) -> list[date]:
-    # Os dias (no fuso) com alguma hora de (início, fim] fora da contagem ou sem os 180 arquivos, do
-    # mais novo para o mais velho. A hora que acabou há menos de uma hora ainda está chegando: o
-    # tempo real dá o trecho perdido pela NOAA 15 minutos depois de a hora fechar
-    limite = (pd.Timestamp(agora).tz_convert("UTC") - pd.Timedelta(hours=1)).floor("h")
+def _faltas(cobertura: pd.DataFrame, inicio: datetime, fim: datetime,
+            agora: datetime) -> tuple[pd.DatetimeIndex, np.ndarray, np.ndarray]:
+    # As horas de (início, fim] e, de cada uma, se está fora da contagem ou sem os 180 arquivos e se
+    # está contada, mas sem os pontos do estado, depois de os flashes saírem da glm_rt
+    # (config.DIAS_DOS_FLASHES_GLM).
+    # A hora que acabou há menos de uma hora ainda está chegando: o tempo real dá o trecho perdido
+    # pela NOAA 15 minutos depois de a hora fechar
+    agora = pd.Timestamp(agora).tz_convert("UTC")
+    limite = (agora - pd.Timedelta(hours=1)).floor("h")
     esperadas = pd.date_range(pd.Timestamp(inicio).tz_convert("UTC") + pd.Timedelta(hours=1),
                               min(pd.Timestamp(fim).tz_convert("UTC"), limite), freq="h")
     por_hora = (cobertura.set_index("hora_utc")[["arquivos", "sem_arquivo"]].sum(axis=1)
                 if not cobertura.empty else pd.Series(dtype=float))
     tem = por_hora.reindex(esperadas)
-    faltando = esperadas[(tem.isna() | (tem < config.ARQUIVOS_GLM_POR_HORA)).to_numpy()]
-    return sorted({(hora - pd.Timedelta(hours=1)).tz_convert(fuso).date() for hora in faltando}, reverse=True)
+    sem_contagem = (tem.isna() | (tem < config.ARQUIVOS_GLM_POR_HORA)).to_numpy()
+    sem_pontos = np.zeros(len(esperadas), dtype=bool)
+    if "pontos" in cobertura.columns and config.DIAS_DOS_FLASHES_GLM:
+        pontos = (cobertura.set_index("hora_utc")["pontos"] if not cobertura.empty
+                  else pd.Series(dtype=float)).reindex(esperadas)
+        velhas = esperadas <= agora - pd.Timedelta(days=config.DIAS_DOS_FLASHES_GLM)
+        sem_pontos = pontos.isna().to_numpy() & np.asarray(velhas) & tem.notna().to_numpy()
+    return esperadas, sem_contagem, sem_pontos
+
+
+def _dias_das_horas(horas: pd.DatetimeIndex, fuso) -> list[date]:
+    return sorted({(hora - pd.Timedelta(hours=1)).tz_convert(fuso).date() for hora in horas}, reverse=True)
+
+
+def dias_que_faltam(cobertura: pd.DataFrame, inicio: datetime, fim: datetime, fuso, agora: datetime) -> list[date]:
+    # Os dias (no fuso) com alguma hora de (início, fim] fora da contagem, sem os 180 arquivos ou sem
+    # os pontos do estado (veja _faltas), do mais novo para o mais velho
+    esperadas, sem_contagem, sem_pontos = _faltas(cobertura, inicio, fim, agora)
+    return _dias_das_horas(esperadas[sem_contagem | sem_pontos], fuso)
+
+
+def dias_sem_pontos(cobertura: pd.DataFrame, inicio: datetime, fim: datetime, fuso, agora: datetime) -> list[date]:
+    # Os dias com alguma hora sem os pontos do estado: os flashes um a um dela já saíram da glm_rt, e
+    # só voltam com o dia buscado de novo na NOAA
+    esperadas, _, sem_pontos = _faltas(cobertura, inicio, fim, agora)
+    return _dias_das_horas(esperadas[sem_pontos], fuso)
 
 
 def andamento_da_busca(pedidos: pd.DataFrame, arquivos: dict, agora: datetime, por_dia: int) -> dict:

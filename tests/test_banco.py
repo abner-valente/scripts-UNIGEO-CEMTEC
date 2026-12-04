@@ -82,7 +82,7 @@ def test_o_esquema_pode_rodar_de_novo_sem_erro(conexao):
                        "cemaden_estacao": "BASE TABLE", "cemaden_chuva": "BASE TABLE",
                        "raios_glm_hora": "BASE TABLE", "raios_glm_cobertura": "BASE TABLE",
                        "raios_glm_coleta": "BASE TABLE", "controle_glm_rt": "BASE TABLE", "glm_rt": "BASE TABLE",
-                       "pedidos_glm": "BASE TABLE",
+                       "pedidos_glm": "BASE TABLE", "raios_glm_pontos": "BASE TABLE",
                        "ana_estacao": "BASE TABLE", "ana_telemetria": "BASE TABLE"}
 
 

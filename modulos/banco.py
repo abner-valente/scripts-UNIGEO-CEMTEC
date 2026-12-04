@@ -667,6 +667,11 @@ NO_CIRCULO = sql.SQL("r.flash_lon >= %(c_oeste)s AND r.flash_lon <= %(c_leste)s 
                      "AND r.flash_lat <= %(c_norte)s AND ST_DistanceSphere(ST_SetSRID(ST_MakePoint(r.flash_lon, "
                      "r.flash_lat), 4326), ST_SetSRID(ST_MakePoint(%(c_lon)s, %(c_lat)s), 4326)) <= %(c_metros)s")
 FOLGA_DA_CAIXA_DO_CIRCULO = 0.01   # graus: quem decide é a distância
+# Dentro do estado, para os pontos guardados para sempre: a caixa do contorno, que é só comparar
+# números, e o contorno no PostGIS só para quem está dentro dela (veja contorno_para_o_banco)
+NO_ESTADO = sql.SQL("r.flash_lon >= %(e_oeste)s AND r.flash_lon <= %(e_leste)s AND r.flash_lat >= %(e_sul)s "
+                    "AND r.flash_lat <= %(e_norte)s AND ST_Contains(ST_GeomFromText(%(e_contorno)s, 4326), "
+                    "ST_SetSRID(ST_MakePoint(r.flash_lon, r.flash_lat), 4326))")
 
 
 def _do_glm(tabela: str) -> sql.Identifier:
@@ -730,11 +735,33 @@ def arquivos_do_glm(conexao: psycopg.Connection, horas: Iterable) -> pd.DataFram
     return _horas_em_utc(tabela, ["hora_utc"]).astype({"arquivos": int, "sem_arquivo": int})
 
 
-def contar_raios(conexao: psycopg.Connection, de, ate, arquivos: pd.DataFrame) -> int:
+def contorno_para_o_banco(estado) -> dict:
+    # Os parâmetros de NO_ESTADO: a caixa e o contorno (shapely, em graus) em texto
+    oeste, sul, leste, norte = estado.bounds
+    return {"e_oeste": oeste, "e_sul": sul, "e_leste": leste, "e_norte": norte, "e_contorno": estado.wkt}
+
+
+def _gravar_pontos(conexao: psycopg.Connection, de: datetime, ate: datetime, estado: dict) -> dict[pd.Timestamp, int]:
+    # Os flashes de dentro do estado dos arquivos de [de, ate), um a um, no lugar dos que as horas
+    # tinham, sem fechar a transação. Devolve quantos ficaram em cada hora
+    conexao.execute("DELETE FROM raios_glm_pontos WHERE hora_utc > %s AND hora_utc <= %s", (de, ate))
+    conexao.execute(sql.SQL(ARQUIVOS_DO_TRECHO +
+        "INSERT INTO raios_glm_pontos (hora_utc, momento, longitude, latitude) "
+        "SELECT date_trunc('hour', c.data_hora_referencia) + interval '1 hour', r.time_utc, r.flash_lon, r.flash_lat "
+        "FROM c JOIN {} r ON r.id_cena = c.id WHERE {}").format(_controle_do_glm(), _flashes_do_glm(), NO_ESTADO),
+        {"de": de, "ate": ate, **estado})
+    linhas = conexao.execute("SELECT hora_utc, count(*) FROM raios_glm_pontos WHERE hora_utc > %s AND hora_utc <= %s "
+                             "GROUP BY 1", (de, ate)).fetchall()
+    return {pd.Timestamp(hora).tz_convert("UTC"): n for hora, n in linhas}
+
+
+def contar_raios(conexao: psycopg.Connection, de, ate, arquivos: pd.DataFrame, estado: dict | None = None) -> int:
     # Refaz a contagem das horas que terminam em (de, ate], com os arquivos de [de, ate), e grava a
     # cobertura delas (`arquivos`, de arquivos_do_glm). Uma transação só: quem lê no meio vê a
-    # contagem velha ou a nova, nunca a hora vazia. Devolve os flashes contados
+    # contagem velha ou a nova, nunca a hora vazia. Com o `estado` (contorno_para_o_banco), os pontos
+    # de dentro dele também são copiados de novo. Devolve os flashes contados
     de, ate = _em_utc(de), _em_utc(ate)
+    pontos = _gravar_pontos(conexao, de, ate, estado) if estado is not None else None
     conexao.execute("DELETE FROM raios_glm_hora WHERE hora_utc > %s AND hora_utc <= %s", (de, ate))
     contadas = conexao.execute(sql.SQL(ARQUIVOS_DO_TRECHO +
         "INSERT INTO raios_glm_hora (hora_utc, lon_celula, lat_celula, flashes) "
@@ -751,12 +778,64 @@ def contar_raios(conexao: psycopg.Connection, de, ate, arquivos: pd.DataFrame) -
     linhas = [(hora.to_pydatetime(), int(feitos), int(sem), por_hora.get(hora, 0))
               for hora, feitos, sem in dentro[["hora_utc", "arquivos", "sem_arquivo"]].itertuples(index=False)]
     with conexao.cursor() as cursor:
-        cursor.executemany("INSERT INTO raios_glm_cobertura (hora_utc, arquivos, sem_arquivo, flashes) "
-                           "VALUES (%s, %s, %s, %s) ON CONFLICT (hora_utc) DO UPDATE SET "
-                           "arquivos = EXCLUDED.arquivos, sem_arquivo = EXCLUDED.sem_arquivo, "
-                           "flashes = EXCLUDED.flashes, contada_em = now()", linhas)
+        if pontos is None:
+            cursor.executemany("INSERT INTO raios_glm_cobertura (hora_utc, arquivos, sem_arquivo, flashes) "
+                               "VALUES (%s, %s, %s, %s) ON CONFLICT (hora_utc) DO UPDATE SET "
+                               "arquivos = EXCLUDED.arquivos, sem_arquivo = EXCLUDED.sem_arquivo, "
+                               "flashes = EXCLUDED.flashes, contada_em = now()", linhas)
+        else:
+            cursor.executemany("INSERT INTO raios_glm_cobertura (hora_utc, arquivos, sem_arquivo, flashes, pontos, "
+                               "pontos_arquivos) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (hora_utc) DO UPDATE SET "
+                               "arquivos = EXCLUDED.arquivos, sem_arquivo = EXCLUDED.sem_arquivo, "
+                               "flashes = EXCLUDED.flashes, contada_em = now(), pontos = EXCLUDED.pontos, "
+                               "pontos_arquivos = EXCLUDED.pontos_arquivos",
+                               [(*linha, pontos.get(pd.Timestamp(linha[0]), 0), linha[1]) for linha in linhas])
     conexao.commit()
     return sum(por_hora.values())
+
+
+@_sem_deixar_transacao
+def horas_sem_pontos(conexao: psycopg.Connection, assentada_antes) -> list[pd.Timestamp]:
+    # As horas contadas cujos pontos do estado faltam copiar ou vieram de menos arquivos do que o
+    # controle tem agora, da mais nova para a mais velha. Só as que dá para copiar (com os arquivos
+    # no controle, ou sem arquivo nenhum) e que não estão chegando: completas no controle, ou com o
+    # último arquivo de antes de `assentada_antes`. Os pontos de uma hora pela metade não ficam
+    tabela = _tabela(conexao, sql.SQL(
+        "SELECT h.hora_utc FROM raios_glm_cobertura h LEFT JOIN {} c "
+        "ON c.data_hora_referencia >= h.hora_utc - interval '1 hour' AND c.data_hora_referencia < h.hora_utc "
+        "GROUP BY h.hora_utc, h.arquivos, h.pontos_arquivos "
+        "HAVING (count(c.id) FILTER (WHERE c.status = %s) > 0 OR h.arquivos = 0) "
+        "AND (h.pontos_arquivos IS NULL OR h.pontos_arquivos < count(c.id) FILTER (WHERE c.status = %s)) "
+        "AND (count(c.id) FILTER (WHERE c.status IN (%s, %s)) >= %s OR max(c.concluido_em) IS NULL "
+        "OR max(c.concluido_em) < %s) ORDER BY h.hora_utc DESC").format(_controle_do_glm()),
+        (CONCLUIDO, CONCLUIDO, CONCLUIDO, SEM_CENA, config.ARQUIVOS_GLM_POR_HORA, _em_utc(assentada_antes)))
+    return list(_horas_em_utc(tabela, ["hora_utc"])["hora_utc"])
+
+
+def copiar_pontos(conexao: psycopg.Connection, de, ate, estado: dict) -> int:
+    # Os pontos do estado das horas que terminam em (de, ate], sem recontar: a hora contada antes dos
+    # pontos existirem, e o dia velho buscado de novo. Grava na cobertura quantos ficaram e de
+    # quantos arquivos. Devolve os pontos copiados
+    de, ate = _em_utc(de), _em_utc(ate)
+    pontos = _gravar_pontos(conexao, de, ate, estado)
+    conexao.execute(sql.SQL(
+        "UPDATE raios_glm_cobertura h SET pontos = coalesce(p.pontos, 0), pontos_arquivos = a.arquivos "
+        "FROM (SELECT hora, count(c.id) FILTER (WHERE c.status = %s) AS arquivos FROM generate_series("
+        "%s::timestamptz + interval '1 hour', %s::timestamptz, interval '1 hour') AS hora LEFT JOIN {} c "
+        "ON c.data_hora_referencia >= hora - interval '1 hour' AND c.data_hora_referencia < hora GROUP BY hora) a "
+        "LEFT JOIN unnest(%s::timestamptz[], %s::int[]) AS p(hora, pontos) ON p.hora = a.hora "
+        "WHERE h.hora_utc = a.hora").format(_controle_do_glm()),
+        (CONCLUIDO, de, ate, [hora.to_pydatetime() for hora in pontos], list(pontos.values())))
+    conexao.commit()
+    return sum(pontos.values())
+
+
+@_sem_deixar_transacao
+def ler_pontos_de_raios(conexao: psycopg.Connection, hora) -> pd.DataFrame:
+    # Os flashes de dentro do estado dos arquivos da hora que termina em `hora`, um a um
+    tabela = _tabela(conexao, "SELECT momento AS hora_utc, longitude, latitude FROM raios_glm_pontos "
+                              "WHERE hora_utc = %s ORDER BY momento", (_em_utc(hora),))
+    return _numeros(_horas_em_utc(tabela, ["hora_utc"]), ["longitude", "latitude"])
 
 
 @_sem_deixar_transacao
@@ -788,9 +867,11 @@ def cobertura_dos_raios(conexao: psycopg.Connection, inicio=None, fim=None,
         filtro, argumentos = sql.SQL("hora_utc = ANY(%s)"), ([_em_utc(hora) for hora in horas],)
     else:
         filtro, argumentos = sql.SQL("hora_utc > %s AND hora_utc <= %s"), (_em_utc(inicio), _em_utc(fim))
-    tabela = _tabela(conexao, sql.SQL("SELECT hora_utc, arquivos, sem_arquivo, flashes FROM raios_glm_cobertura "
+    tabela = _tabela(conexao, sql.SQL("SELECT hora_utc, arquivos, sem_arquivo, flashes, pontos FROM raios_glm_cobertura "
                                       "WHERE {} ORDER BY hora_utc").format(filtro), argumentos)
-    return _horas_em_utc(tabela, ["hora_utc"]).astype({"arquivos": int, "sem_arquivo": int, "flashes": int})
+    tabela = _horas_em_utc(tabela, ["hora_utc"]).astype({"arquivos": int, "sem_arquivo": int, "flashes": int})
+    tabela["pontos"] = pd.to_numeric(tabela["pontos"]).astype(float)   # vazia: os pontos ainda não foram copiados
+    return tabela
 
 
 @_sem_deixar_transacao
@@ -916,17 +997,18 @@ def marcar_sem_cena(conexao: psycopg.Connection, referencias: Iterable) -> None:
 @_sem_deixar_transacao
 def horas_velhas_da_glm_rt(conexao: psycopg.Connection, antes) -> pd.DataFrame:
     # As horas (pelo fim, como na contagem) dos arquivos do nosso controle de antes de `antes`, com
-    # os arquivos processados de cada uma e os que estavam na contagem dela (vazio se não foi contada)
-    # e quando entrou o último arquivo dela
+    # os arquivos processados de cada uma, os que estavam na contagem dela e os de quando os pontos
+    # do estado foram copiados (vazios se ainda não foram) e quando entrou o último arquivo dela
     tabela = _tabela(conexao,
         "WITH h AS (SELECT date_trunc('hour', data_hora_referencia) + interval '1 hour' AS hora_utc, "
         "count(*) FILTER (WHERE status = %s) AS arquivos, max(concluido_em) AS ultima_entrada "
         "FROM controle_glm_rt WHERE data_hora_referencia < %s GROUP BY 1) "
-        "SELECT h.hora_utc, h.arquivos, c.arquivos AS contados, h.ultima_entrada FROM h "
-        "LEFT JOIN raios_glm_cobertura c ON c.hora_utc = h.hora_utc ORDER BY h.hora_utc",
+        "SELECT h.hora_utc, h.arquivos, c.arquivos AS contados, c.pontos_arquivos AS com_pontos, h.ultima_entrada "
+        "FROM h LEFT JOIN raios_glm_cobertura c ON c.hora_utc = h.hora_utc ORDER BY h.hora_utc",
         (CONCLUIDO, _em_utc(antes)))
     tabela = _horas_em_utc(tabela, ["hora_utc", "ultima_entrada"]).astype({"arquivos": int})
     tabela["contados"] = pd.to_numeric(tabela["contados"])
+    tabela["com_pontos"] = pd.to_numeric(tabela["com_pontos"])
     return tabela
 
 

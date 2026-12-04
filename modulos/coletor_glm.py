@@ -156,7 +156,8 @@ def _somar(total: ColetaDoGLM, coleta: ColetaDoGLM) -> None:
 
 def atender_pedidos(conexao: psycopg.Connection, agora=None) -> ColetaDoGLM:
     # Os dias da fila do painel, um por vez, até ela acabar ou dar MINUTOS_DOS_PEDIDOS. Cada dia
-    # termina contado: quando o painel vê "pronto", o mapa já tem o dia
+    # termina contado e com os pontos do estado copiados (os dele na frente dos que faltam): quando o
+    # painel vê "pronto", o mapa já tem o dia
     comeco = time.monotonic()
     total = ColetaDoGLM()
     while time.monotonic() - comeco < MINUTOS_DOS_PEDIDOS * 60:
@@ -166,13 +167,14 @@ def atender_pedidos(conexao: psycopg.Connection, agora=None) -> ColetaDoGLM:
             break
         print(f"📮 Pedido do painel: o dia {dia:%d/%m/%Y}", flush=True)
         coleta = coletar_dias(conexao, [dia], agora)
+        corrente = pd.Timestamp.now(tz="UTC") if agora is None else agora
+        coletor_raios.coletar(conexao, primeiro=[hora + UMA_HORA for hora in horas_do_dia(dia, corrente)])
         if coleta.falhas:
             banco.terminar_pedido_glm(conexao, dia, banco.FALHOU, f"{coleta.falhas} arquivos ou horas não vieram "
                                       "do bucket da NOAA")
         else:
             banco.terminar_pedido_glm(conexao, dia, banco.PRONTO, f"{coleta.arquivos} arquivos novos, "
                                       f"{coleta.flashes} flashes no círculo")
-        coletor_raios.coletar(conexao)
         _somar(total, coleta)
     return total
 

@@ -331,8 +331,13 @@ CREATE TABLE IF NOT EXISTS raios_glm_cobertura (
     arquivos    smallint NOT NULL,
     sem_arquivo smallint NOT NULL,
     flashes     integer NOT NULL,
-    contada_em  timestamptz NOT NULL DEFAULT now()
+    contada_em  timestamptz NOT NULL DEFAULT now(),
+    pontos          integer,
+    pontos_arquivos smallint
 );
+-- As duas colunas dos pontos (04/12/2026), para a tabela que já existia
+ALTER TABLE raios_glm_cobertura ADD COLUMN IF NOT EXISTS pontos integer;
+ALTER TABLE raios_glm_cobertura ADD COLUMN IF NOT EXISTS pontos_arquivos smallint;
 COMMENT ON TABLE raios_glm_cobertura IS
     'Quantos dos 180 arquivos de 20 s de cada hora já estavam na contagem: separa a hora sem raio da '
     'hora que ainda não foi processada. Uma linha por hora que tem algum arquivo no controle.';
@@ -341,6 +346,27 @@ COMMENT ON COLUMN raios_glm_cobertura.sem_arquivo IS
     'Os arquivos que a NOAA não publicou (status ENCERRADO_SEM_CENA): a hora está completa quando '
     'arquivos + sem_arquivo = 180.';
 COMMENT ON COLUMN raios_glm_cobertura.flashes IS 'O total de flashes da hora na caixa.';
+COMMENT ON COLUMN raios_glm_cobertura.pontos IS
+    'Os flashes da hora dentro do estado guardados um a um em raios_glm_pontos. Vazio enquanto não foram '
+    'copiados; na hora velha cujos flashes já saíram da glm_rt, até o dia ser buscado de novo.';
+COMMENT ON COLUMN raios_glm_cobertura.pontos_arquivos IS
+    'Os arquivos processados que estavam no controle quando os pontos da hora foram copiados: com mais '
+    'arquivos depois, eles são copiados de novo, e a limpeza dos 30 dias só apaga a hora coberta.';
+
+CREATE TABLE IF NOT EXISTS raios_glm_pontos (
+    hora_utc  timestamptz NOT NULL,
+    momento   timestamptz NOT NULL,
+    longitude real NOT NULL,
+    latitude  real NOT NULL
+);
+CREATE INDEX IF NOT EXISTS raios_glm_pontos_hora ON raios_glm_pontos (hora_utc);
+COMMENT ON TABLE raios_glm_pontos IS
+    'Os flashes do GLM dentro do estado, um a um e para sempre (decisão de 04/12/2026): o mapa de pontos do '
+    'Período na página Raios. O coletor dos raios os copia da glm_rt ao contar cada hora; a glm_rt guarda só '
+    '30 dias, e o círculo de 1.500 km inteiro.';
+COMMENT ON COLUMN raios_glm_pontos.hora_utc IS
+    'A hora do arquivo de 20 s do flash, pelo fim dela, como na contagem: a de 13:00 a 14:00 UTC é a das 14:00.';
+COMMENT ON COLUMN raios_glm_pontos.momento IS 'O horário do flash (o time_utc da glm_rt).';
 
 CREATE TABLE IF NOT EXISTS raios_glm_coleta (
     id                 smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),

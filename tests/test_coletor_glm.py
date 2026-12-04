@@ -108,7 +108,7 @@ def bucket(monkeypatch):
 def nossa(conexao, monkeypatch):
     monkeypatch.setattr(config, "FONTE_GLM", "nossa")
     conexao.execute("TRUNCATE controle_glm_rt, glm_rt, raios_glm_hora, raios_glm_cobertura, raios_glm_coleta, "
-                    "pedidos_glm")
+                    "pedidos_glm, raios_glm_pontos")
     conexao.commit()
     return conexao
 
@@ -398,13 +398,21 @@ def test_os_pedidos_vem_com_os_outros_dias_do_mesmo_clique(nossa):
     assert list(banco.pedidos_glm(nossa, [um], com_os_lotes=True)["dia"]) == [um]
 
 
-def test_a_busca_dos_pedidos_traz_o_dia_e_o_conta(nossa, bucket, capsys):
+def test_a_busca_dos_pedidos_traz_o_dia_e_o_conta(nossa, bucket, capsys, monkeypatch):
     bucket.publicar(MEIA_NOITE, [CAMPO_GRANDE, CAMPO_GRANDE])
     bucket.publicar(MEIA_NOITE + timedelta(seconds=20), [CAMPO_GRANDE])
     banco.pedir_dias_glm(nossa, [DIA_PEDIDO])
+    terminar, no_fim = banco.terminar_pedido_glm, []
 
+    def terminando(conexao, dia, situacao, mensagem=None):
+        # Quando o pedido fica pronto, a hora já tem os pontos do estado
+        no_fim.append(conexao.execute("SELECT count(*) FROM raios_glm_pontos").fetchone()[0])
+        terminar(conexao, dia, situacao, mensagem)
+
+    monkeypatch.setattr(banco, "terminar_pedido_glm", terminando)
     coleta = coletor_glm.atender_pedidos(nossa, DEPOIS)
 
+    assert no_fim == [3]
     assert coleta.arquivos == 2 and coleta.flashes == 3
     pedido = banco.pedidos_glm(nossa, [DIA_PEDIDO]).iloc[0]
     assert pedido["situacao"] == banco.PRONTO and pedido["mensagem"] == "2 arquivos novos, 3 flashes no círculo"
