@@ -329,6 +329,7 @@ def test_a_ficha_traz_as_medidas_interpoladas_no_local_antes_das_estacoes():
     local = texto[texto.index("No local do relato"):texto.index("Estação do INMET mais próxima")]
     assert "24,6 °C" in local and "81 %" in local and "19 km/h" in local and "1,2 mm" in local
     assert "18,5 mm" in local
+    assert "na chuva, também os pluviômetros do CEMADEN e as telemétricas da ANA" in local
     assert texto.index("No local do relato") < texto.index("Estação do INMET mais próxima")
 
 

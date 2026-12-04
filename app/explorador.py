@@ -6041,7 +6041,8 @@ PROPORCAO_DO_MAPA_DE_CAMADAS = [0.82, 0.18]
 PROPORCAO_DOS_CONTROLES = [1.3, 1, 1.3, 0.9, 0.9]
 ALTURA_DO_MAPA_DE_CAMADAS = 1008
 LEGENDA_DAS_ESTACOES = [("rgb({}, {}, {})".format(*interativo.COR_DA_ESTACAO[:3]), "Estação do INMET"),
-                        ("rgb({}, {}, {})".format(*interativo.COR_DO_CEMADEN), "Pluviômetro do CEMADEN")]
+                        ("rgb({}, {}, {})".format(*interativo.COR_DO_CEMADEN), "Pluviômetro do CEMADEN"),
+                        ("rgb({}, {}, {})".format(*interativo.COR_DA_ANA), "Telemétrica da ANA")]
 # A linha do tempo com play, como as da página Raios (pedido de 04/12/2026): os 30 dias até a data e
 # hora escolhidas, ou até agora (camadas.quadros_da_linha_do_tempo). Cada quadro mostra a janela de
 # tempo inteira terminando nele, e o passo é de quanto a linha anda. As leituras dos 30 dias vêm de uma
@@ -6073,7 +6074,9 @@ def carga_das_camadas(fim_da_linha: pd.Timestamp, rotulo: str) -> tuple[datetime
 
 def chuva_das_camadas(rotulo: str, hora: pd.Timestamp, carga: tuple[datetime, datetime]) -> dict | None:
     # A chuva da janela até a última hora com leitura do INMET (a da hora cheia de agora pode ainda
-    # não ter chegado): as estações do estado, as vizinhas e os pluviômetros do CEMADEN, sem as que a
+    # não ter chegado): as estações do estado, as vizinhas, os pluviômetros do CEMADEN e as
+    # telemétricas da ANA (pedido de 04/12/2026, como na página Chuva: as do estado, com o CEMADEN, são
+    # "as outras redes", e as dos vizinhos seguram a borda com as vizinhas do INMET), sem as que a
     # equipe retirou dos mapas de chuva e, nas janelas de 96 h e 30 dias, sem as que a regra da chuva
     # tira (`automaticas`, com o motivo). As leituras vêm da `carga` (carga_das_camadas), com cache, e
     # a janela é recortada dela
@@ -6089,17 +6092,20 @@ def chuva_das_camadas(rotulo: str, hora: pd.Timestamp, carga: tuple[datetime, da
     apoio_da_carga, _ = carregar_leituras(tuple(vizinhas["CD_ESTACAO"]), tuple(vizinhas["Estação"]), *carga, uf,
                                           "Consultando a chuva das estações vizinhas")
     apoio = coleta.no_trecho(apoio_da_carga, desde, fim)
-    do_cemaden = coleta.no_trecho(carregar_chuva_cemaden(*carga, uf), desde, fim)
+    ana_do_estado, ana_vizinhas = (coleta.no_trecho(dados, desde, fim) for dados in carregar_chuva_ana(*carga, uf))
+    das_redes = juntas(coleta.no_trecho(carregar_chuva_cemaden(*carga, uf), desde, fim), ana_do_estado)
+    apoio_da_chuva = juntas(apoio, ana_vizinhas)
     ate = leituras.loc[leituras[chuva_calc.COLUNA].notna(), "dt_local"].max()
     comeco, _ = chuva_calc.janela(ate, rotulo)
-    automaticas = (chuva_calc.invalidas([pd.concat([leituras, apoio], ignore_index=True), do_cemaden], comeco, ate,
-                                        coordenadas_dos_mapas(uf))
+    automaticas = (chuva_calc.invalidas([pd.concat([leituras, apoio_da_chuva], ignore_index=True), das_redes], comeco,
+                                        ate, coordenadas_dos_mapas(uf))
                    if chuva_calc.validada(rotulo) else {})
     fora = retiradas_da_variavel("Chuva") | set(automaticas)
-    do_inmet, do_apoio, valores_cemaden = (retiradas.retirar(chuva_calc.acumulado(dados, ate, rotulo), fora)
-                                           for dados in (leituras, apoio, do_cemaden))
-    # As leituras inteiras ficam para as outras camadas (as variáveis e o risco), na mesma janela
-    return {"do_inmet": do_inmet, "apoio": do_apoio, "cemaden": valores_cemaden, "comeco": comeco, "ate": ate,
+    do_inmet, do_apoio, valores_das_redes = (retiradas.retirar(chuva_calc.acumulado(dados, ate, rotulo), fora)
+                                             for dados in (leituras, apoio_da_chuva, das_redes))
+    # As leituras inteiras do INMET ficam para as outras camadas (as variáveis e o risco), na mesma
+    # janela: a ANA só tem a chuva
+    return {"do_inmet": do_inmet, "apoio": do_apoio, "redes": valores_das_redes, "comeco": comeco, "ate": ate,
             "horas": chuva_calc.horas_da_janela(ate, rotulo), "fora": fora, "automaticas": automaticas,
             "leituras": leituras,
             "leituras_apoio": apoio, "estacoes": estacoes, "vizinhas": vizinhas}
@@ -6211,18 +6217,19 @@ GRANDEZA_DA_MEDIDA = {"temperatura": "Temperatura", "umidade": "Umidade", "rajad
 
 def interpolado_no_ponto(lon: float, lat: float, hora: pd.Timestamp, inicio: datetime, fim: datetime,
                          estacoes: pd.DataFrame, cadastro_cemaden: pd.DataFrame, fora: dict[str, tuple]) -> dict:
-    # As estações do estado e as vizinhas (`estacoes`) e os pluviômetros do CEMADEN, com a temperatura,
-    # a umidade e a rajada da leitura mais recente até a `hora` que já chegou da maioria das estações
+    # As estações do estado e as vizinhas (`estacoes`), os pluviômetros do CEMADEN e as telemétricas da
+    # ANA (as do estado e as dos vizinhos, só com a chuva), com a temperatura, a umidade e a rajada da
+    # leitura mais recente até a `hora` que já chegou da maioria das estações
     # (servicos.hora_das_medidas) e a chuva na hora e nas 24 h até a `hora`, interpoladas no ponto
     # (servicos.no_local). Cada medida sai sem as estações da lista da grandeza dela em `fora`
     uf = config.UF
     fuso = config.recorte_de(uf).fuso
     leituras, _ = coleta.varias(tuple(estacoes["CD_ESTACAO"]), tuple(estacoes["Estação"]), inicio, fim, fuso=fuso)
-    do_cemaden = carregar_chuva_cemaden(inicio, fim, uf)
+    das_redes = juntas(carregar_chuva_cemaden(inicio, fim, uf), *carregar_chuva_ana(inicio, fim, uf))
     tabela = pd.DataFrame({"chuva_hora": pd.concat([chuva_calc.acumulado(dados, hora, "1 h")
-                                                    for dados in (leituras, do_cemaden)]),
+                                                    for dados in (leituras, das_redes)]),
                            "chuva_24h": pd.concat([chuva_calc.acumulado(dados, hora, "24 h")
-                                                   for dados in (leituras, do_cemaden)])})
+                                                   for dados in (leituras, das_redes)])})
     leitura = servicos.hora_das_medidas(leituras, hora)
     if leitura is not None:
         na_hora = leituras[leituras["dt_local"] == leitura].groupby("Estação").first()
@@ -6232,7 +6239,8 @@ def interpolado_no_ponto(lon: float, lat: float, hora: pd.Timestamp, inicio: dat
                 tabela = tabela.join((na_hora[original] * fator).rename(coluna), how="outer")
     for coluna in tabela.columns:
         tabela.loc[tabela.index.isin(fora.get(GRANDEZA_DA_MEDIDA[coluna], ())), coluna] = np.nan
-    cadastro = pd.concat([estacoes, cadastro_cemaden], ignore_index=True).drop_duplicates("Estação")
+    cadastro = (pd.concat([estacoes, cadastro_cemaden, estacoes_da_ana(uf)], ignore_index=True)
+                .drop_duplicates("Estação"))
     pontos = (cadastro.set_index("Estação")[["VL_LONGITUDE", "VL_LATITUDE"]].astype(float)
               .rename(columns={"VL_LONGITUDE": "Longitude", "VL_LATITUDE": "Latitude"}).join(tabela, how="inner"))
     oeste, leste, sul, norte = config.recorte_de(uf).limites
@@ -6264,7 +6272,7 @@ def quadro_do_imovel_nas_camadas(imovel: car.Imovel, chuva: dict | None, legenda
     if chuva is None:
         st.info(f"**{imovel.titulo}**: sem chuva do INMET na janela, não há o que somar no imóvel.")
         return
-    valores = pd.concat([chuva["do_inmet"], chuva["cemaden"]]).dropna()
+    valores = pd.concat([chuva["do_inmet"], chuva["redes"]]).dropna()
     if len(valores) < config.MIN_ESTACOES_INTERPOLACAO:
         return
     celulas = celulas_do_ponto(valores, chuva["apoio"], "Chuva acumulada", quando, uf, nome=legenda)
@@ -6373,7 +6381,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     automaticas = chuva["automaticas"] if chuva is not None else {}
     with lugar_da_gaveta:
         gaveta_das_retiradas("camadas", GRANDEZAS_DAS_CAMADAS, carregar_estacoes(uf), estacoes_vizinhas(uf),
-                             estacoes_do_cemaden(uf), automaticas, REGRA_DA_CHUVA_NO_CICOE)
+                             estacoes_do_cemaden(uf), automaticas, REGRA_DA_CHUVA_NO_CICOE,
+                             cadastro_ana=estacoes_da_ana(uf), sem_pluviometro=ana_sem_pluviometro(uf))
     ate = chuva["ate"] if chuva is not None else hora
     comeco, _ = chuva_calc.janela(ate, rotulo)
     quando = f"{comeco:%d/%m %H:%M} a {ate:%d/%m %H:%M}"
@@ -6397,7 +6406,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                           "e os raios ficam vazios.")
 
     def da_chuva(opacidade: float) -> list[pdk.Layer]:
-        valores = pd.concat([chuva["do_inmet"], chuva["cemaden"]]).dropna()
+        valores = pd.concat([chuva["do_inmet"], chuva["redes"]]).dropna()
         if len(valores) < config.MIN_ESTACOES_INTERPOLACAO:
             avisos.append(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram a chuva em {quando}.")
             return []
@@ -6411,18 +6420,26 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         return [camadas.imagem(imagem, superficie.limites(recorte), id="chuva", opacidade=opacidade)]
 
     def das_estacoes(opacidade: float) -> list[pdk.Layer]:
-        do_inmet, do_cemaden = chuva["do_inmet"], chuva["cemaden"]
+        # As do INMET, os pluviômetros do CEMADEN em laranja e as telemétricas da ANA em roxo, como na
+        # página Chuva
+        do_inmet, das_redes = chuva["do_inmet"], chuva["redes"]
         pontos = interativo.pontos_de_valores(_com_coordenadas(do_inmet, produto.nome, uf), produto.nome,
                                               legenda_da_chuva, produto.unidade, produto.decimais)
-        pontos_cemaden = interativo.pontos_do_cemaden(_com_coordenadas(do_cemaden, produto.nome, uf), produto.nome,
-                                                      legenda_da_chuva, produto.unidade, produto.decimais)
-        pontos, pontos_cemaden = com_o_maior_do_grupo((pontos, do_inmet), (pontos_cemaden, do_cemaden))
+        pontos_cemaden, pontos_ana = (
+            nos_pontos(_com_coordenadas(da_rede(das_redes, rede), produto.nome, uf), produto.nome, legenda_da_chuva,
+                       produto.unidade, produto.decimais)
+            for nos_pontos, rede in ((interativo.pontos_do_cemaden, "CEMADEN"), (interativo.pontos_da_ana, "ANA")))
+        pontos, pontos_cemaden, pontos_ana = com_o_maior_do_grupo((pontos, do_inmet), (pontos_cemaden, das_redes),
+                                                                  (pontos_ana, das_redes))
         # O número só onde choveu: com os raios por cima, os zeros encheriam o mapa (como no protótipo)
-        escritas = pd.concat([pontos, pontos_cemaden], ignore_index=True)
-        choveu = escritas["Estação"].map(pd.concat([do_inmet, do_cemaden])).fillna(0).to_numpy(dtype=float) > 0
+        escritas = pd.concat([pontos, pontos_cemaden, pontos_ana], ignore_index=True)
+        choveu = escritas["Estação"].map(pd.concat([do_inmet, das_redes])).fillna(0).to_numpy(dtype=float) > 0
         legendas["estacoes_chuva"] = camadas.legenda(LEGENDA_DAS_ESTACOES, "Estações")
-        return [camadas.estacoes(pontos, opacidade=opacidade),
-                *([camadas.pluviometros(pontos_cemaden, opacidade=opacidade)] if not pontos_cemaden.empty else []),
+        redes = [camadas.pluviometros(tabela, id=id, cor=cor, opacidade=opacidade)
+                 for tabela, id, cor in ((pontos_cemaden, "cemaden", interativo.COR_DO_CEMADEN),
+                                         (pontos_ana, "ana", interativo.COR_DA_ANA))
+                 if not tabela.empty]
+        return [camadas.estacoes(pontos, opacidade=opacidade), *redes,
                 *camadas.rotulos_dos_valores(escritas[choveu], opacidade=opacidade)]
 
     def na_janela(dados: pd.DataFrame) -> pd.DataFrame:
@@ -6486,7 +6503,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         # chuva primeiro), pela mesma conta e pelas mesmas estações da superfície dela
         tabelas = []
         if "chuva" in ligadas:
-            valores = pd.concat([chuva["do_inmet"], chuva["cemaden"]]).dropna()
+            valores = pd.concat([chuva["do_inmet"], chuva["redes"]]).dropna()
             if len(valores) >= config.MIN_ESTACOES_INTERPOLACAO:
                 tabelas.append(celulas_do_ponto(valores, chuva["apoio"], produto.nome, quando, uf,
                                                 nome=legenda_da_chuva))
