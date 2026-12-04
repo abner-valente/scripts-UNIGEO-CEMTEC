@@ -4,7 +4,8 @@
   círculo de 1.500 km de Campo Grande, os de dentro do estado vão um a um e os de fora em
   quadradinhos de 0,1°: um ponto por flash pesaria ~10 a 25 MB por minuto no navegador;
 - **Período** (até 04/12/2026, Densidade): os flashes de MS hora a hora, um a um, com a cor do
-  quarto da hora em que caíram (os pontos que o coletor guarda para sempre), e os flashes do
+  quarto da hora em que caíram (os pontos que o coletor guarda para sempre), com um play que anda
+  de hora em hora ou de 10 em 10 minutos, e os flashes do
   período por km², nas células de 0,1° que o coletor conta. O dia que falta pode ser pedido dali:
   o coletor o busca no bucket da NOAA.
 
@@ -97,6 +98,22 @@ def pontos_por_quarto(flashes: pd.DataFrame, hora: datetime, fuso) -> pd.DataFra
     pontos["titulo"] = [f"Flash às {momento:%H:%M:%S}" for momento in locais]
     pontos["detalhe"] = [f"{momento:%d/%m/%Y}" for momento in locais]
     return pontos.drop(columns=["hora_utc"])
+
+
+def paradas_do_play(comecos: list, minutos: int) -> list[pd.Timestamp]:
+    # O começo de cada quadro da linha do tempo dos pontos: as horas, ou cada `minutos` dentro delas
+    return [comeco + pd.Timedelta(minutes=m) for comeco in comecos for m in range(0, 60, minutos)]
+
+
+def flashes_do_trecho(flashes: pd.DataFrame, comeco, minutos: int) -> pd.DataFrame:
+    # Os flashes de uma hora (ler_pontos_de_raios) que caíram no trecho de `minutos` que começa em
+    # `comeco`, pelo minuto da hora: o que começou antes do primeiro arquivo da hora fica no primeiro
+    # trecho, e o último vai até o fim da hora
+    comeco = pd.Timestamp(comeco)
+    inicio_da_hora = comeco.floor("h")
+    desde = ((flashes["hora_utc"] - inicio_da_hora.tz_convert("UTC")).dt.total_seconds() / 60).clip(lower=0)
+    primeiro = (comeco - inicio_da_hora).total_seconds() / 60
+    return flashes[(desde >= primeiro) & ((desde < primeiro + minutos) | (primeiro + minutos >= 60))]
 
 
 def horas_do_periodo(inicio: datetime, fim: datetime, fuso) -> list[pd.Timestamp]:

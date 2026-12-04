@@ -5409,6 +5409,7 @@ def periodo_de_raios(uf: str, recorte: config.Recorte) -> None:
     if mapa == MAPAS_DO_PERIODO[0]:
         pontos_do_periodo(uf, recorte, inicio, fim, cobertura, agora)
         return
+    st.session_state[TOCANDO_OS_RAIOS] = False
     if mapa == MAPAS_DO_PERIODO[1]:
         camada = camadas.quadradinhos(raios.celulas_do_mapa(por_celula), "celulas")
         st.pydeck_chart(mapa_dos_raios(uf, [camada], por_cima=False), key="mapa_raios_densidade", height=ALTURA_MAPA)
@@ -5429,16 +5430,94 @@ def periodo_de_raios(uf: str, recorte: config.Recorte) -> None:
                          geotiff_dos_raios(por_celula, uf, quando))
 
 
+# O play da linha do tempo dos pontos (pedido de 04/12/2026): tocando, o quadro se refaz sozinho a
+# cada tantos segundos e anda um passo, de 1 h (os pontos da hora, com a cor do quarto dela) ou de
+# 10 min (só os flashes daqueles 10 minutos). Ligar e desligar refaz a página inteira: é quando o
+# Streamlit liga ou desliga o "rodar sozinho" de um fragmento (o navegador zera os timers a cada
+# página inteira). Fora dos Pontos (Agora, Densidade, Boletim ou outra página), o play para
+PASSOS_DO_PLAY = {"1 h": 60, "10 min": 10}
+# Abaixo de ~0,6 s por quadro o servidor não acompanha: em 0,2 s, saía ~1 quadro por segundo, e
+# alguns fora de ordem (medido em 17/11/2026, o dia mais cheio, no painel de teste)
+RITMOS_DO_PLAY = {"1 h": {"Lento": 3.0, "Normal": 2.0, "Rápido": 1.0},
+                  "10 min": {"Lento": 1.0, "Normal": 0.8, "Rápido": 0.6}}
+COR_DOS_10_MIN = "#fff200"
+TOCANDO_OS_RAIOS = "raios_tocando"
+HORA_MOSTRADA_DOS_RAIOS = "raios_hora_mostrada"
+QUANDO_DOS_RAIOS = "quando_raios_periodo"
+RITMO_DOS_RAIOS = "ritmo_raios"
+PASSO_DOS_RAIOS = "passo_raios"
+
+
 def pontos_do_periodo(uf: str, recorte: config.Recorte, inicio: datetime, fim: datetime, cobertura: pd.DataFrame,
                       agora: datetime) -> None:
     # Os flashes de dentro do estado hora a hora, um a um, com a cor do quarto da hora em que caíram
-    # (pedido de 04/12/2026): a linha do tempo é a dos Mapas do observado
+    # (pedido de 04/12/2026): a linha do tempo é a dos Mapas do observado, com o play
     comecos = raios.horas_do_periodo(inicio, fim, recorte.fuso)
-    comeco = comecos[0] if len(comecos) == 1 else linha_do_tempo(
-        "Quando", comecos, "quando_raios_periodo",
-        lambda marca: f"{marca:%d/%m %H:%M} às {marca + timedelta(hours=1):%H:%M}")
-    hora = (comeco + pd.Timedelta(hours=1)).tz_convert("UTC")
-    rotulo = f"{comeco:%d/%m/%Y}, das {comeco:%H:%M} às {comeco + timedelta(hours=1):%H:%M}"
+    passo = st.session_state.get(PASSO_DOS_RAIOS) or "1 h"
+    paradas = raios.paradas_do_play(comecos, PASSOS_DO_PLAY[passo])
+    tocando = bool(st.session_state.get(TOCANDO_OS_RAIOS)) and len(paradas) > 1
+    ritmo = st.session_state.get(RITMO_DOS_RAIOS) or "Normal"
+    quadro = st.fragment(quadro_dos_pontos, run_every=RITMOS_DO_PLAY[passo][ritmo] if tocando else None)
+    quadro(uf, recorte, paradas, passo, cobertura, agora, tocando, ritmo)
+
+
+def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str) -> pd.Timestamp:
+    # O passo ou a velocidade mudaram: a página inteira, para refazer as paradas e o ritmo do play
+    if ((st.session_state.get(PASSO_DOS_RAIOS) or "1 h") != passo
+            or (tocando and (st.session_state.get(RITMO_DOS_RAIOS) or "Normal") != ritmo)):
+        st.rerun()
+    if len(paradas) == 1:
+        return paradas[0]
+    atual = st.session_state.get(QUANDO_DOS_RAIOS)
+    if atual not in paradas:
+        # Do passo de 10 min para o de 1 h, a hora em que estava; sem ela, o fim
+        antes = [parada for parada in paradas if isinstance(atual, pd.Timestamp) and parada <= atual]
+        atual = antes[-1] if antes else paradas[-1]
+    # Sempre pela Session State: com as paradas novas (outro passo), o Streamlit trata a linha do tempo
+    # como outra e, sem isto, ela voltaria para o começo
+    st.session_state[QUANDO_DOS_RAIOS] = atual
+    # O quadro que veio sozinho, e não de um clique no play ou na linha do tempo, anda um passo; no
+    # fim, o play para
+    sozinho = (not st.session_state.get("play_raios")
+               and st.session_state[QUANDO_DOS_RAIOS] == st.session_state.get(HORA_MOSTRADA_DOS_RAIOS))
+    if tocando and sozinho:
+        seguinte = paradas.index(st.session_state[QUANDO_DOS_RAIOS]) + 1
+        if seguinte < len(paradas):
+            st.session_state[QUANDO_DOS_RAIOS] = paradas[seguinte]
+        else:
+            st.session_state[TOCANDO_OS_RAIOS] = False
+            st.rerun()
+    botao, deslizante, de_quanto, velocidade = st.columns([1, 11, 2, 2], vertical_alignment="bottom")
+    if botao.button("", icon=":material/pause:" if tocando else ":material/play_arrow:", key="play_raios",
+                    help="Pausar" if tocando else "Tocar, um passo atrás do outro (do começo, se estiver no fim)"):
+        if not tocando and st.session_state[QUANDO_DOS_RAIOS] == paradas[-1]:
+            st.session_state[QUANDO_DOS_RAIOS] = paradas[0]
+        st.session_state[TOCANDO_OS_RAIOS] = not tocando
+        st.rerun()
+    de_quanto.selectbox("Passo", list(PASSOS_DO_PLAY), key=PASSO_DOS_RAIOS,
+                        help="1 h: os flashes da hora, com a cor do quarto dela. 10 min: só os flashes daqueles 10 "
+                             "minutos, numa cor só.")
+    ritmos = RITMOS_DO_PLAY[passo]
+    velocidade.selectbox("Velocidade", list(ritmos), index=list(ritmos).index("Normal"), key=RITMO_DOS_RAIOS,
+                         help="; ".join(f"{nome}: um passo a cada {segundos:g} s".replace(".", ",")
+                                        for nome, segundos in ritmos.items()) + ".")
+    minutos = PASSOS_DO_PLAY[passo]
+    with deslizante:
+        st.html(_estilo_da_linha_do_tempo(QUANDO_DOS_RAIOS, variaveis.marcas_dos_dias(paradas)))
+        comeco = st.select_slider(
+            "Quando", options=paradas, key=QUANDO_DOS_RAIOS,
+            format_func=lambda marca: f"{marca:%d/%m %H:%M} às {marca + timedelta(minutes=minutos):%H:%M}")
+    st.session_state[HORA_MOSTRADA_DOS_RAIOS] = comeco
+    return comeco
+
+
+def quadro_dos_pontos(uf: str, recorte: config.Recorte, paradas: list, passo: str, cobertura: pd.DataFrame,
+                      agora: datetime, tocando: bool, ritmo: str) -> None:
+    comeco = linha_do_tempo_com_play(paradas, passo, tocando, ritmo)
+    minutos = PASSOS_DO_PLAY[passo]
+    inicio_da_hora = comeco.floor("h")
+    hora = (inicio_da_hora + pd.Timedelta(hours=1)).tz_convert("UTC")
+    rotulo = f"{comeco:%d/%m/%Y}, das {comeco:%H:%M} às {comeco + timedelta(minutes=minutos):%H:%M}"
     linha = cobertura[cobertura["hora_utc"] == hora]
     copiados = float(linha["pontos"].iloc[0]) if not linha.empty else math.nan
     if math.isnan(copiados):
@@ -5456,19 +5535,26 @@ def pontos_do_periodo(uf: str, recorte: config.Recorte, inicio: datetime, fim: d
     except fonte.ErroFonte as erro:
         st.error(f"Não foi possível ler os pontos dos raios no banco ({erro}).")
         return
+    if minutos < 60:
+        flashes = raios.flashes_do_trecho(flashes, comeco, minutos)
     sobra = max(len(flashes) - raios.LIMITE_DE_PONTOS, 0)
     pontos = raios.pontos_por_quarto(flashes.iloc[sobra:], hora, recorte.fuso)
+    if minutos < 60:
+        pontos["cor"] = [interativo.rgba(COR_DOS_10_MIN)] * len(pontos)
+        legenda = camadas.legenda([(COR_DOS_10_MIN, "flashes dos 10 min")], "10 min", sobre_o_mapa=True)
+    else:
+        legenda = camadas.legenda(raios.rotulos_dos_quartos(), raios.LEGENDA_DOS_QUARTOS, sobre_o_mapa=True)
     st.pydeck_chart(mapa_dos_raios(uf, camadas.flashes_por_tempo(pontos), por_cima=True), key="mapa_raios_pontos",
                     height=ALTURA_MAPA)
-    escala_no_mapa("escala_raios_pontos",
-                   camadas.legenda(raios.rotulos_dos_quartos(), raios.LEGENDA_DOS_QUARTOS, sobre_o_mapa=True))
+    escala_no_mapa("escala_raios_pontos", legenda)
     chegando = hora > pd.Timestamp(agora).floor("h")
-    st.caption(f"{inteiro_br(len(flashes))} flashes em {uf} em {rotulo} (horário de {uf}), um a um, com a cor do quarto "
-               "da hora em que caíram: o mais novo por cima"
+    cores = ("com a cor do quarto da hora em que caíram: o mais novo por cima" if minutos == 60 else
+             "o mais novo por cima")
+    st.caption(f"{inteiro_br(len(flashes))} flashes em {uf} em {rotulo} (horário de {uf}), um a um, {cores}"
                + (f". Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)}, ficam os {inteiro_br(raios.LIMITE_DE_PONTOS)} "
                   "mais novos" if sobra else "")
                + (". A hora ainda está chegando" if chegando else "")
-               + ". **Passe o mouse** num flash para ver a hora; a linha do tempo anda de hora em hora.")
+               + f". **Passe o mouse** num flash para ver a hora; o ▶ toca de {passo} em {passo}.")
 
 
 def _dias_br(dias) -> str:
@@ -5618,6 +5704,7 @@ def pagina_raios() -> None:
     vista = st.segmented_control("Ver", VISTAS_DOS_RAIOS, default=VISTAS_DOS_RAIOS[0], key="vista_raios",
                                  label_visibility="collapsed") or VISTAS_DOS_RAIOS[0]
     if vista == VISTAS_DOS_RAIOS[0]:
+        st.session_state[TOCANDO_OS_RAIOS] = False
         raios_agora(uf, recorte)
     else:
         periodo_de_raios(uf, recorte)
@@ -6419,6 +6506,8 @@ pagina = st.navigation({
 # Os avisos dos dias de raios que terminaram enquanto a página Raios recarregava inteira
 for _texto, _icone in st.session_state.pop(AVISOS_DOS_RAIOS, []):
     st.toast(_texto, icon=_icone, duration="long")
+if getattr(pagina, "url_path", "") != "raios":
+    st.session_state[TOCANDO_OS_RAIOS] = False     # o play dos raios não volta tocando
 pagina.run()
 # Embaixo da página, onde o trecho vazio não empurra nada; só para quem tem dia na fila
 if st.session_state.get(PEDIDOS_DA_SESSAO):

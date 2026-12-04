@@ -182,6 +182,29 @@ def test_os_pontos_pelo_quarto_da_hora():
                                            ("#ff2a00", "hh:30 a hh:45"), ("#a3007d", "hh:45 a hh:59")]
 
 
+def test_as_paradas_do_play():
+    comecos = [pd.Timestamp("2026-12-02 00:00", tz=config.FUSO_MS), pd.Timestamp("2026-12-02 01:00", tz=config.FUSO_MS)]
+    assert raios.paradas_do_play(comecos, 60) == comecos
+    paradas = raios.paradas_do_play(comecos, 10)
+    assert len(paradas) == 12 and [f"{p:%H:%M}" for p in paradas[4:8]] == ["00:40", "00:50", "01:00", "01:10"]
+
+
+def test_os_flashes_do_trecho_de_10_min():
+    # A hora de 14:00 às 15:00 de MS, que termina às 19:00 UTC
+    momentos = ["17:59:58", "18:05:00", "18:10:00", "18:19:59", "18:55:00", "19:00:02"]
+    flashes = pd.DataFrame({"hora_utc": pd.to_datetime([f"2026-12-03 {m}" for m in momentos], utc=True),
+                            "longitude": -54.0, "latitude": list(range(6))})
+    trecho = lambda texto: list(raios.flashes_do_trecho(
+        flashes, pd.Timestamp(f"2026-12-03 {texto}", tz=config.FUSO_MS), 10)["latitude"])
+    # O que começou antes do primeiro arquivo fica no primeiro trecho; o último vai até o fim da hora
+    assert trecho("14:00") == [0, 1]
+    assert trecho("14:10") == [2, 3]
+    assert trecho("14:30") == []
+    assert trecho("14:50") == [4, 5]
+    assert list(raios.flashes_do_trecho(flashes, pd.Timestamp("2026-12-03 14:00", tz=config.FUSO_MS), 60)[
+        "latitude"]) == list(range(6))
+
+
 def test_as_horas_do_periodo():
     inicio, fim = pd.Timestamp("2026-12-02 04:00", tz="UTC"), pd.Timestamp("2026-12-02 07:00", tz="UTC")
     horas = raios.horas_do_periodo(inicio, fim, config.FUSO_MS)
