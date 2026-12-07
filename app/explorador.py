@@ -5990,7 +5990,7 @@ SITUACOES_DOS_RIOS = ("Agora", "No fim do período")
 # O "Agora" lê para trás o bastante para a estação com a última leitura de até 6 h atrás ainda ter a
 # de 24 h antes dela: a leitura mais nova no banco tem horas (em 02/12/2026, às 15:10 de MS, era a
 # das 12:00), e com 27 h para trás 14 estações ficavam sem a variação
-AGORA_DOS_RIOS = rios.VARIACAO + rios.RECENTE + rios.FOLGA_DA_VARIACAO
+AGORA_DOS_RIOS = rios.PARA_TRAS
 # Nos gráficos, no máximo estas estações juntas: mais que isso, as linhas viram um novelo
 ESTACOES_NOS_RIOS = 8
 SOBRE_OS_RIOS = (f"A cota (cm) e a vazão (m³/s) das estações fluviométricas telemétricas da ANA, em {config.NOME_UF} e "
@@ -6020,10 +6020,10 @@ def carregar_rios(inicio: datetime, fim: datetime) -> pd.DataFrame:
         return pd.DataFrame(columns=rios.COLUNAS_DAS_LEITURAS)
 
 
-def legenda_dos_rios(contagem: dict[str, int]) -> str:
+def legenda_dos_rios(contagem: dict[str, int], titulo: str = "A cota em 24 h", sobre_o_mapa: bool = True) -> str:
     itens = [("rgb({}, {}, {})".format(*rios.CORES[nome]), f"{nome} ({quantas})")
              for nome, quantas in contagem.items() if quantas]
-    return camadas.legenda(itens, "A cota em 24 h", sobre_o_mapa=True)
+    return camadas.legenda(itens, titulo, sobre_o_mapa=sobre_o_mapa)
 
 
 def mapa_dos_rios(pontos: pd.DataFrame, uf: str, recorte: config.Recorte) -> pdk.Deck:
@@ -6156,6 +6156,9 @@ VARIAVEIS_DAS_CAMADAS = {"temperatura_maxima": "Temperatura máxima", "umidade_m
 # num lado, para não se cobrirem com as da chuva (em cima) quando várias estão ligadas
 ESTACOES_DAS_VARIAVEIS = {f"estacoes_{chave}": chave for chave in VARIAVEIS_DAS_CAMADAS}
 LADO_DO_VALOR = {"temperatura_maxima": [0, 18], "umidade_minima": [-40, 0], "rajada_maxima": [40, 0]}
+# A variação da cota em 24 h, embaixo da fluviométrica: em cima fica a chuva, e há fluviométrica a 1 km
+# de estação (em Aquidauana, em Porto Murtinho)
+LADO_DOS_RIOS = [0, 18]
 # As camadas que precisam das leituras das estações na janela
 DAS_LEITURAS = {"chuva", "estacoes_chuva", "risco_de_fogo", *VARIAVEIS_DAS_CAMADAS, *ESTACOES_DAS_VARIAVEIS}
 GRANDEZAS_DAS_CAMADAS = ["Chuva", "Temperatura", "Umidade", "Vento", "Risco de Fogo"]
@@ -6196,6 +6199,14 @@ def carga_das_camadas(fim_da_linha: pd.Timestamp, rotulo: str) -> tuple[datetime
     fim = fim_da_linha.floor("h")
     comeco, _ = chuva_calc.janela(fim - timedelta(days=camadas.DIAS_DA_LINHA_DO_TEMPO), rotulo)
     return _em_utc(comeco - timedelta(hours=3)), _em_utc(fim)
+
+
+def carga_dos_rios(fim_da_linha: pd.Timestamp) -> tuple[datetime, datetime]:
+    # Os rios da linha do tempo inteira, de uma vez, como a chuva (carga_das_camadas): o que a situação
+    # do primeiro quadro precisa para trás dele até a hora cheia depois do último. Uns 2,4 s para as
+    # ~250 mil leituras (07/12/2026); a chave muda de hora em hora
+    fim = fim_da_linha.ceil("h")
+    return _em_utc(fim - timedelta(days=camadas.DIAS_DA_LINHA_DO_TEMPO) - AGORA_DOS_RIOS), _em_utc(fim)
 
 
 def chuva_das_camadas(rotulo: str, hora: pd.Timestamp, carga: tuple[datetime, datetime]) -> dict | None:
@@ -6483,8 +6494,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     with camadas_tela.popover(f"Camadas · {len(ligadas)} ligada{'' if len(ligadas) == 1 else 's'}",
                               icon=":material/layers:", width="stretch",
                               help="Liga e desliga as camadas do mapa; os limites do estado e dos municípios ficam "
-                                   "sempre. Os relatos, os raios e as estações ficam por cima das variáveis; entre as "
-                                   "variáveis, a de cima na lista fica por cima no mapa."):
+                                   "sempre. Os relatos, os raios, as estações e os rios ficam por cima das "
+                                   "variáveis; entre as variáveis, a de cima na lista fica por cima no mapa."):
         for grupo, do_grupo in camadas.por_grupo(catalogo):
             st.caption(f"**{grupo}**")
             for camada in do_grupo:
@@ -6713,6 +6724,33 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             pecas = [camadas.quadradinhos(celulas, "raios_recentes_celulas", opacidade), *pecas]
         return pecas
 
+    def dos_rios(opacidade: float) -> list[pdk.Layer]:
+        # As fluviométricas da ANA na cor da tendência da cota nas 24 h até a última leitura de cada uma,
+        # como o "Agora" da página Rios (pedido de 07/12/2026), com a variação escrita embaixo. No tempo
+        # real, a mesma consulta da página, que fica no cache das duas; num quadro de antes, ou com a
+        # data e hora escolhidas, a linha do tempo inteira vem de uma vez e cada quadro recorta a sua
+        if tempo_real:
+            ate_dos_rios = pd.Timestamp.now(tz=config.FUSO_UTC).floor("10min")
+            leituras = carregar_rios(_em_utc(ate_dos_rios - AGORA_DOS_RIOS), _em_utc(ate_dos_rios))
+        else:
+            ate_dos_rios = agora
+            leituras = rios.recortadas(carregar_rios(*carga_dos_rios(fim_da_linha)), agora)
+        ate_dos_rios = ate_dos_rios.tz_convert(recorte.fuso)
+        tabela = rios.situacao(leituras, fluviometricas(), ate_dos_rios)
+        if tabela.empty:
+            horas = AGORA_DOS_RIOS.total_seconds() / 3600
+            avisos.append(f"Nenhuma fluviométrica da ANA mandou leitura nas {horas:.0f} h até "
+                          f"{ate_dos_rios:%d/%m %H:%M}: o mapa sai sem os rios.")
+            return []
+        legendas["rios"] = legenda_dos_rios(rios.contagem(tabela), "Rios: a cota em 24 h", sobre_o_mapa=False)
+        resumo.append(f"rios: a cota de {inteiro_br(len(tabela))} fluviométricas da ANA nas 24 h até a última "
+                      f"leitura antes de {ate_dos_rios:%d/%m %H:%M}")
+        pontos = rios.pontos(tabela, "Variação 24 h")
+        escritas = pontos[tabela["Variação 24 h (cm)"].notna().to_numpy()]
+        escritas = escritas.assign(rotulo=escritas["rotulo"] + " cm")
+        return [camadas.fluviometricas(pontos, opacidade),
+                *camadas.rotulos_dos_valores(escritas, opacidade=opacidade, deslocamento=LADO_DOS_RIOS)]
+
     # Os pontos de cada serviço desenhado, para a ficha do que for clicado. A janela da barra lateral
     # vale também para eles, contada a partir de agora (ou da data e hora escolhidas) pela data da
     # observação (pedido de 26/11/2026): um relato das 07:00 ficaria de fora da janela da chuva, que
@@ -6746,6 +6784,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         construtores["valor_no_ponto"] = do_valor_no_ponto
     if janela_raios is not None:
         construtores |= {"densidade_raios": da_densidade, "raios_recentes": dos_raios_recentes}
+    if fonte.tem_ana():
+        construtores["rios"] = dos_rios
     # O imóvel do CAR vai por cima de todas as camadas, fora da lista, e o mapa abre nele
     do_imovel = camadas_do_imovel(imovel) if imovel is not None else []
     visao = visao_inicial(recorte) if imovel is None else visao_do_imovel(imovel, False)
@@ -6794,7 +6834,8 @@ def pagina_camadas() -> None:
                "**Camadas**, acima do mapa. Ele se atualiza sozinho a cada minuto; com uma data e hora escolhidas, "
                "mostra a janela até elas. Na linha do tempo, logo acima do mapa, ele volta até 30 dias: cada quadro "
                "mostra a janela de tempo inteira até ele, e o ▶ anda de passo em passo."
-               + ("" if com_raios else " Os raios só vêm do banco: lendo das APIs, as camadas deles não aparecem."))
+               + ("" if com_raios else " Os raios e os rios só vêm do banco: lendo das APIs, as camadas deles não "
+                                       "aparecem."))
     # A mesma gaveta das outras páginas (pedido de 26/11/2026), com uma lista por grandeza das camadas:
     # a lista é da sessão e vale em todas as páginas; a ficha dos relatos pula as da lista da chuva. Ela
     # sai no corpo, que sabe a janela escolhida e as que a regra da chuva tirou
@@ -6809,6 +6850,7 @@ def pagina_camadas() -> None:
     ritmo = estado.get(PLAY_DAS_CAMADAS.ritmo) or "Normal"
     corpo = st.fragment(corpo_das_camadas,
                         run_every=PLAY_DAS_CAMADAS.ritmos[passo][ritmo] if tocando else ATUALIZACAO_DOS_RAIOS)
+    # Os raios e os rios vêm do banco: fonte.tem_raios e fonte.tem_ana dizem o mesmo
     corpo(com_raios, servicos.camadas_dos_servicos() + camadas.disponiveis(com_raios), imovel, passo, tocando, ritmo)
 
 

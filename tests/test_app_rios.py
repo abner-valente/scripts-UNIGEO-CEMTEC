@@ -95,6 +95,20 @@ def test_a_estacao_so_com_vazao_tem_a_ultima_leitura_e_nao_a_cota():
     assert pd.isna(linha["Cota (cm)"]) and linha["Vazão (m³/s)"] == 420.0 and linha["Tendência"] == rios.SEM_VARIACAO
 
 
+def test_do_trecho_maior_a_situacao_recebe_so_as_leituras_de_que_precisa():
+    # A linha do tempo do mapa de camadas: 3 dias de hora em hora, recortados para um quadro do meio
+    dados = leituras("Miranda", "2026-11-30 00:00", [300.0 + hora for hora in range(73)], passo="h")
+    quadro = pd.Timestamp("2026-12-01 18:00", tz=FUSO)
+
+    recortadas = rios.recortadas(dados, quadro)
+
+    assert recortadas["dt_local"].max() == quadro
+    assert recortadas["dt_local"].min() == quadro - rios.PARA_TRAS + pd.Timedelta(hours=1)
+    linha = rios.situacao(recortadas, cadastro(MIRANDA), quadro).iloc[0]
+    assert linha["Cota (cm)"] == 342.0 and linha["Variação 24 h (cm)"] == 24.0
+    assert rios.recortadas(dados.iloc[:0], quadro).empty
+
+
 def test_a_contagem_vem_na_ordem_da_legenda():
     tabela = pd.DataFrame({"Tendência": [rios.DESCENDO, rios.SUBINDO, rios.DESCENDO]})
     assert rios.contagem(tabela) == {rios.SUBINDO: 1, rios.ESTAVEL: 0, rios.DESCENDO: 2, rios.SEM_VARIACAO: 0,

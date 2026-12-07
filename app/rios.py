@@ -11,6 +11,7 @@ Só cálculo, sem tela, para poder ser testado.
 """
 import re
 
+import numpy as np
 import pandas as pd
 
 from app import interativo, variaveis
@@ -26,6 +27,9 @@ RECENTE = pd.Timedelta(hours=6)
 # Até esta variação em 24 h, para cima ou para baixo, o rio está estável: a régua é lida em centímetros,
 # e o vento e a onda mexem um ou dois
 ESTAVEL_CM = 2.0
+# Para trás do fim, o que a situação precisa: a estação com a última leitura de até 6 h antes ainda tem
+# a de 24 h antes dela, com a folga
+PARA_TRAS = VARIACAO + RECENTE + FOLGA_DA_VARIACAO
 
 SUBINDO, DESCENDO, ESTAVEL = "Subindo", "Descendo", "Estável"
 SEM_VARIACAO, SEM_LEITURA = "Sem a leitura de 24 h antes", "Sem leitura recente"
@@ -71,16 +75,21 @@ def tendencia(variacao: float, ultima, ate) -> str:
 
 
 def _da_estacao(dela: pd.DataFrame, ate) -> dict:
-    cotas = dela.loc[dela[COTA].notna(), ["dt_local", COTA]].sort_values("dt_local")
-    vazoes = dela.loc[dela[VAZAO].notna(), ["dt_local", VAZAO]].sort_values("dt_local")
-    ultima = max([tabela["dt_local"].iat[-1] for tabela in (cotas, vazoes) if not tabela.empty], default=pd.NaT)
+    # `dela` vem em ordem de hora. Em numpy: com o pandas, cada estação levava uns 4 ms, e o quadro da
+    # linha do tempo do mapa de camadas, com as 180 da faixa, 0,8 s
+    cotas, vazoes = dela[COTA].to_numpy(dtype=float), dela[VAZAO].to_numpy(dtype=float)
+    com_cota, com_vazao = ~np.isnan(cotas), ~np.isnan(vazoes)
+    com_algo = com_cota | com_vazao
+    ultima = dela["dt_local"].iloc[np.flatnonzero(com_algo)[-1]] if com_algo.any() else pd.NaT
     cota = variacao = float("nan")
-    if not cotas.empty:
-        quando, cota = cotas["dt_local"].iat[-1], float(cotas[COTA].iat[-1])
-        distancia = (cotas["dt_local"] - (quando - VARIACAO)).abs()
-        if distancia.min() <= FOLGA_DA_VARIACAO:
-            variacao = cota - float(cotas[COTA].loc[distancia.idxmin()])
-    vazao = float(vazoes[VAZAO].iat[-1]) if not vazoes.empty else float("nan")
+    if com_cota.any():
+        horas, valores = dela["dt_local"].to_numpy(dtype="datetime64[ns]")[com_cota], cotas[com_cota]
+        cota = float(valores[-1])
+        distancia = np.abs(horas - (horas[-1] - VARIACAO.to_timedelta64()))
+        mais_perto = int(distancia.argmin())
+        if distancia[mais_perto] <= FOLGA_DA_VARIACAO.to_timedelta64():
+            variacao = cota - float(valores[mais_perto])
+    vazao = float(vazoes[com_vazao][-1]) if com_vazao.any() else float("nan")
     return {"Última leitura": ultima, "Cota (cm)": cota, "Variação 24 h (cm)": variacao, "Vazão (m³/s)": vazao,
             "Tendência": tendencia(variacao, ultima, ate)}
 
@@ -90,10 +99,13 @@ def situacao(leituras: pd.DataFrame, cadastro: pd.DataFrame, ate) -> pd.DataFram
     # `leituras`: "Estação", "dt_local", COTA e VAZAO; `cadastro`: as colunas de fonte.estacoes_ana
     ate = pd.Timestamp(ate)
     ate_aqui = leituras[leituras["dt_local"] <= ate] if not leituras.empty else leituras
+    # Em ordem de hora e separadas por estação de uma vez, e não com uma máscara para cada uma
+    ate_aqui = ate_aqui.sort_values("dt_local", kind="stable")
+    por_estacao = dict(tuple(ate_aqui.groupby("Estação", sort=False))) if not ate_aqui.empty else {}
     linhas = []
     for _, estacao in cadastro.iterrows():
-        dela = ate_aqui[ate_aqui["Estação"] == estacao["Estação"]]
-        if dela.empty:
+        dela = por_estacao.get(estacao["Estação"])
+        if dela is None:
             continue
         linhas.append({"Estação": estacao["Estação"], "CD_ESTACAO": estacao["CD_ESTACAO"],
                        "Rio": estacao.get("RIO"), "Município": estacao.get("MUNICIPIO"), "UF": estacao["SG_ESTADO"],
@@ -104,6 +116,15 @@ def situacao(leituras: pd.DataFrame, cadastro: pd.DataFrame, ate) -> pd.DataFram
     tabela = pd.DataFrame(linhas)[COLUNAS_DA_SITUACAO]
     return tabela.sort_values(["Rio", "Estação"], key=lambda coluna: coluna.fillna("~").map(retiradas.sem_acento),
                               kind="stable").reset_index(drop=True)
+
+
+def recortadas(leituras: pd.DataFrame, ate) -> pd.DataFrame:
+    # As leituras que a situação em `ate` usa, de um trecho maior (a linha do tempo do mapa de camadas):
+    # (ate - PARA_TRAS, ate], como as que o "Agora" da página Rios lê
+    if leituras.empty:
+        return leituras
+    ate = pd.Timestamp(ate)
+    return leituras[(leituras["dt_local"] > ate - PARA_TRAS) & (leituras["dt_local"] <= ate)]
 
 
 def contagem(tabela: pd.DataFrame) -> dict[str, int]:

@@ -154,6 +154,17 @@ def test_as_telemetricas_da_ana_na_camada_delas_com_a_borda_roxa():
     assert ana["id"] == "ana" and ana["getLineColor"] == interativo.COR_DA_ANA and ana["pickable"] is True
 
 
+def test_a_fluviometrica_vai_na_cor_da_tendencia_com_a_borda_azul():
+    pontos = pd.DataFrame({"Estação": ["Miranda"], "Longitude": [-56.4], "Latitude": [-20.2], "rotulo": ["+12"],
+                           "titulo": ["Miranda"], "detalhe": ["Subindo"], "cor": [[229, 57, 53, 235]]})
+
+    rios, = no_navegador(camadas.fluviometricas(pontos, opacidade=0.9))
+
+    assert rios["@@type"] == "ScatterplotLayer" and rios["id"] == "rios" and rios["pickable"] is True
+    assert rios["getFillColor"] == "@@=cor" and rios["getLineColor"] == camadas.COR_DOS_RIOS
+    assert rios["opacity"] == 0.9
+
+
 def test_os_quadradinhos_dos_raios_levam_ao_navegador_so_o_que_desenham():
     camada, = no_navegador(camadas.quadradinhos(celulas_dos_raios(), "densidade", opacidade=0.8))
 
@@ -241,7 +252,7 @@ def test_o_catalogo_abre_com_a_selecao_da_equipe():
     desligadas = [camada.nome for camada in camadas.CATALOGO if not camada.ligada]
 
     assert desligadas == ["Estações (temperatura máxima)", "Estações (umidade mínima)", "Estações (rajada máxima)",
-                          "Densidade de raios", "Temperatura máxima", "Umidade mínima", "Rajada máxima",
+                          "Rios (cota em 24 h)", "Densidade de raios", "Temperatura máxima", "Umidade mínima", "Rajada máxima",
                           "Risco de fogo (pior nível)"]
     assert camadas.CATALOGO[-1].nome == "Chuva acumulada"
 
@@ -255,18 +266,18 @@ def test_a_lista_do_botao_vem_em_tres_grupos_na_ordem_do_catalogo():
     assert grupos["Ocorrências e raios"] == ["cicoe", "raios_recentes", "densidade_raios"]
     # Os limites ficam sempre no mapa, fora da lista (pedido de 30/11/2026)
     assert grupos["Referência"] == ["estacoes_chuva", "estacoes_temperatura_maxima", "estacoes_umidade_minima",
-                                    "estacoes_rajada_maxima", "valor_no_ponto"]
+                                    "estacoes_rajada_maxima", "rios", "valor_no_ponto"]
     assert grupos["Variáveis"] == ["temperatura_maxima", "umidade_minima", "rajada_maxima", "risco_de_fogo", "chuva"]
 
 
-def test_sem_os_raios_do_banco_as_camadas_deles_saem_do_catalogo():
-    sem_raios = camadas.disponiveis(com_raios=False)
+def test_sem_o_banco_as_camadas_dos_raios_e_dos_rios_saem_do_catalogo():
+    sem_raios = camadas.disponiveis(com_o_banco=False)
 
     assert [camada.chave for camada in sem_raios] == ["estacoes_chuva", "estacoes_temperatura_maxima",
                                                       "estacoes_umidade_minima", "estacoes_rajada_maxima", "limites",
                                                       "valor_no_ponto", "temperatura_maxima", "umidade_minima",
                                                       "rajada_maxima", "risco_de_fogo", "chuva"]
-    assert camadas.disponiveis(com_raios=True) == camadas.CATALOGO
+    assert camadas.disponiveis(com_o_banco=True) == camadas.CATALOGO
     assert [grupo for grupo, _ in camadas.por_grupo(sem_raios)] == ["Referência", "Variáveis"]
 
 

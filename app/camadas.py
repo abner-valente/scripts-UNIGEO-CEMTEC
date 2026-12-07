@@ -145,6 +145,19 @@ def pluviometros(pontos: pd.DataFrame, posicao: list[str] | None = None, opacida
                      pickable=True, **_opacidade(opacidade), **extras)
 
 
+# A borda azul separa a fluviométrica (o ponto na cor da tendência da cota, app/rios.py) das estações
+# e dos pluviômetros
+COR_DOS_RIOS = [21, 101, 192]
+
+
+def fluviometricas(pontos: pd.DataFrame, opacidade: float | None = None) -> pdk.Layer:
+    # As fluviométricas da ANA (rios.pontos): do tamanho das estações do INMET, com a borda azul
+    return pdk.Layer("ScatterplotLayer", data=pontos, id="rios", get_position=["Longitude", "Latitude"],
+                     get_fill_color="cor", get_line_color=COR_DOS_RIOS, stroked=True, line_width_min_pixels=2,
+                     get_radius=3000, radius_min_pixels=6, radius_max_pixels=14, pickable=True,
+                     **_opacidade(opacidade))
+
+
 def quadradinhos(celulas: pd.DataFrame, id: str, opacidade: float | None = None) -> pdk.Layer:
     # As células de 0,1° dos raios (a densidade, e os flashes recentes quando são muitos), cada uma na
     # cor que vem com ela
@@ -272,7 +285,7 @@ class Camada:
     nome: str            # o que a lista mostra
     opacidade: int = 100   # %
     ligada: bool = True
-    dos_raios: bool = False   # os raios só vêm do banco: com a fonte "apis", a camada não aparece
+    do_banco: bool = False    # os raios e os rios só vêm do banco: com a fonte "apis", a camada não aparece
     grupo: str = VARIAVEIS
     icone: str = "layers"     # um Material Symbol, ao lado do nome na lista
     sempre: bool = False      # sempre no mapa, fora da lista (os limites, pedido de 30/11/2026)
@@ -284,15 +297,17 @@ class Camada:
 # desligados, com a densidade de raios (a seleção da equipe, 27/11/2026). As estações de cada variável
 # (pedido de 30/11/2026) escrevem o valor dela, como as da chuva; os limites ficam sempre no mapa
 CATALOGO = (
-    Camada("raios_recentes", "Raios da última hora", dos_raios=True, grupo=OCORRENCIAS, icone="bolt"),
+    Camada("raios_recentes", "Raios da última hora", do_banco=True, grupo=OCORRENCIAS, icone="bolt"),
     Camada("estacoes_chuva", "Estações (chuva)", grupo=REFERENCIA, icone="location_on"),
     Camada("estacoes_temperatura_maxima", "Estações (temperatura máxima)", ligada=False, grupo=REFERENCIA,
            icone="location_on"),
     Camada("estacoes_umidade_minima", "Estações (umidade mínima)", ligada=False, grupo=REFERENCIA,
            icone="location_on"),
     Camada("estacoes_rajada_maxima", "Estações (rajada máxima)", ligada=False, grupo=REFERENCIA, icone="location_on"),
+    # As fluviométricas da ANA com a tendência da cota, como na página Rios (pedido de 07/12/2026)
+    Camada("rios", "Rios (cota em 24 h)", ligada=False, do_banco=True, grupo=REFERENCIA, icone="water"),
     Camada("limites", "Limites (estado e municípios)", grupo=REFERENCIA, icone="border_outer", sempre=True),
-    Camada("densidade_raios", "Densidade de raios", opacidade=80, ligada=False, dos_raios=True, grupo=OCORRENCIAS,
+    Camada("densidade_raios", "Densidade de raios", opacidade=80, ligada=False, do_banco=True, grupo=OCORRENCIAS,
            icone="grid_on"),
     # Por cima das variáveis e por baixo do resto: o balão do valor interpolado de cada variável ligada
     # no ponto do mouse (pedido de 30/11/2026)
@@ -305,8 +320,8 @@ CATALOGO = (
 )
 
 
-def disponiveis(com_raios: bool, catalogo: tuple[Camada, ...] = CATALOGO) -> tuple[Camada, ...]:
-    return tuple(camada for camada in catalogo if com_raios or not camada.dos_raios)
+def disponiveis(com_o_banco: bool, catalogo: tuple[Camada, ...] = CATALOGO) -> tuple[Camada, ...]:
+    return tuple(camada for camada in catalogo if com_o_banco or not camada.do_banco)
 
 
 def fim_da_janela(escolhido, agora: pd.Timestamp) -> tuple[pd.Timestamp, bool]:
