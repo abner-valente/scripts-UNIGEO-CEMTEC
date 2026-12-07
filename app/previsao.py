@@ -16,7 +16,7 @@ import numpy as np
 import pandas as pd
 from scipy.interpolate import RegularGridInterpolator, griddata
 
-from app import variaveis
+from app import risco, variaveis
 from modulos import config, fonte, openmeteo, paletas
 from modulos.produtos import risco_fogo
 
@@ -320,17 +320,21 @@ def superficie(valores: pd.Series, pontos: pd.DataFrame, lon_grade: np.ndarray, 
 
 
 def nas_estacoes(diaria: pd.DataFrame, estacoes: pd.DataFrame, mapa: MapaPrevisto, dia: date,
-                 hoje: date) -> pd.DataFrame:
+                 hoje: date, horaria: pd.DataFrame | None = None) -> pd.DataFrame:
+    # Com `horaria` (as horas das estações), o mapa do pior nível do risco leva também a pior hora
+    # do dia de cada estação e as três medidas dela, para o balão do mapa navegável
     if diaria.empty:
         return _estacoes_com(pd.Series(dtype=float), estacoes, mapa.nome)
     direcoes = None
     if mapa.setas:
         direcoes = valores_do_dia(diaria, replace(mapa, coluna="direcao_dominante", acumulado=False), dia, hoje)
-    return _estacoes_com(valores_do_dia(diaria, mapa, dia, hoje), estacoes, mapa.nome, direcoes)
+    extras = (pior_hora_nas_estacoes(horaria, dia)
+              if mapa.risco == "nivel" and horaria is not None and not horaria.empty else None)
+    return _estacoes_com(valores_do_dia(diaria, mapa, dia, hoje), estacoes, mapa.nome, direcoes, extras)
 
 
 def _estacoes_com(valores: pd.Series, estacoes: pd.DataFrame, nome: str,
-                  direcoes: pd.Series | None = None) -> pd.DataFrame:
+                  direcoes: pd.Series | None = None, extras: pd.DataFrame | None = None) -> pd.DataFrame:
     tabela = pd.DataFrame({"Estação": estacoes["Estação"].to_numpy(),
                            "Latitude": pd.to_numeric(estacoes["VL_LATITUDE"]).to_numpy(),
                            "Longitude": pd.to_numeric(estacoes["VL_LONGITUDE"]).to_numpy()},
@@ -338,6 +342,8 @@ def _estacoes_com(valores: pd.Series, estacoes: pd.DataFrame, nome: str,
     tabela[nome] = valores
     if direcoes is not None:
         tabela["Direção (°)"] = direcoes
+    if extras is not None:
+        tabela = tabela.join(extras)
     return tabela.dropna(subset=[nome]).reset_index(drop=True)
 
 
@@ -427,12 +433,16 @@ def valores_da_hora(horaria: pd.DataFrame, coluna: str, hora: pd.Timestamp) -> p
 
 
 def nas_estacoes_na_hora(horaria: pd.DataFrame, estacoes: pd.DataFrame, mapa: MapaPrevisto,
-                         hora: pd.Timestamp) -> pd.DataFrame:
+                         hora: pd.Timestamp, com_condicoes: bool = False) -> pd.DataFrame:
+    # Com as condições, o risco leva as três medidas da hora e qual delas valeu, para o balão do mapa
+    # navegável. O mapa do boletim vai sem elas
     if horaria.empty:
         return _estacoes_com(pd.Series(dtype=float), estacoes, mapa.nome)
     do_instante = horaria[horaria["hora_prevista_utc"] == hora]
     if mapa.risco:
-        return _estacoes_com(risco_por_hora(do_instante).set_index("ponto")["nivel"], estacoes, mapa.nome)
+        horas = risco_por_hora(do_instante).set_index("ponto")
+        return _estacoes_com(horas["nivel"], estacoes, mapa.nome,
+                             extras=horas[COLUNAS_DAS_CONDICOES] if com_condicoes else None)
     por_ponto = do_instante.set_index("ponto")
     return _estacoes_com(por_ponto[mapa.coluna], estacoes, mapa.nome, por_ponto["direcao"] if mapa.setas else None)
 
@@ -460,6 +470,8 @@ def carimbo_da_semana(rodada: datetime, semana: date) -> str:
 # UMD_MIN); o modelo dá o valor da hora cheia, que fica um pouco aquém dos extremos. O risco
 # previsto tende a sair um pouco abaixo do que a estação vai medir.
 VARIAVEIS_DO_RISCO = ("temperatura", "umidade", "rajada")
+# O que o balão da estação mostra de uma hora: as três medidas e qual delas valeu
+COLUNAS_DAS_CONDICOES = [*VARIAVEIS_DO_RISCO, *risco_fogo.COLUNAS_CONDICOES]
 CHAVES_DO_DIA = ["modelo", "rodada_utc", "ponto", "latitude", "longitude", "dia_previsto"]
 
 
@@ -493,22 +505,45 @@ def diario_com_risco(horaria: pd.DataFrame, fuso=config.FUSO_MS) -> pd.DataFrame
     return dias.merge(risco, on=CHAVES_DO_DIA, how="left")
 
 
-def risco_na_grade(horaria: pd.DataFrame, pontos: pd.DataFrame, dia: date, lon_grade: np.ndarray,
-                   lat_grade: np.ndarray, fuso=config.FUSO_MS) -> tuple[np.ndarray, np.ndarray] | None:
+def pior_hora_nas_estacoes(horaria: pd.DataFrame, dia: date, fuso=config.FUSO_MS) -> pd.DataFrame:
+    # A pior hora do dia em cada ponto (risco.pior_hora_das_linhas), com as três medidas e as
+    # condições dela e a hora local, por ponto
+    horas = risco_por_hora(horaria)
+    if horas.empty:
+        return pd.DataFrame(columns=COLUNAS_DAS_CONDICOES + [risco.COLUNA_DA_PIOR_HORA])
+    do_dia = horas[_dia_previsto(horas, fuso) == dia]
+    piores = risco.pior_hora_das_linhas(do_dia, ["ponto"], "nivel", "umidade", "hora_prevista_utc")
+    quando = pd.DatetimeIndex(piores["hora_prevista_utc"]).tz_convert(fuso).strftime("%H:%M")
+    return piores.set_index("ponto")[COLUNAS_DAS_CONDICOES].assign(**{risco.COLUNA_DA_PIOR_HORA: list(quando)})
+
+
+def medidas_do_dia(horaria: pd.DataFrame, pontos: pd.DataFrame, dia: date, lon_grade: np.ndarray,
+                   lat_grade: np.ndarray, fuso=config.FUSO_MS) -> tuple[list[pd.Timestamp], list[np.ndarray]] | None:
+    # A temperatura, a umidade e a rajada de cada hora do dia na grade, pela bilinear do mapa: as horas
+    # e as três pilhas, (horas, linhas, colunas). A hora sem alguma das três fica de fora
     completas = horaria.dropna(subset=list(VARIAVEIS_DO_RISCO))
     if completas.empty:
         return None
     do_dia = completas[_dia_previsto(completas, fuso) == dia]
-    niveis = []
-    for _, hora in do_dia.groupby("hora_prevista_utc", sort=True):
-        por_ponto = hora.set_index("ponto")
+    horas, campos_das_horas = [], []
+    for hora, tabela in do_dia.groupby("hora_prevista_utc", sort=True):
+        por_ponto = tabela.set_index("ponto")
         campos = [superficie(por_ponto[coluna], pontos, lon_grade, lat_grade) for coluna in VARIAVEIS_DO_RISCO]
         if any(campo is None for campo in campos):
             continue
-        niveis.append(risco_fogo.contar_condicoes(*campos))
-    if not niveis:
+        horas.append(pd.Timestamp(hora))
+        campos_das_horas.append(campos)
+    if not horas:
         return None
-    pilha = np.stack(niveis)
+    return horas, [np.stack(serie) for serie in zip(*campos_das_horas)]
+
+
+def risco_na_grade(horaria: pd.DataFrame, pontos: pd.DataFrame, dia: date, lon_grade: np.ndarray,
+                   lat_grade: np.ndarray, fuso=config.FUSO_MS) -> tuple[np.ndarray, np.ndarray] | None:
+    medidas = medidas_do_dia(horaria, pontos, dia, lon_grade, lat_grade, fuso)
+    if medidas is None:
+        return None
+    pilha = risco_fogo.contar_condicoes(*medidas[1])
     return pilha.max(axis=0).astype(np.int8), (pilha == risco_fogo.NIVEL_ALTO).sum(axis=0)
 
 

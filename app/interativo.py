@@ -16,7 +16,7 @@ import pandas as pd
 import shapely
 from PIL import Image
 
-from app import superficie, variaveis
+from app import risco, superficie, variaveis
 from modulos import calculos, config
 from modulos.produtos import risco_fogo
 
@@ -43,13 +43,39 @@ COLUNA_DO_MUNICIPIO = "Municipio"   # a dos shapefiles simplificados de shp/
 # O Streamlit escapa o HTML dos campos do balão (visto na 1.64): um "<br/>" vindo do dado aparece
 # escrito. A quebra vai como "\n", e o modelo do balão, que não é escapado, a respeita com pre-line
 QUEBRA = "\n"
-BALAO = {"html": "<b>{titulo}</b><div style='white-space: pre-line'>{detalhe}</div>"}
+# O balão, no estilo que a equipe escolheu (07/12/2026): escuro, com uma faixa à esquerda. No risco,
+# a faixa tem a cor do nível, que vem no campo "borda" de cada objeto. Nas camadas sem esse campo, o
+# Streamlit deixa o "{borda}" escrito no estilo, o navegador ignora a cor inválida, e a faixa fica
+# na cor neutra
+COR_DA_FAIXA = "#5b6573"
+ESTILO_DO_BALAO = {"backgroundColor": "#1f2329", "color": "#e4e6ea", "padding": "0", "fontSize": "13px",
+                   "lineHeight": "1.5", "maxWidth": "380px", "borderRadius": "0"}
+
+
+def balao(corpo: str) -> dict:
+    return {"html": f"<div style='padding: 8px 12px; border-left: 5px solid {COR_DA_FAIXA}; "
+                    f"border-left-color: {{borda}}'>{corpo}</div>",
+            "style": ESTILO_DO_BALAO}
+
+
+BALAO = balao("<b style='color: #ffffff; font-size: 14px'>{titulo}</b>"
+              "<div style='white-space: pre-line'>{detalhe}</div>")
 # As três medidas da regra, na ordem de risco_fogo.condicoes_atendidas, com o limiar de cada uma
 MEDIDAS_DO_RISCO = {
     "TEM_MAX": ("Temperatura máxima", "°C", config.LIMIAR_TEMP_MAX),
     "UMD_MIN": ("Umidade mínima", "%", config.LIMIAR_UMIDADE_MIN),
     "rajada_kmh": ("Rajada", "km/h", config.LIMIAR_RAJADA),
 }
+# As mesmas no formato das linhas do balão: a coluna, o nome, a unidade, o limiar e as casas
+MEDIDAS_OBSERVADAS_DO_RISCO = tuple((coluna, nome, unidade, limiar, 0 if coluna == "UMD_MIN" else 1)
+                                    for coluna, (nome, unidade, limiar) in MEDIDAS_DO_RISCO.items())
+# As três na previsão: o modelo dá o valor da hora cheia, e não a máxima e a mínima dentro da hora,
+# como a estação
+MEDIDAS_PREVISTAS_DO_RISCO = (
+    ("temperatura", "Temperatura", "°C", config.LIMIAR_TEMP_MAX, 1),
+    ("umidade", "Umidade", "%", config.LIMIAR_UMIDADE_MIN, 0),
+    ("rajada", "Rajada", "km/h", config.LIMIAR_RAJADA, 1),
+)
 
 
 def rgba(cor: str, alfa: int = 255) -> list[int]:
@@ -95,31 +121,49 @@ def _numero_perto_do_limiar(valor: float, casas: int, limiar: float) -> str:
     return _numero(valor, casas)
 
 
-def _detalhe_da_hora(linha: pd.Series) -> str:
-    partes = []
-    for coluna, atendida in zip(MEDIDAS_DO_RISCO, risco_fogo.COLUNAS_CONDICOES):
-        nome, unidade, _ = MEDIDAS_DO_RISCO[coluna]
-        marca = "✔" if linha[atendida] else "✘"
-        partes.append(f"{marca} {nome}: {_numero(linha[coluna], 0 if coluna == 'UMD_MIN' else 1)} {unidade}")
-    return QUEBRA.join(partes)
+def _condicao(medida: tuple, valor: float, atendida: bool) -> str:
+    _, nome, unidade, limiar, casas = medida
+    return f"{'✔' if atendida else '✘'} {nome}: {_numero_perto_do_limiar(valor, casas, limiar)} {unidade}"
 
 
-def pontos_de_risco(estacoes: pd.DataFrame, coluna: str, legenda: str) -> pd.DataFrame:
+def _borda(niveis) -> list[str]:
+    return [config.CORES_RISCO[int(nivel)] for nivel in niveis]
+
+
+def da_camada(celulas: pd.DataFrame) -> pd.DataFrame:
+    # O que a grade do mouse leva ao navegador: COLUNAS_DA_CAMADA e, no risco, a cor da faixa do balão
+    return celulas[COLUNAS_DA_CAMADA + (["borda"] if "borda" in celulas else [])]
+
+
+def _detalhe_da_hora(linha: pd.Series, medidas: tuple) -> str:
+    return QUEBRA.join(_condicao(medida, linha[medida[0]], linha[atendida])
+                       for medida, atendida in zip(medidas, risco_fogo.COLUNAS_CONDICOES))
+
+
+def pontos_de_risco(estacoes: pd.DataFrame, coluna: str, legenda: str,
+                    medidas: tuple = MEDIDAS_OBSERVADAS_DO_RISCO) -> pd.DataFrame:
     # Uma linha por estação: a posição, a cor do nível e o texto do balão. Com as condições (hora a
-    # hora) o balão traz as três medidas; por dia e no período, só o nível, que junta horas diferentes
+    # hora, e por dia as da pior hora, com a hora) o balão traz as três medidas; no período, só o
+    # nível, que junta horas de dias diferentes
     tabela = estacoes.dropna(subset=[coluna]).copy()
     if tabela.empty:
-        return pd.DataFrame(columns=COLUNAS_DOS_PONTOS)
+        return pd.DataFrame(columns=COLUNAS_DOS_PONTOS + ["borda"])
     niveis = tabela[coluna].astype(int)
     tabela["cor"] = [rgba(config.CORES_RISCO[nivel]) for nivel in niveis]
     tabela["rotulo"] = niveis.astype(str)
     tabela["titulo"] = tabela["Estação"]
-    com_condicoes = set(risco_fogo.COLUNAS_CONDICOES) <= set(tabela.columns)
-    tabela["detalhe"] = [
-        f"{legenda}: {config.ROTULOS_RISCO[nivel]}"
-        + (f" ({nivel} de 3){QUEBRA}{_detalhe_da_hora(linha)}" if com_condicoes else "")
-        for nivel, (_, linha) in zip(niveis, tabela.iterrows())]
-    return tabela[COLUNAS_DOS_PONTOS].reset_index(drop=True)
+    tabela["borda"] = _borda(niveis)
+    com_condicoes = set(risco_fogo.COLUNAS_CONDICOES) | {medida[0] for medida in medidas} <= set(tabela.columns)
+    com_hora = risco.COLUNA_DA_PIOR_HORA in tabela
+    detalhes = []
+    for nivel, (_, linha) in zip(niveis, tabela.iterrows()):
+        texto = f"{legenda}: {config.ROTULOS_RISCO[nivel]}"
+        if com_condicoes:
+            texto += (f" ({nivel} de 3)" + (f", às {linha[risco.COLUNA_DA_PIOR_HORA]}" if com_hora else "")
+                      + QUEBRA + _detalhe_da_hora(linha, medidas))
+        detalhes.append(texto)
+    tabela["detalhe"] = detalhes
+    return tabela[COLUNAS_DOS_PONTOS + ["borda"]].reset_index(drop=True)
 
 
 def pontos_de_valores(pontos: pd.DataFrame, coluna: str, legenda: str, unidade: str, casas: int,
@@ -320,22 +364,32 @@ def celulas_da_grade(grade: GradeDoPonto, campo: np.ndarray, nome: str, unidade:
     return _celulas(grade, detalhes, valor=valores, graus=graus)
 
 
-def celulas_do_risco_na_grade(grade: GradeDoPonto, nivel: np.ndarray, horas_alto: np.ndarray, legenda: str,
-                              origem: str) -> pd.DataFrame:
-    # O risco previsto de cada célula: o pior nível do dia e as horas em risco alto, os dois mapas
-    niveis, horas = _no_estado(grade, nivel).astype(int), _no_estado(grade, horas_alto)
-    detalhes = [f"{legenda}: {config.ROTULOS_RISCO[valor]} ({valor} de 3){QUEBRA}Horas em risco alto: "
-                f"{int(quantas)}{QUEBRA}{origem}" for valor, quantas in zip(niveis, horas)]
-    return _celulas(grade, detalhes, nivel=niveis, valor=horas.astype(float))
+def _linhas_do_dia(medidas: list[np.ndarray], horas: list[str], legenda: str, definicoes: tuple,
+                   sufixo: str) -> tuple[list[list[str]], np.ndarray, np.ndarray]:
+    # As linhas do balão de cada célula num mapa por dia: o pior nível, com a hora em que ele veio e
+    # as três medidas dela (risco.pior_hora_das_celulas), e as horas em risco alto. `medidas` são as
+    # três de cada hora, (horas, células), e `horas` o rótulo de cada uma
+    indice, nivel, *no_pior = risco.pior_hora_das_celulas(*medidas)
+    atendidas = risco_fogo.condicoes_atendidas(*no_pior)
+    altas = (risco_fogo.contar_condicoes(*medidas) == risco_fogo.NIVEL_ALTO).sum(axis=0)
+    linhas = []
+    for celula, valor in enumerate(nivel):
+        linhas.append([f"{legenda}: {config.ROTULOS_RISCO[valor]} ({valor} de 3{sufixo}), às {horas[indice[celula]]}",
+                       *(_condicao(definicao, medida[celula], atendida[celula])
+                         for definicao, medida, atendida in zip(definicoes, no_pior, atendidas)),
+                       f"Horas em risco alto: {int(altas[celula])}"])
+    return linhas, nivel, altas
 
 
-# As três medidas da regra na previsão, na ordem de risco_fogo.condicoes_atendidas: o modelo dá o
-# valor da hora cheia, e não a máxima e a mínima dentro da hora, como a estação
-MEDIDAS_PREVISTAS_DO_RISCO = (
-    ("temperatura", "Temperatura", "°C", config.LIMIAR_TEMP_MAX, 1),
-    ("umidade", "Umidade", "%", config.LIMIAR_UMIDADE_MIN, 0),
-    ("rajada", "Rajada", "km/h", config.LIMIAR_RAJADA, 1),
-)
+def celulas_do_risco_do_dia(grade: GradeDoPonto, horas: list[str], campos: list[np.ndarray], legenda: str,
+                            origem: str) -> pd.DataFrame:
+    # O risco previsto de um dia em cada célula, nos dois mapas (o pior nível e as horas em risco
+    # alto): o pior nível, a hora dele com as três medidas, com ✔ e ✘, e as horas em risco alto.
+    # `campos` são a temperatura, a umidade e a rajada de cada hora na grade, (horas, linhas, colunas)
+    medidas = [np.asarray(campo)[:, grade.dentro] for campo in campos]
+    linhas, nivel, altas = _linhas_do_dia(medidas, horas, legenda, MEDIDAS_PREVISTAS_DO_RISCO, "")
+    return _celulas(grade, [QUEBRA.join(linha + [origem]) for linha in linhas], nivel=nivel,
+                    valor=altas.astype(float), borda=_borda(nivel))
 
 
 def celulas_do_risco_da_hora(grade: GradeDoPonto, campos: list[np.ndarray], legenda: str, origem: str) -> pd.DataFrame:
@@ -347,11 +401,10 @@ def celulas_do_risco_da_hora(grade: GradeDoPonto, campos: list[np.ndarray], lege
     detalhes = []
     for indice, nivel in enumerate(niveis):
         linhas = [f"{legenda}: {config.ROTULOS_RISCO[nivel]} ({nivel} de 3, interpolado)"]
-        for (_, nome, unidade, limiar, casas), medida, atendida in zip(MEDIDAS_PREVISTAS_DO_RISCO, medidas, atendidas):
-            linhas.append(f"{'✔' if atendida[indice] else '✘'} {nome}: "
-                          f"{_numero_perto_do_limiar(medida[indice], casas, limiar)} {unidade}")
+        linhas += [_condicao(definicao, medida[indice], atendida[indice])
+                   for definicao, medida, atendida in zip(MEDIDAS_PREVISTAS_DO_RISCO, medidas, atendidas)]
         detalhes.append(QUEBRA.join(linhas + [origem]))
-    return _celulas(grade, detalhes, nivel=niveis, valor=niveis.astype(float))
+    return _celulas(grade, detalhes, nivel=niveis, valor=niveis.astype(float), borda=_borda(niveis))
 
 
 # O relevo (o mapa em 3D): cada célula da grade do ponto vira um bloco com a altura do valor,
@@ -409,34 +462,48 @@ def relevo_de_classes(celulas: pd.DataFrame, cores: list[str] = config.CORES_RIS
 
 
 def celulas_do_risco(grade: GradeDoPonto, niveis: np.ndarray, legenda: str, estacoes: pd.DataFrame,
-                     com_medidas: bool, horas_alto: np.ndarray | None = None) -> pd.DataFrame:
+                     com_medidas: bool, horas_alto: np.ndarray | None = None,
+                     por_hora: pd.DataFrame | None = None) -> pd.DataFrame:
     # O nível de cada célula é o que pinta o mapa. Hora a hora, o balão traz as três medidas
     # interpoladas que o deram: as mesmas estações e o mesmo IDW de risco_fogo.grade_da_hora, então
-    # os ✔ somam o nível. Por dia e no período o nível junta horas diferentes, e no lugar das medidas
-    # vão as horas em risco alto
+    # os ✔ somam o nível. Por dia, `por_hora` são as estações de cada hora do dia (a hora local na
+    # coluna "hora"), e o balão traz as três medidas da pior hora, refeitas do mesmo jeito, com as
+    # horas em risco alto. No período o nível junta horas de dias diferentes, e no lugar das medidas
+    # vão só as horas em risco alto
     dentro = np.flatnonzero(grade.dentro)
     if estacoes.empty or len(dentro) == 0:
-        return pd.DataFrame(columns=COLUNAS_DA_CAMADA + ["nivel", "mais_proxima", "km"])
+        return pd.DataFrame(columns=COLUNAS_DA_CAMADA + ["nivel", "mais_proxima", "km", "borda"])
     lons, lats = estacoes["Longitude"].to_numpy(dtype=float), estacoes["Latitude"].to_numpy(dtype=float)
 
     def no_estado(matriz):
         return np.ravel(matriz)[dentro]
 
+    def medidas_de(pontos: pd.DataFrame) -> list[np.ndarray]:
+        return [no_estado(calculos.interpolar_idw(pontos["Longitude"].to_numpy(dtype=float),
+                                                  pontos["Latitude"].to_numpy(dtype=float),
+                                                  pontos[coluna].to_numpy(dtype=float), grade.lon, grade.lat,
+                                                  config.IDW_VIZINHOS, config.IDW_POTENCIA))
+                for coluna in MEDIDAS_DO_RISCO]
+
     nivel = no_estado(niveis).astype(int)
-    linhas = [[f"{legenda}: {config.ROTULOS_RISCO[valor]} ({valor} de 3, interpolado)"] for valor in nivel]
-    if com_medidas:
-        campos = [no_estado(calculos.interpolar_idw(lons, lats, estacoes[coluna].to_numpy(dtype=float), grade.lon,
-                                                    grade.lat, config.IDW_VIZINHOS, config.IDW_POTENCIA))
-                  for coluna in MEDIDAS_DO_RISCO]
-        for (coluna, (nome, unidade, limiar)), campo, atendida in zip(MEDIDAS_DO_RISCO.items(), campos,
-                                                                      risco_fogo.condicoes_atendidas(*campos)):
-            casas = 0 if coluna == "UMD_MIN" else 1
-            for linha, valor, valeu in zip(linhas, campo, atendida):
-                linha.append(f"{'✔' if valeu else '✘'} {nome}: {_numero_perto_do_limiar(valor, casas, limiar)} "
-                             f"{unidade}")
-    if horas_alto is not None:
-        for linha, horas in zip(linhas, no_estado(horas_alto)):
-            linha.append(f"Horas em risco alto: {int(horas)}")
+    if por_hora is not None and not por_hora.empty:
+        rotulos, das_horas = [], []
+        for hora, da_hora in por_hora.groupby("hora", sort=True):
+            rotulos.append(f"{hora:%H:%M}")
+            das_horas.append(medidas_de(da_hora))
+        linhas, _, _ = _linhas_do_dia([np.stack(serie) for serie in zip(*das_horas)], rotulos, legenda,
+                                      MEDIDAS_OBSERVADAS_DO_RISCO, ", interpolado")
+    else:
+        linhas = [[f"{legenda}: {config.ROTULOS_RISCO[valor]} ({valor} de 3, interpolado)"] for valor in nivel]
+        if com_medidas:
+            campos = medidas_de(estacoes)
+            for definicao, campo, atendida in zip(MEDIDAS_OBSERVADAS_DO_RISCO, campos,
+                                                  risco_fogo.condicoes_atendidas(*campos)):
+                for linha, valor, valeu in zip(linhas, campo, atendida):
+                    linha.append(_condicao(definicao, valor, valeu))
+        if horas_alto is not None:
+            for linha, horas in zip(linhas, no_estado(horas_alto)):
+                linha.append(f"Horas em risco alto: {int(horas)}")
     indices, distancias = (no_estado(matriz) for matriz in calculos.mais_proxima(lons, lats, grade.lon, grade.lat))
     nomes = estacoes["Estação"].to_numpy()[indices]
     for linha, nome, km in zip(linhas, nomes, distancias):
@@ -447,7 +514,7 @@ def celulas_do_risco(grade: GradeDoPonto, niveis: np.ndarray, legenda: str, esta
         "Latitude": np.round(no_estado(grade.lat), 4),
         "titulo": [municipio or "Ponto no mapa" for municipio in no_estado(grade.municipio)],
         "detalhe": [QUEBRA.join(linha) for linha in linhas],
-        "nivel": nivel, "mais_proxima": nomes, "km": distancias,
+        "nivel": nivel, "mais_proxima": nomes, "km": distancias, "borda": _borda(nivel),
     })
 
 

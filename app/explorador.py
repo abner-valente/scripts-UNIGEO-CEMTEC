@@ -1867,7 +1867,7 @@ def mapa_interativo(imagem: str | None, pontos: pd.DataFrame, uf: str, escritos:
             get_position=["Longitude", "Latitude"], cell_size=lado, offset=[0, 0], extruded=True,
             get_elevation="altura", get_fill_color="cor", pickable=False))
         pilha.append(pdk.Layer(
-            "ColumnLayer", data=celulas[interativo.COLUNAS_DA_CAMADA].assign(altura=relevo["altura"].to_numpy()),
+            "ColumnLayer", data=interativo.da_camada(celulas).assign(altura=relevo["altura"].to_numpy()),
             id=PONTOS_NO_RELEVO, get_position=["Longitude", "Latitude"], disk_resolution=4, angle=45,
             radius=lado / math.sqrt(2), extruded=True, get_elevation="altura", get_fill_color=[*escolhido, 2],
             opacity=0.5, pickable=True))
@@ -1883,7 +1883,7 @@ def mapa_interativo(imagem: str | None, pontos: pd.DataFrame, uf: str, escritos:
         # No clique, o Streamlit pinta o objeto escolhido com a cor dele, mas opaca, e apaga os outros:
         # a célula leva o vermelho quase transparente, e a opacidade da camada deixa o escolhido em 50%
         pilha.append(pdk.Layer(
-            "PolygonLayer", data=celulas[interativo.COLUNAS_DA_CAMADA], id="pontos", filled=True,
+            "PolygonLayer", data=interativo.da_camada(celulas), id="pontos", filled=True,
             stroked=False, get_fill_color=[*escolhido, 2], opacity=0.5, pickable=True, get_polygon=quadrado))
     if imovel is not None and com_celulas:
         # O contorno do imóvel do CAR (veja camadas_do_imovel); no 3D, acima do bloco mais alto das
@@ -2218,8 +2218,9 @@ def painel_do_risco_no_ponto(celulas: pd.DataFrame, celula: int, avaliadas: dict
 
 @st.cache_data(show_spinner=False, max_entries=30)
 def celulas_do_risco(niveis: np.ndarray, estacoes: pd.DataFrame, legenda: str, uf: str, com_medidas: bool,
-                     horas_alto: np.ndarray | None = None) -> pd.DataFrame:
-    return interativo.celulas_do_risco(grade_do_ponto(uf), niveis, legenda, estacoes, com_medidas, horas_alto)
+                     horas_alto: np.ndarray | None = None, por_hora: pd.DataFrame | None = None) -> pd.DataFrame:
+    return interativo.celulas_do_risco(grade_do_ponto(uf), niveis, legenda, estacoes, com_medidas, horas_alto,
+                                       por_hora)
 
 
 def painel_da_chuva_no_ponto(celulas: pd.DataFrame, celula: int, leituras: pd.DataFrame, uf: str, legenda: str,
@@ -2628,7 +2629,7 @@ def mapa_navegavel_do_risco(modo: str, hora, dia, avaliadas: dict, completas: li
     # A vista navegável da página Risco de Fogo: as classes da regra 30-30-30 no mapa que se aproxima
     # e se arrasta, com as três medidas no balão (no hora a hora). O clique abre as medidas do ponto
     # ou da estação no período
-    hora_local = None
+    hora_local = por_hora = None
     if modo == variaveis.HORA:
         grade, pontos = avaliadas[hora].grade, avaliadas[hora].estacoes
         coluna, legenda = risco_fogo.COLUNA_NIVEL_HORA, "Na hora"
@@ -2636,10 +2637,14 @@ def mapa_navegavel_do_risco(modo: str, hora, dia, avaliadas: dict, completas: li
         das_celulas, horas_alto = avaliadas[hora].estacoes, None
         momento, quando = hora_local, f"{hora_local:%d/%m/%Y %H:%M}"
     elif modo == variaveis.DIA:
+        # O balão traz a pior hora do dia e as três medidas dela (as horas em risco alto vêm junto)
         dias = risco.por_dia(avaliadas)
-        grade, pontos = dias[dia], risco.estacoes_do_dia(avaliadas, dia)
+        grade, pontos = dias[dia], risco.pior_hora_das_estacoes(avaliadas, dia, recorte.fuso)
         coluna, legenda = risco_fogo.COLUNA_NIVEL_HORA, "Pior nível do dia"
-        horas_alto = risco.horas_em_risco_alto(risco.do_dia(avaliadas, dia))
+        por_hora = pd.concat([avaliada.estacoes[["Estação", "Longitude", "Latitude", *interativo.MEDIDAS_DO_RISCO]]
+                              .assign(hora=hora_do_dia.tz_convert(recorte.fuso))
+                              for hora_do_dia, avaliada in risco.do_dia(avaliadas, dia).items()], ignore_index=True)
+        horas_alto = None
         momento, quando = dia, f"{dia:%d/%m/%Y}"
     else:
         grade = risco.pior_nivel(avaliadas)
@@ -2657,7 +2662,7 @@ def mapa_navegavel_do_risco(modo: str, hora, dia, avaliadas: dict, completas: li
     com_medidas = modo == variaveis.HORA
     colunas = ["Estação", "Longitude", "Latitude"] + (list(interativo.MEDIDAS_DO_RISCO) if com_medidas else [])
     celulas = celulas_do_risco(grade, das_celulas[colunas].reset_index(drop=True), legenda, uf, com_medidas,
-                               horas_alto)
+                               horas_alto, por_hora)
     if em_3d:
         imagem, relevo = None, interativo.relevo_de_classes(celulas)
         pontos = pontos.assign(altura=pontos["Estação"].map(nivel_da_estacao).to_numpy(dtype=float)
@@ -2670,7 +2675,9 @@ def mapa_navegavel_do_risco(modo: str, hora, dia, avaliadas: dict, completas: li
                              key=chave_do_mapa("mapa_risco_interativo", em_3d, imovel), height=ALTURA_MAPA)
     escala_no_mapa("escala_mapa_risco_interativo", legenda_do_risco(vertical=True))
     st.caption("Role para aproximar, arraste para deslocar, passe o mouse em qualquer ponto para ver o nível"
-               + (" e as três medidas interpoladas" if com_medidas else " e as horas em risco alto")
+               + (" e as três medidas interpoladas" if com_medidas
+                  else ", a hora em que ele veio, com as três medidas dela, e as horas em risco alto"
+                  if por_hora is not None else " e as horas em risco alto")
                + ", e **clique** para ver as três medidas do ponto, ou as de uma estação, no período. A superfície "
                "é a mesma do mapa do boletim: as três variáveis interpoladas separadas e a regra aplicada célula a "
                "célula."
@@ -3635,10 +3642,16 @@ def celulas_previstas(chave: tuple, nome: str, unidade: str, casas: int, origem:
 
 
 @st.cache_data(show_spinner=False, max_entries=20)
-def celulas_do_risco_previsto(modelo: str, rodada: datetime, dia: date, origem: str, _nivel: np.ndarray,
-                              _horas: np.ndarray) -> pd.DataFrame:
-    return interativo.celulas_do_risco_na_grade(grade_do_ponto(previsao.UF), _nivel, _horas,
-                                                LEGENDA_DO_RISCO_PREVISTO[POR_DIA], origem)
+def celulas_do_risco_previsto(modelo: str, rodada: datetime, dia: date, origem: str, _horaria: pd.DataFrame,
+                              _pontos: pd.DataFrame) -> pd.DataFrame:
+    # As três medidas de cada hora do dia em cada célula, para o balão trazer a pior hora
+    grade = grade_do_ponto(previsao.UF)
+    medidas = previsao.medidas_do_dia(_horaria, _pontos, dia, grade.lon, grade.lat, config.FUSO_MS)
+    if medidas is None:
+        return pd.DataFrame(columns=interativo.COLUNAS_DA_CAMADA + ["nivel", "valor", "borda"])
+    horas, campos = medidas
+    return interativo.celulas_do_risco_do_dia(grade, [f"{hora.tz_convert(config.FUSO_MS):%H:%M}" for hora in horas],
+                                              campos, LEGENDA_DO_RISCO_PREVISTO[POR_DIA], origem)
 
 
 @st.cache_data(show_spinner=False, max_entries=40)
@@ -3767,7 +3780,7 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
 
     grade, malha = grade_do_ponto(previsao.UF), malha_fina(previsao.UF)
     da_grade = pontos_da_origem(origem, pontos_grade)
-    tabela_estacoes = previsao.nas_estacoes(diaria_estacoes, estacoes, mapa, dia, hoje)
+    tabela_estacoes = previsao.nas_estacoes(diaria_estacoes, estacoes, mapa, dia, hoje, prevista.horaria_estacoes)
     da_estacao = tabela_estacoes.set_index("Estação")[mapa.nome]
     relevo = altura = None
     if mapa.risco:
@@ -3776,10 +3789,11 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
             st.info(f"O {openmeteo.NOMES[modelo]} não traz as três variáveis da regra para {previsao.nome_do_dia(dia)}.")
             return
         nivel, horas_alto = calculado
-        celulas = celulas_do_risco_previsto(modelo, rodada, dia, origem, _nivel=nivel, _horas=horas_alto)
+        celulas = celulas_do_risco_previsto(modelo, rodada, dia, origem, _horaria=horaria, _pontos=pontos_grade)
         no_estado = (nivel if mapa.risco == "nivel" else horas_alto)[grade.dentro]
         if mapa.risco == "nivel":
-            pontos = interativo.pontos_de_risco(tabela_estacoes, mapa.nome, LEGENDA_DO_RISCO_PREVISTO[POR_DIA])
+            pontos = interativo.pontos_de_risco(tabela_estacoes, mapa.nome, LEGENDA_DO_RISCO_PREVISTO[POR_DIA],
+                                                interativo.MEDIDAS_PREVISTAS_DO_RISCO)
             imagem, niveis = interativo.imagem_de_classes(nivel, malha.dentro), None
             if em_3d:
                 relevo, altura = interativo.relevo_de_classes(celulas), interativo.metros_por_nivel()
@@ -3796,7 +3810,8 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
                 relevo = interativo.relevo(celulas, mapa.paleta, niveis, medidas, altura)
             resumo = f"0 a {int(no_estado.max())} h"
         conta = (f"sai das três medidas de cada hora nos {da_grade}, levadas a cada célula pela interpolação "
-                 "bilinear, com a regra 30-30-30 aplicada célula a célula")
+                 "bilinear, com a regra 30-30-30 aplicada célula a célula (no balão, a pior hora do dia, com ✔ e ✘ "
+                 "em cada uma)")
         gravar = geotiff_do_risco_previsto(mapa, nivel, horas_alto, previsao.subtitulo_do_risco(dia), modelo, rodada)
         ajuda = AJUDA_DO_GEOTIFF_DO_RISCO if mapa.risco == "nivel" else AJUDA_DO_GEOTIFF_DAS_HORAS
     else:
@@ -4021,7 +4036,7 @@ def horas_interativas(prevista: Prevista, mapa: previsao.MapaPrevisto, hora: pd.
 
     grade, malha = grade_do_ponto(previsao.UF), malha_fina(previsao.UF)
     da_grade = pontos_da_origem(origem, pontos_grade)
-    tabela_estacoes = previsao.nas_estacoes_na_hora(horaria_estacoes, estacoes, mapa, hora)
+    tabela_estacoes = previsao.nas_estacoes_na_hora(horaria_estacoes, estacoes, mapa, hora, com_condicoes=True)
     hora_local = hora.tz_convert(config.FUSO_MS)
     quando = f"Previsão para {hora_local:%d/%m/%Y %H:%M}"
     da_estacao = tabela_estacoes.set_index("Estação")[mapa.nome]
@@ -4032,7 +4047,8 @@ def horas_interativas(prevista: Prevista, mapa: previsao.MapaPrevisto, hora: pd.
             st.info(f"O {openmeteo.NOMES[modelo]} não traz as três variáveis da regra para {previsao.nome_da_hora(hora)}.")
             return
         nivel, celulas = calculado
-        pontos = interativo.pontos_de_risco(tabela_estacoes, mapa.nome, LEGENDA_DO_RISCO_PREVISTO[HORA_A_HORA])
+        pontos = interativo.pontos_de_risco(tabela_estacoes, mapa.nome, LEGENDA_DO_RISCO_PREVISTO[HORA_A_HORA],
+                                            interativo.MEDIDAS_PREVISTAS_DO_RISCO)
         imagem, niveis = interativo.imagem_de_classes(nivel, malha.dentro), None
         if em_3d:
             relevo, altura = interativo.relevo_de_classes(celulas), interativo.metros_por_nivel()
@@ -4989,7 +5005,7 @@ def mapa_das_estacoes(tabela: pd.DataFrame, destacadas: pd.Series, uf: str) -> p
     balao = ("<b>{nome}</b><br/>Rede: {rede}<br/>Município: {municipio}<br/>Código: {codigo}<br/>"
              "Altitude: {altitude}<br/>Em operação desde: {desde}")
     return camadas.Deck(layers=pilha, map_style=pdk.map_styles.LIGHT, initial_view_state=pdk.ViewState(**visao),
-                        tooltip={"html": balao})
+                        tooltip=interativo.balao(balao))
 
 
 def localizacao_das_estacoes(uf: str) -> None:

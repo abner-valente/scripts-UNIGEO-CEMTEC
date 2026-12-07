@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from app import boletim, previsao
+from app import boletim, previsao, risco
 from app import chuva as chuva_calc
 from modulos import config, mapas, openmeteo
 from modulos.produtos import risco_fogo
@@ -724,6 +724,46 @@ def test_no_risco_da_hora_a_estacao_leva_o_nivel_da_regra():
                                            horas["hora_prevista_utc"].iloc[0])
 
     assert tabela.loc[0, "Risco de fogo"] == 2
+
+
+def test_no_mapa_navegavel_a_estacao_leva_as_condicoes_da_hora():
+    horas = horaria("2026-10-08 01:00", 1, modelos=("ecmwf_ifs025",), temperatura=[35.0], umidade=[20.0],
+                    rajada=[10.0])
+    mapa, hora = previsao.MAPAS_DA_HORA["Risco de fogo"], horas["hora_prevista_utc"].iloc[0]
+
+    tabela = previsao.nas_estacoes_na_hora(horas, ESTACOES, mapa, hora, com_condicoes=True)
+
+    assert tabela.loc[0, ["temperatura", "umidade", "rajada", *risco_fogo.COLUNAS_CONDICOES]].tolist() \
+        == [35.0, 20.0, 10.0, True, True, False]
+    assert "temperatura" not in previsao.nas_estacoes_na_hora(horas, ESTACOES, mapa, hora)   # o boletim, sem elas
+
+
+def test_no_mapa_do_dia_a_estacao_leva_a_pior_hora_com_as_tres_medidas():
+    # Nível 2 às 13:00 e às 15:00 do dia 8; às 15:00 mais seco
+    temperatura, umidade = [25.0] * 24, [60.0] * 24
+    temperatura[12], umidade[12] = 33.0, 25.0
+    temperatura[14], umidade[14] = 31.0, 21.0
+    horas = horaria("2026-10-08 01:00", 24, modelos=("ecmwf_ifs025",), temperatura=temperatura, umidade=umidade,
+                    rajada=[10.0] * 24)
+    diaria = previsao.diario_com_risco(horas)
+
+    tabela = previsao.nas_estacoes(diaria, ESTACOES, previsao.MAPAS["Risco de fogo"], date(2026, 10, 8),
+                                   date(2026, 10, 8), horas)
+
+    assert tabela.loc[0, ["Risco de fogo", risco.COLUNA_DA_PIOR_HORA, "temperatura", "umidade"]].tolist() \
+        == [2, "15:00", 31.0, 21.0]
+
+
+def test_as_medidas_do_dia_na_grade_dao_o_risco_da_grade():
+    pontos = rede()
+    horas = horaria_na_rede(pontos)
+    lon, lat = np.meshgrid(np.linspace(-55.9, -54.1, 10), np.linspace(-21.5, -20.5, 3))
+
+    quando, campos = previsao.medidas_do_dia(horas, pontos, date(2026, 10, 8), lon, lat)
+    nivel, horas_alto = previsao.risco_na_grade(horas, pontos, date(2026, 10, 8), lon, lat)
+
+    assert len(quando) == campos[0].shape[0] and campos[0].shape[1:] == lon.shape
+    np.testing.assert_array_equal(risco_fogo.contar_condicoes(*campos).max(axis=0), nivel)
 
 
 def test_a_hora_no_ponto_e_a_mesma_bilinear_do_mapa():

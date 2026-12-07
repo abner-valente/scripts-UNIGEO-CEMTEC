@@ -12,7 +12,7 @@ import pytest
 import shapely
 from PIL import Image
 
-from app import interativo, superficie, variaveis
+from app import interativo, risco, superficie, variaveis
 from modulos import calculos, config
 from modulos.produtos import risco_fogo
 
@@ -61,11 +61,49 @@ def test_na_hora_o_balao_traz_o_nivel_e_as_tres_medidas():
     assert "✘ Rajada" in pontos["detalhe"].iloc[1]
 
 
-def test_por_dia_o_balao_traz_so_o_nivel():
-    do_dia = pd.DataFrame({"Estação": ["Campo Grande"], "Longitude": [-54.7], "Latitude": [-20.4],
-                           risco_fogo.COLUNA_NIVEL_HORA: [2]})
+def test_sem_as_condicoes_o_balao_traz_so_o_nivel():
+    do_periodo = pd.DataFrame({"Estação": ["Campo Grande"], "Longitude": [-54.7], "Latitude": [-20.4],
+                               risco_fogo.COLUNA_NIVEL_HORA: [2]})
+    pontos = interativo.pontos_de_risco(do_periodo, risco_fogo.COLUNA_NIVEL_HORA, "Pior nível do período")
+    assert pontos["detalhe"].tolist() == ["Pior nível do período: Risco médio"]
+
+
+def test_por_dia_o_balao_da_estacao_traz_a_pior_hora_e_as_medidas_dela():
+    do_dia = estacoes_na_hora().iloc[:1].assign(**{risco.COLUNA_DA_PIOR_HORA: "15:00"})
+
     pontos = interativo.pontos_de_risco(do_dia, risco_fogo.COLUNA_NIVEL_HORA, "Pior nível do dia")
-    assert pontos["detalhe"].tolist() == ["Pior nível do dia: Risco médio"]
+
+    assert pontos["detalhe"].iloc[0] == ("Pior nível do dia: Risco alto (3 de 3), às 15:00\n"
+                                         "✔ Temperatura máxima: 32,4 °C\n✔ Umidade mínima: 24 %\n✔ Rajada: 41,0 km/h")
+
+
+def test_na_previsao_o_balao_da_estacao_usa_as_medidas_do_modelo():
+    da_hora = pd.DataFrame({"Estação": ["Dourados"], "Longitude": [-54.9], "Latitude": [-22.2],
+                            "temperatura": [31.2], "umidade": [45.0], "rajada": [33.0], "Risco de fogo": [2]})
+    atendidas = risco_fogo.condicoes_atendidas(da_hora["temperatura"], da_hora["umidade"], da_hora["rajada"])
+    da_hora = da_hora.assign(**dict(zip(risco_fogo.COLUNAS_CONDICOES, atendidas)))
+
+    pontos = interativo.pontos_de_risco(da_hora, "Risco de fogo", "Na hora", interativo.MEDIDAS_PREVISTAS_DO_RISCO)
+
+    assert pontos["detalhe"].iloc[0] == ("Na hora: Risco médio (2 de 3)\n✔ Temperatura: 31,2 °C\n"
+                                         "✘ Umidade: 45 %\n✔ Rajada: 33,0 km/h")
+
+
+def test_a_faixa_do_balao_tem_a_cor_do_nivel_e_vai_ao_navegador():
+    pontos = interativo.pontos_de_risco(estacoes_na_hora(), risco_fogo.COLUNA_NIVEL_HORA, "Na hora")
+    celulas = pd.DataFrame({coluna: [0] for coluna in interativo.COLUNAS_DA_CAMADA}).assign(borda="#d32f2f", km=3.0)
+
+    assert pontos["borda"].tolist() == [config.CORES_RISCO[3], config.CORES_RISCO[0]]
+    assert list(interativo.da_camada(celulas).columns) == interativo.COLUNAS_DA_CAMADA + ["borda"]
+    assert list(interativo.da_camada(celulas.drop(columns="borda")).columns) == interativo.COLUNAS_DA_CAMADA
+
+
+def test_o_balao_e_escuro_com_a_faixa_neutra_quando_falta_a_cor():
+    assert interativo.BALAO["style"]["backgroundColor"] == "#1f2329"
+    html = interativo.BALAO["html"]
+    # A cor neutra vem antes, e a do campo depois: sem o campo, o "{borda}" é inválido e fica a neutra
+    assert html.index(f"solid {interativo.COR_DA_FAIXA}") < html.index("border-left-color: {borda}")
+    assert "{titulo}" in html and "{detalhe}" in html
 
 
 def test_os_municipios_vao_com_o_nome_no_balao():
@@ -442,15 +480,37 @@ def test_perto_do_limiar_o_balao_mostra_de_que_lado_o_valor_esta(valor, casas, e
     assert interativo._numero_perto_do_limiar(valor, casas, 30.0) == esperado
 
 
-def test_por_dia_o_balao_do_risco_traz_as_horas_em_risco_alto():
+def test_no_periodo_o_balao_do_risco_traz_as_horas_em_risco_alto():
     grade = interativo.grade_do_ponto(base_de_teste(), resolucao=31)
     niveis = np.full(grade.lon.shape, 3, dtype=np.int8)
 
-    celulas = interativo.celulas_do_risco(grade, niveis, "Pior nível do dia", risco_das_quatro(), com_medidas=False,
-                                          horas_alto=np.full(grade.lon.shape, 4))
+    celulas = interativo.celulas_do_risco(grade, niveis, "Pior nível do período", risco_das_quatro(),
+                                          com_medidas=False, horas_alto=np.full(grade.lon.shape, 4))
 
     assert celulas["detalhe"].str.contains("\nHoras em risco alto: 4\n").all()
     assert not celulas["detalhe"].str.contains("✔|✘").any()
+
+
+def test_por_dia_o_balao_do_risco_traz_a_pior_hora_com_as_medidas_que_dao_o_nivel_do_mapa():
+    grade = interativo.grade_do_ponto(base_de_teste(), resolucao=31)
+    base = SimpleNamespace(lon_grade=grade.lon, lat_grade=grade.lat)
+    horas = pd.date_range("2026-10-13 14:00", periods=2, freq="h", tz=config.FUSO_MS)
+    # Na segunda hora a rajada de B sobe: perto de B, o pior nível é o das 15:00
+    medidas = {horas[0]: risco_das_quatro(), horas[1]: risco_das_quatro(rajada_de_b=45.0)}
+    niveis = np.maximum.reduce([risco_fogo.grade_da_hora(estacoes, base) for estacoes in medidas.values()])
+    por_hora = pd.concat([estacoes.assign(hora=hora) for hora, estacoes in medidas.items()], ignore_index=True)
+
+    celulas = interativo.celulas_do_risco(grade, niveis, "Pior nível do dia", risco_das_quatro(), com_medidas=False,
+                                          por_hora=por_hora)
+
+    np.testing.assert_array_equal(celulas["nivel"], np.ravel(niveis)[celulas["celula"]])   # a cor do mapa
+    assert (celulas["detalhe"].str.count("✔") == celulas["nivel"]).all()   # os ✔ da pior hora somam o nível
+    assert celulas["detalhe"].str.contains(r"interpolado\), às 1[45]:00\n", regex=True).all()
+    assert celulas["detalhe"].str.contains("\nHoras em risco alto: ").all()
+    assert celulas["borda"].tolist() == [config.CORES_RISCO[nivel] for nivel in celulas["nivel"]]
+    perto_de_b = celulas.iloc[(celulas["Longitude"] + 54.0).abs().add((celulas["Latitude"] + 20.0).abs()).argmin()]
+    assert ", às 15:00\n" in perto_de_b["detalhe"]
+    assert perto_de_b["detalhe"].endswith(f"Estação mais próxima: B, a {perto_de_b['km']:.0f} km")
 
 
 def test_a_serie_do_risco_no_ponto_na_hora_do_mapa_e_o_balao():
@@ -502,16 +562,31 @@ def test_na_previsao_a_celula_sem_valor_diz_isso_no_balao():
     assert celulas.loc[0, "detalhe"] == "Chuva do dia: sem valor\nGFS"
 
 
-def test_no_risco_previsto_o_balao_traz_o_nivel_e_as_horas_em_risco_alto():
-    nivel = np.array([[3, 2, 0], [1, 0, 0]])
-    horas = np.array([[5, 0, 0], [0, 0, 0]])
+def test_no_risco_previsto_por_dia_o_balao_traz_a_pior_hora_com_as_tres_medidas():
+    # As células do estado, na ordem: (0,0), (0,1), (1,0) e (1,2); as de fora ficam com zero
+    temperatura = np.zeros((3, 2, 3))
+    umidade = np.full((3, 2, 3), 90.0)
+    rajada = np.zeros((3, 2, 3))
+    # (0,0): nível 1, 3 e 3; das duas em risco alto, a das 15:00 é a mais seca
+    temperatura[:, 0, 0], umidade[:, 0, 0], rajada[:, 0, 0] = [31, 32, 33], [40, 25, 20], [20, 31, 35]
+    # (0,1): nenhuma condição no dia; fica a hora mais seca, a das 14:00
+    temperatura[:, 0, 1], umidade[:, 0, 1], rajada[:, 0, 1] = [25, 26, 27], [50, 40, 45], [10, 12, 11]
+    # (1,0): o nível 2 só às 13:00
+    temperatura[:, 1, 0], umidade[:, 1, 0], rajada[:, 1, 0] = [31, 29, 31], [25, 35, 35], [10, 10, 10]
+    # (1,2): nível 2 às 13:00 e às 15:00, com a mesma umidade; fica a primeira
+    temperatura[:, 1, 2], umidade[:, 1, 2], rajada[:, 1, 2] = [31, 25, 32], [28, 60, 28], [10, 5, 5]
 
-    celulas = interativo.celulas_do_risco_na_grade(grade_pequena(), nivel, horas, "Pior nível do dia", "ICON")
+    celulas = interativo.celulas_do_risco_do_dia(grade_pequena(), ["13:00", "14:00", "15:00"],
+                                                 [temperatura, umidade, rajada], "Pior nível do dia", "ICON")
 
-    assert list(celulas["nivel"]) == [3, 2, 1, 0]
-    assert list(celulas["valor"]) == [5.0, 0.0, 0.0, 0.0]
-    assert celulas.loc[0, "detalhe"] == (f"Pior nível do dia: {config.ROTULOS_RISCO[3]} (3 de 3)\n"
-                                         "Horas em risco alto: 5\nICON")
+    assert list(celulas["nivel"]) == [3, 0, 2, 2]
+    assert list(celulas["valor"]) == [2.0, 0.0, 0.0, 0.0]                   # as horas em risco alto
+    assert celulas["borda"].tolist() == [config.CORES_RISCO[nivel] for nivel in [3, 0, 2, 2]]
+    assert celulas.loc[0, "detalhe"] == ("Pior nível do dia: Risco alto (3 de 3), às 15:00\n"
+                                         "✔ Temperatura: 33,0 °C\n✔ Umidade: 20 %\n✔ Rajada: 35,0 km/h\n"
+                                         "Horas em risco alto: 2\nICON")
+    assert celulas.loc[1, "detalhe"].startswith(f"Pior nível do dia: {config.ROTULOS_RISCO[0]} (0 de 3), às 14:00\n")
+    assert ", às 13:00\n" in celulas.loc[2, "detalhe"] and ", às 13:00\n" in celulas.loc[3, "detalhe"]
 
 
 def test_a_grade_vai_a_malha_fina_pelo_vizinho_mais_proximo():

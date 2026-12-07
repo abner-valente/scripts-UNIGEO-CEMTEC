@@ -164,7 +164,7 @@ def grade_do_mouse(celulas: pd.DataFrame, quadrado: str) -> pdk.Layer:
     # Sem id: o Streamlit guarda o clique pelo id da camada e, com algo escolhido, apaga para 40% as
     # outras camadas (as estações, os raios) até o clique seguinte. Sem id ele não acha a camada, e o
     # clique num ponto vazio do mapa não apaga nada (visto no código do Streamlit 1.64, em 30/11/2026)
-    camada = pdk.Layer("PolygonLayer", data=celulas[interativo.COLUNAS_DA_CAMADA], filled=True, stroked=False,
+    camada = pdk.Layer("PolygonLayer", data=interativo.da_camada(celulas), filled=True, stroked=False,
                        get_fill_color=[*interativo.COR_DO_PONTO_ESCOLHIDO, 2], opacity=0.5, pickable=True,
                        get_polygon=quadrado)
     camada.id = ""
