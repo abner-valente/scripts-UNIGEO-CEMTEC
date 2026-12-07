@@ -1,5 +1,5 @@
 """Chuva: acumulados que olham para trás do período e a cascata do boletim."""
-from datetime import datetime
+from datetime import date, datetime
 
 import pandas as pd
 import pytest
@@ -51,6 +51,145 @@ def test_carga_necessaria_alcanca_o_comeco_do_mes():
 
 def test_no_comeco_do_mes_a_carga_vai_alem_dele():
     assert f"{chuva.inicio_necessario(instante('2026-10-02 00:00')):%d/%m}" == "28/09"
+
+
+def test_a_carga_vai_um_dia_alem_para_os_metodos_do_inmet_e_da_omm():
+    carga = chuva.inicio_da_carga(instante("2026-09-25 00:00"))
+
+    assert f"{carga:%d/%m %H:%M}" == "31/08 00:00"
+    # O dia 1º do INMET começa às 08:00 de 31/08 em MS; o da OMM, às 20:00
+    assert carga <= chuva.comeco_do_dia(date(2026, 9, 1), chuva.INMET, FUSO)
+    assert carga <= chuva.comeco_do_dia(date(2026, 9, 1), chuva.OMM, FUSO)
+
+
+# =====================================================
+# MÉTODOS: O DO ESTADO, O DO INMET E O DA OMM
+# =====================================================
+def utc(texto: str) -> pd.Timestamp:
+    return pd.Timestamp(texto, tz="UTC")
+
+
+def test_o_dia_de_cada_metodo():
+    dia = date(2026, 12, 7)
+
+    assert chuva.comeco_do_dia(dia, chuva.LOCAL, FUSO) == instante("2026-12-07 00:00")
+    assert chuva.comeco_do_dia(dia, chuva.INMET, FUSO) == utc("2026-12-06 12:00")   # leva a data do fim
+    assert chuva.comeco_do_dia(dia, chuva.OMM, FUSO) == utc("2026-12-07 00:00")
+
+
+def chuva_de_07_12() -> pd.DataFrame:
+    # Três chuvas no mesmo dia de MS: 5 mm às 07:00 (11 UTC), 3 mm às 09:00 (13 UTC) e 2 mm às 21:00
+    # (01 UTC de 08/12)
+    tabela = leituras("Bonito", "2026-12-06 01:00", 72, 0.0)
+    for hora, milimetros in (("07:00", 5.0), ("09:00", 3.0), ("21:00", 2.0)):
+        tabela.loc[tabela["dt_local"] == instante(f"2026-12-07 {hora}"), "CHUVA"] = milimetros
+    return tabela
+
+
+@pytest.mark.parametrize("metodo, esperado", [
+    (chuva.LOCAL, {"07/12": 10.0}),
+    (chuva.INMET, {"07/12": 5.0, "08/12": 5.0}),   # até as 12 UTC fica no dia 07/12; depois, no 08/12
+    (chuva.OMM, {"07/12": 8.0, "08/12": 2.0}),     # as 21:00 de MS já são 01 UTC de 08/12
+])
+def test_a_chuva_de_cada_dia_segue_o_metodo(metodo, esperado):
+    barras = chuva.cascata(chuva.no_relogio(chuva_de_07_12(), metodo, FUSO), por_dia=True)
+
+    passos = barras[barras["tipo"] == "passo"].set_index("Passo")["valor"]
+    assert {passo: valor for passo, valor in passos.items() if valor} == esperado
+
+
+def test_o_acumulado_de_24_h_do_inmet_vai_de_12_a_12_utc():
+    fim = chuva.comeco_do_dia(date(2026, 12, 8), chuva.INMET, FUSO)   # 12 UTC de 07/12
+
+    somas = chuva.acumulado(chuva_de_07_12(), fim, "24 h")
+
+    assert fim == utc("2026-12-07 12:00")
+    assert somas["Bonito"] == pytest.approx(5.0)
+
+
+def test_o_mensal_do_inmet_fecha_as_12_utc_do_ultimo_dia():
+    fim = utc("2026-11-30 12:00").tz_convert(chuva.INMET.relogio(FUSO))
+
+    comeco, termino = chuva.janela(fim, chuva.MENSAL)
+
+    assert (comeco, termino) == (utc("2026-10-31 12:00"), utc("2026-11-30 12:00"))
+
+
+def test_o_mensal_da_omm_fecha_as_00_utc_do_dia_1o():
+    fim = utc("2026-12-01 00:00").tz_convert(chuva.OMM.relogio(FUSO))
+
+    comeco, _ = chuva.janela(fim, chuva.MENSAL)
+
+    assert comeco == utc("2026-11-01 00:00")
+
+
+def test_o_periodo_do_inmet_comeca_as_12_utc_da_vespera():
+    inicio = chuva.comeco_do_dia(date(2026, 12, 7), chuva.INMET, FUSO)
+    fim = chuva.comeco_do_dia(date(2026, 12, 9), chuva.INMET, FUSO)
+
+    somas = chuva.acumulado(chuva_de_07_12(), fim, chuva.PERIODO, inicio)
+
+    assert somas["Bonito"] == pytest.approx(10.0)
+    assert chuva.horas_da_janela(fim, chuva.PERIODO, inicio) == 48
+
+
+@pytest.mark.parametrize("rotulo, hora_ms, fecha", [
+    ("24 h", "08:00", True), ("24 h", "09:00", False),          # 12 UTC
+    ("96 h", "08:00", True), (chuva.MENSAL, "08:00", True), (chuva.PERIODO, "20:00", False),
+    ("12 h", "20:00", True), ("12 h", "02:00", False),          # 00 e 12 UTC
+    ("6 h", "02:00", True), ("6 h", "05:00", False),            # 00, 06, 12 e 18 UTC
+    ("3 h", "05:00", True), ("3 h", "06:00", False),            # 00, 03, 06... UTC
+])
+def test_as_janelas_do_inmet_fecham_em_horarios_fixos_em_utc(rotulo, hora_ms, fecha):
+    assert chuva.fecha(instante(f"2026-12-07 {hora_ms}"), rotulo, chuva.INMET, FUSO) is fecha
+
+
+def test_na_omm_as_de_um_dia_ou_mais_fecham_as_00_utc():
+    assert chuva.fecha(instante("2026-12-07 20:00"), "24 h", chuva.OMM, FUSO)
+    assert not chuva.fecha(instante("2026-12-07 08:00"), chuva.MENSAL, chuva.OMM, FUSO)
+    assert chuva.fecha(instante("2026-12-07 08:00"), "12 h", chuva.OMM, FUSO)
+
+
+def test_no_horario_do_estado_toda_hora_fecha():
+    horas = list(pd.date_range("2026-12-07 01:00", periods=24, freq="h", tz=FUSO))
+
+    assert chuva.fechamentos(horas, "24 h", chuva.LOCAL, FUSO) == horas
+    assert [f"{hora:%H:%M}" for hora in chuva.fechamentos(horas, "6 h", chuva.INMET, FUSO)] == [
+        "02:00", "08:00", "14:00", "20:00"]
+
+
+def test_a_hora_na_tela_vai_em_utc_e_no_horario_do_estado():
+    assert chuva.hora(utc("2026-12-07 12:00"), chuva.INMET, FUSO, "MS") == "07/12 12 UTC (08:00 MS)"
+    assert chuva.hora(utc("2026-12-08 00:00"), chuva.OMM, FUSO, "MS") == "08/12 00 UTC (07/12 20:00 MS)"
+    assert chuva.hora(utc("2026-12-07 12:00"), chuva.LOCAL, FUSO, "MS") == "07/12 08:00"
+    assert chuva.hora(utc("2026-12-07 12:00"), chuva.INMET, FUSO, "MS", com_ano=True) == "07/12/2026 12 UTC (08:00 MS)"
+
+
+def test_o_dia_na_tela_leva_o_comeco_e_o_fim_no_inmet_e_na_omm():
+    dia = date(2026, 12, 7)
+
+    assert chuva.dia_em_texto(dia, chuva.LOCAL, FUSO, "MS") == "07/12/2026"
+    assert chuva.dia_em_texto(dia, chuva.INMET, FUSO, "MS") == (
+        "07/12/2026 · INMET, de 06/12 12 UTC (08:00 MS) a 07/12 12 UTC (08:00 MS)")
+
+
+def test_no_boletim_o_inmet_e_a_omm_vao_so_em_utc():
+    assert chuva.janela_no_boletim(utc("2026-12-05 12:00"), utc("2026-12-06 12:00"), chuva.INMET) == (
+        "05/12/2026 12 a 06/12/2026 12 UTC (INMET)")
+    assert chuva.dia_no_boletim(date(2026, 12, 7), chuva.OMM, FUSO) == "07/12/2026 (OMM: 07/12 00 a 08/12 00 UTC)"
+
+
+def test_no_horario_do_estado_as_leituras_nao_mudam():
+    tabela = chuva_de_07_12()
+
+    assert chuva.no_relogio(tabela, chuva.LOCAL, FUSO) is tabela
+
+
+def test_a_rede_sem_leitura_passa_pelo_relogio_sem_erro():
+    # No Cloud, o CEMADEN e a ANA vêm vazios, sem a data como data
+    vazia = pd.DataFrame(columns=["Estação", "dt_local", "CHUVA"])
+
+    assert chuva.no_relogio(vazia, chuva.INMET, FUSO).empty
 
 
 # =====================================================

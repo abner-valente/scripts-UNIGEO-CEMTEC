@@ -135,22 +135,25 @@ GRANDEZAS = {g.nome: g for g in (
 )}
 
 
-def _por_modo(horaria: pd.DataFrame, modo: str, fuso, desde: pd.Timestamp) -> pd.DataFrame:
+def _por_modo(horaria: pd.DataFrame, modo: str, fuso, desde: pd.Timestamp, relogio=None) -> pd.DataFrame:
     if modo == HORA:
         tabela = horaria.assign(dt_local=horaria["hora_prevista_utc"].dt.tz_convert(fuso))
         return tabela[tabela["dt_local"] >= desde]
-    dias = openmeteo.diario(horaria, fuso)
+    # Os dias do método da chuva (`relogio`: no INMET, o UTC adiantado 12 horas; na OMM, o UTC; ver
+    # app/chuva.py), com a data no fuso do gráfico
+    relogio = relogio or fuso
+    dias = openmeteo.diario(horaria, relogio)
     dias = dias[dias["horas"] == 24]
     dias = dias.assign(dt_local=pd.to_datetime(dias["dia_previsto"]).dt.tz_localize(fuso))
-    return dias[dias["dt_local"] >= desde.normalize()]
+    return dias[dias["dia_previsto"] >= desde.tz_convert(relogio).date()]
 
 
 def series(horaria: pd.DataFrame, grandeza: str, modo: str, desde: pd.Timestamp,
-           fuso=config.FUSO_MS) -> pd.DataFrame:
+           fuso=config.FUSO_MS, relogio=None) -> pd.DataFrame:
     colunas = ["dt_local", "Modelo", "valor", "Série"]
     if horaria.empty:
         return pd.DataFrame(columns=colunas)
-    tabela = _por_modo(horaria, modo, fuso, desde)
+    tabela = _por_modo(horaria, modo, fuso, desde, relogio)
     pedacos = [tabela.assign(Modelo=tabela["modelo"].map(openmeteo.NOMES), valor=tabela[serie.coluna],
                              Série=serie.nome)[colunas]
                for serie in GRANDEZAS[grandeza].series[modo]]

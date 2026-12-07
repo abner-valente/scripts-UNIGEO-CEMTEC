@@ -1085,11 +1085,16 @@ def carimbo_do_momento(modo: str, momento, intervalo: tuple) -> str:
     return f"{momento:%Y%m%d}" if modo == variaveis.DIA else f"{momento:%Y%m%d_%H}h"
 
 
-def carimbo_da_chuva(rotulo: str, comeco, ate) -> str:
-    # O do período leva no nome do arquivo os dias que soma, como o "período inteiro" dos Mapas Boletim
+def carimbo_da_chuva(rotulo: str, comeco, ate, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> str:
+    # O do período leva no nome do arquivo os dias que soma, como o "período inteiro" dos Mapas Boletim.
+    # No INMET e na OMM, `comeco` e `ate` vêm no relógio do método (os dias dele), e o nome leva o método
+    # e, nas outras janelas, a hora em UTC
+    sufixo = f"_{metodo.nome}" if metodo.fixo else ""
     if rotulo == chuva_calc.PERIODO:
-        return (f"{comeco:%Y%m%d}_a_{ate - timedelta(days=1):%Y%m%d}" if ate.hour == 0
-                else f"{comeco:%Y%m%d}_a_{ate:%Y%m%d_%H}h")
+        return (f"{comeco:%Y%m%d}_a_{ate - timedelta(days=1):%Y%m%d}{sufixo}" if ate.hour == 0
+                else f"{comeco:%Y%m%d}_a_{ate:%Y%m%d_%H}h{sufixo}")
+    if metodo.fixo:
+        return f"{pd.Timestamp(ate).tz_convert(chuva_calc.UTC):%Y%m%d_%H}UTC{sufixo}"
     return f"{ate:%Y%m%d_%H}h"
 
 
@@ -1392,12 +1397,12 @@ def previsao_do_modelo(modelo: str, estacoes: pd.DataFrame, aviso) -> Prevista:
                     pontos_grade, origem_da_grade(modelo, pontos_grade))
 
 
-def dias_das_estacoes(prevista: Prevista) -> pd.DataFrame:
+def dias_das_estacoes(prevista: Prevista, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> pd.DataFrame:
     # A previsão de cada dia no ponto das estações; vazia se a busca das estações falhou
     if prevista.horaria_estacoes.empty:
         return pd.DataFrame()
     return diario_previsto("estações", prevista.modelo, previsao.rodada_da(prevista.horaria_estacoes),
-                           prevista.horaria_estacoes)
+                           prevista.horaria_estacoes, metodo.nome)
 
 
 def previsao_semanal(estacoes: pd.DataFrame, aviso) -> Semanal:
@@ -1452,9 +1457,21 @@ def lembrar_filtros() -> None:
             st.session_state[chave] = st.session_state[chave]
 
 
-@st.cache_data(show_spinner=False, max_entries=12)
-def diario_previsto(conjunto: str, modelo: str, rodada: datetime, _horaria: pd.DataFrame) -> pd.DataFrame:
-    return previsao.diario_com_risco(_horaria, config.FUSO_MS)
+# Os dias do estado; na página Chuva, também os do INMET e os da OMM (`metodo`, ver app/chuva.py)
+@st.cache_data(show_spinner=False, max_entries=24)
+def diario_previsto(conjunto: str, modelo: str, rodada: datetime, _horaria: pd.DataFrame,
+                    metodo: str = chuva_calc.LOCAL.nome) -> pd.DataFrame:
+    return previsao.diario_com_risco(_horaria, chuva_calc.METODOS[metodo].relogio(config.FUSO_MS))
+
+
+def subtitulo_previsto(mapa: previsao.MapaPrevisto, dia: date, hoje: date, metodo: chuva_calc.Metodo) -> str:
+    texto = previsao.subtitulo(mapa, dia, hoje)
+    return f"{texto} · {metodo.nome} ({metodo.regra})" if metodo.fixo else texto
+
+
+def carimbo_previsto(modelo: str, rodada: datetime, mapa: previsao.MapaPrevisto, dia: date, hoje: date,
+                     metodo: chuva_calc.Metodo) -> str:
+    return previsao.carimbo(modelo, rodada, mapa, dia, hoje) + (f"_{metodo.nome}" if metodo.fixo else "")
 
 
 @st.cache_data(show_spinner=False, max_entries=12)
@@ -1514,7 +1531,8 @@ def _pontos_previstos(estacoes: pd.DataFrame, nome: str):
 def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: datetime, dia: date,
                             hoje: date, rotulos: bool, ajustar: bool, diaria_grade: pd.DataFrame,
                             pontos_grade: pd.DataFrame, diaria_estacoes: pd.DataFrame,
-                            estacoes: pd.DataFrame, horaria_grade: pd.DataFrame) -> DeltaGenerator | None:
+                            estacoes: pd.DataFrame, horaria_grade: pd.DataFrame,
+                            metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> DeltaGenerator | None:
     st.markdown(f"**{mapa.nome}**")
     if mapa.risco:
         return painel_do_risco_previsto(mapa, modelo, rodada, dia, hoje, rotulos, horaria_grade, pontos_grade,
@@ -1529,18 +1547,18 @@ def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: da
     niveis = previsao.niveis(mapa, previsao.dias_somados(mapa, dia, hoje), ajustar)
     escala = None if niveis is None else tuple(float(nivel) for nivel in niveis)
 
-    png = mapa_previsto(("dias", modelo, rodada, dia, hoje), mapa.nome, mapa.paleta, mapa.unidade,
+    png = mapa_previsto(("dias", modelo, rodada, dia, hoje, metodo.nome), mapa.nome, mapa.paleta, mapa.unidade,
                         mapa.decimais, mapa.setas, rotulos, escala, _grade=grade, _estacoes=pontos)
     st.image(png, width="stretch")
     if escala is not None:
         st.image(barra_de_escala(mapa.paleta, escala, mapa.unidade), width="stretch")
     no_estado = grade[base.dentro_uf]
     st.caption(f"{np.nanmin(no_estado):.{mapa.decimais}f} a {np.nanmax(no_estado):.{mapa.decimais}f} "
-               f"{mapa.unidade} · {mapa.regra}.")
+               f"{mapa.unidade} · {mapa.regra}.{chuva_calc.nota_dos_dias(metodo)}")
 
-    carimbo = previsao.carimbo(modelo, rodada, mapa, dia, hoje)
+    carimbo = carimbo_previsto(modelo, rodada, mapa, dia, hoje, metodo)
     espec = boletim.espec(mapa.titulo, mapa.grandeza, mapa.unidade, mapa.paleta, mapa.decimais,
-                          previsao.UF, previsao.subtitulo(mapa, dia, hoje), mapa.setas,
+                          previsao.UF, subtitulo_previsto(mapa, dia, hoje, metodo), mapa.setas,
                           credito=previsao.CREDITO, coluna=mapa.nome)
     gdf = _pontos_previstos(pontos, mapa.nome)
     menu = menu_de_baixar(f"previsto_{mapa.nome}")
@@ -1553,7 +1571,7 @@ def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: da
         botao_do_geotiff(f"previsto_{mapa.nome}",
                          nome_do_geotiff(boletim.nome_do_arquivo(mapa.titulo, previsao.UF, carimbo)),
                          geotiff_previsto(valores, pontos_grade, mapa.nome, mapa.unidade,
-                                          previsao.subtitulo(mapa, dia, hoje),
+                                          subtitulo_previsto(mapa, dia, hoje, metodo),
                                           metodo_previsto(modelo, rodada, pontos_grade)))
     return menu
 
@@ -2205,7 +2223,8 @@ def celulas_do_risco(niveis: np.ndarray, estacoes: pd.DataFrame, legenda: str, u
 
 
 def painel_da_chuva_no_ponto(celulas: pd.DataFrame, celula: int, leituras: pd.DataFrame, uf: str, legenda: str,
-                             quando: str, de, ate, por_dia: bool, acumulado: bool) -> None:
+                             quando: str, de, ate, por_dia: bool, acumulado: bool,
+                             metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     # O ponto clicado na chuva: o valor do balão e a chuva do próprio ponto na mesma janela da
     # estação, com o IDW refeito a cada hora (ou dia)
     clicado = ponto_clicado(celulas, celula, uf)
@@ -2221,8 +2240,9 @@ def painel_da_chuva_no_ponto(celulas: pd.DataFrame, celula: int, leituras: pd.Da
         return
     total = f"{serie['acumulado'].iloc[-1]:.1f}".replace(".", ",")
     st.altair_chart(grafico_da_chuva_na_estacao(serie, por_dia), width="stretch")
-    st.caption(f"A chuva interpolada no ponto em cada {'dia' if por_dia else 'hora'}, de {de:%d/%m %H:%M} a "
-               f"{ate:%d/%m %H:%M}: {total} mm somados. A linha tracejada é o acumulado."
+    janela = chuva_calc.janela_em_texto(de, ate, metodo, config.recorte_de(uf).fuso, uf)
+    st.caption(f"A chuva interpolada no ponto em cada {'dia' if por_dia else 'hora'}, de {janela}: {total} mm "
+               "somados. A linha tracejada é o acumulado."
                + (" O mapa interpola o total de cada estação; quando alguma deixou de mandar horas, a soma das "
                   "barras sai um pouco diferente do valor dele." if acumulado else "") + NAVEGAR_NO_GRAFICO)
 
@@ -2329,7 +2349,8 @@ def painel_do_imovel(produto: variaveis.Produto, celulas: pd.DataFrame, imovel: 
 
 
 def painel_da_chuva_no_imovel(celulas: pd.DataFrame, imovel: car.Imovel, leituras: pd.DataFrame, uf: str,
-                              legenda: str, quando: str, de, ate, por_dia: bool, acumulado: bool) -> None:
+                              legenda: str, quando: str, de, ate, por_dia: bool, acumulado: bool,
+                              metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     dele = celulas_dele(celulas, imovel, uf)
     if dele is None:
         return
@@ -2345,7 +2366,8 @@ def painel_da_chuva_no_imovel(celulas: pd.DataFrame, imovel: car.Imovel, leitura
     st.altair_chart(grafico_da_chuva_na_estacao(serie, por_dia), width="stretch")
     st.caption(f"A chuva {imovel.onde} em cada {'dia' if por_dia else 'hora'}"
                + (f" (a média das {len(dele)} células)" if len(dele) > 1 else "")
-               + f", de {de:%d/%m %H:%M} a {ate:%d/%m %H:%M}: {total} mm somados. A linha tracejada é o acumulado."
+               + f", de {chuva_calc.janela_em_texto(de, ate, metodo, config.recorte_de(uf).fuso, uf)}: {total} mm "
+                 "somados. A linha tracejada é o acumulado."
                + (" O mapa interpola o total de cada estação; quando alguma deixou de mandar horas, a soma das "
                   "barras sai um pouco diferente do valor dele." if acumulado else "") + NAVEGAR_NO_GRAFICO)
 
@@ -2501,7 +2523,8 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
                             quando_no_arquivo: str, serie_de, serie_ate, acumulado: bool, leituras: pd.DataFrame,
                             apoio: pd.DataFrame, das_redes: pd.DataFrame, cadastro_das_redes: pd.DataFrame,
                             estacoes: pd.DataFrame, fora: set[str], uf: str, imovel: car.Imovel | None = None,
-                            automaticas: dict[str, str] | None = None) -> None:
+                            automaticas: dict[str, str] | None = None,
+                            metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     # A vista navegável da página Chuva: a superfície (ou o relevo) da janela escolhida, com os
     # pluviômetros do CEMADEN em laranja e as telemétricas da ANA em roxo. O clique abre a chuva do
     # ponto ou da estação embaixo. `fora` já traz as que a regra da chuva tirou (`automaticas`). As
@@ -2568,23 +2591,28 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
     tipo, escolhida = st.session_state.get("escolha_chuva_interativa", (None, None))
     # Hora a hora até 4 dias; mais que isso, por dia, para as barras caberem
     por_dia = (serie_ate - serie_de) > timedelta(days=4)
+    # Por dia, os dias são os do método; hora a hora, as horas ficam no horário do estado
+    fuso = config.recorte_de(uf).fuso
+    if por_dia:
+        leituras, apoio, das_redes = (chuva_calc.no_relogio(dados, metodo, fuso) for dados in (leituras, apoio, das_redes))
     # A chuva do ponto e a do imóvel, sem as retiradas e com o CEMADEN e a ANA, como o mapa
     do_mapa = retiradas.retirar(pd.concat([leituras, apoio, das_redes], ignore_index=True), fora)
     if imovel is not None:
         paineis_dos_imoveis(imovel, celulas, uf, legenda, na_tabela(1, "mm"),
                             lambda escolhido: painel_da_chuva_no_imovel(celulas, escolhido, do_mapa, uf, legenda, quando,
-                                                                        serie_de, serie_ate, por_dia, acumulado),
+                                                                        serie_de, serie_ate, por_dia, acumulado,
+                                                                        metodo),
                             "imovel_do_grafico_chuva")
     if tipo == "ponto":
         painel_da_chuva_no_ponto(celulas, escolhida, do_mapa, uf, legenda, quando, serie_de, serie_ate, por_dia,
-                                 acumulado)
+                                 acumulado, metodo)
     elif tipo == "estacao" and escolhida in set(estacoes["Estação"]) | set(cadastro_das_redes["Estação"]):
         da_rede_clicada = escolhida in set(cadastro_das_redes["Estação"])
         serie = interativo.serie_da_chuva(das_redes if da_rede_clicada else leituras, escolhida, serie_de,
                                           serie_ate, por_dia)
         total = serie["chuva"].sum(min_count=1)
         st.subheader(f"{escolhida} — " + (f"{total:.1f} mm".replace(".", ",") if pd.notna(total) else "sem dado")
-                     + f" de {serie_de:%d/%m %H:%M} a {serie_ate:%d/%m %H:%M}")
+                     + f" de {chuva_calc.janela_em_texto(serie_de, serie_ate, metodo, fuso, uf)}")
         if serie.empty or pd.isna(total):
             st.info("A estação não registrou chuva nessa janela.")
         else:
@@ -3008,23 +3036,50 @@ def qualidade_dos_dados(uf: str, estacoes: pd.DataFrame, inicio: datetime, fim: 
 # ----- CHUVA ---------------------------------------------------------------------------------
 # A chuva tem página própria porque é a única que precisa de dado fora do período escolhido: o
 # acumulado de 96 h, e o do mês, começam antes do início da janela da barra lateral. Uma consulta
-# só, desde o começo do mês da primeira hora do período, fecha qualquer janela de qualquer instante
+# só, desde a véspera do começo do mês da primeira hora do período, fecha qualquer janela de qualquer
+# instante, em qualquer método
+def manter_a_escolha(chave: str, opcoes: list, ate_ela=lambda opcao, anterior: opcao <= anterior) -> None:
+    # Para o select_slider sem `value`: fica a escolha de antes, se ainda é uma das opções; se não (outro
+    # método, outra janela, outro período), a última opção até ela, ou a última de todas
+    anterior = st.session_state.get(chave)
+    antes = [] if anterior is None else [opcao for opcao in opcoes if ate_ela(opcao, anterior)]
+    st.session_state[chave] = antes[-1] if antes else opcoes[-1]
+
+
 def pagina_chuva() -> None:
     st.title("Chuva")
     aviso = st.container()
     sem_token()
     uf, recorte, intervalo, estacoes, imovel = barra_do_observado(aviso)
     inicio, fim = janela_do_periodo(intervalo, recorte)
-    inicio_local, fim_local = inicio.astimezone(recorte.fuso), fim.astimezone(recorte.fuso)
+    fuso = recorte.fuso
+    inicio_local, fim_local = inicio.astimezone(fuso), fim.astimezone(fuso)
     horas_do_periodo = pd.date_range(inicio_local + pd.Timedelta(hours=1), fim_local, freq="h")
     desde = chuva_calc.inicio_necessario(horas_do_periodo[0])
-    agregacao, vista_tela = st.columns([2, 1])
+    carga = chuva_calc.inicio_da_carga(horas_do_periodo[0])
+    agregacao, metodo_tela, vista_tela = st.columns([2, 1.5, 1])
     modo = agregacao.segmented_control("Agregação", MODOS_DA_CHUVA, default=MODOS_DA_CHUVA[0],
                                        key="modo_chuva") or MODOS_DA_CHUVA[0]
+    nome_do_metodo = metodo_tela.segmented_control(
+        "Método", list(chuva_calc.METODOS), default=chuva_calc.LOCAL.nome, key="metodo_chuva",
+        format_func=lambda nome: uf if nome == chuva_calc.LOCAL.nome else nome, disabled=modo == "Hora a hora",
+        help=f"Onde o dia vira e onde a janela fecha. **{uf}**: o dia de 00:00 a 24:00 no horário do estado, e a "
+             "janela termina em qualquer hora. **INMET**: o dia de 12 a 12 UTC, com a data do fim. **OMM**: o dia "
+             "de 00 a 24 UTC. No INMET e na OMM, as janelas de 3, 6 e 12 h fecham nos múltiplos delas, em UTC, e "
+             "as de um dia ou mais, o mensal e o do período na virada do dia do método. Na hora a hora, não muda "
+             "nada.")
+    # Hora a hora, a hora é a mesma em qualquer método
+    metodo = (chuva_calc.METODOS.get(nome_do_metodo or "", chuva_calc.LOCAL) if modo != "Hora a hora"
+              else chuva_calc.LOCAL)
+    # O período da barra lateral nos dias do método: no INMET, das 12 UTC da véspera do primeiro dia às
+    # 12 UTC do último; na OMM, das 00 UTC do primeiro às 24 UTC do último. O fim do último dia no
+    # estado é o teto
+    inicio_m = chuva_calc.comeco_do_dia(intervalo[0], metodo, fuso)
+    fim_m = min(fim_local, chuva_calc.comeco_do_dia(intervalo[1] + timedelta(days=1), metodo, fuso))
     vista = vista_tela.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0],
                                          key="vista_chuva") or VISTAS_DO_MAPA[0]
     if not st.session_state.get("chuva_liberada"):
-        st.info(f"Os acumulados olham para trás: para fechar o mensal, a consulta vai até **{desde:%d/%m}**. São as "
+        st.info(f"Os acumulados olham para trás: para fechar o mensal, a consulta vai até **{carga:%d/%m}**. São as "
                 f"{len(estacoes)} estações do estado, mais as vizinhas para a borda. Na primeira vez demora; depois "
                 "vem do cache.")
         if st.button("Carregar a chuva do mês", type="primary", key="liberar_chuva"):
@@ -3032,11 +3087,11 @@ def pagina_chuva() -> None:
             st.rerun()
         return
     leituras, ausentes = carregar_leituras(tuple(estacoes["CD_ESTACAO"]), tuple(estacoes["Estação"]),
-                                           desde.astimezone(config.FUSO_UTC), fim, uf,
-                                           f"Consultando a chuva desde {desde:%d/%m}")
+                                           carga.astimezone(config.FUSO_UTC), fim, uf,
+                                           f"Consultando a chuva desde {carga:%d/%m}")
     vizinhas = estacoes_vizinhas(uf)
     apoio, _ = carregar_leituras(tuple(vizinhas["CD_ESTACAO"]), tuple(vizinhas["Estação"]),
-                                 desde.astimezone(config.FUSO_UTC), fim, uf, "Consultando a chuva das estações vizinhas")
+                                 carga.astimezone(config.FUSO_UTC), fim, uf, "Consultando a chuva das estações vizinhas")
     if leituras.empty or chuva_calc.COLUNA not in leituras:
         st.warning("Não veio chuva de nenhuma estação no período.")
         return
@@ -3055,8 +3110,8 @@ def pagina_chuva() -> None:
                                  aviso=None if com_a_regra else SEM_A_REGRA_DA_CHUVA)
 
     fora = retiradas_da_variavel("Chuva")
-    ana_do_estado, ana_vizinhas = carregar_chuva_ana(desde.astimezone(config.FUSO_UTC), fim, uf)
-    das_redes = juntas(carregar_chuva_cemaden(desde.astimezone(config.FUSO_UTC), fim, uf), ana_do_estado)
+    ana_do_estado, ana_vizinhas = carregar_chuva_ana(carga.astimezone(config.FUSO_UTC), fim, uf)
+    das_redes = juntas(carregar_chuva_cemaden(carga.astimezone(config.FUSO_UTC), fim, uf), ana_do_estado)
     apoio = juntas(apoio, ana_vizinhas)
     periodo_painel = config.Periodo.de_datas(*intervalo, fuso=recorte.fuso)
     if modo == MODOS_DA_CHUVA[0]:
@@ -3065,55 +3120,76 @@ def pagina_chuva() -> None:
         rotulo = janela_tela.selectbox("Janela", rotulos_janela, index=rotulos_janela.index("24 h"), key="janela_chuva",
                                        help="Uma por vez. Cada janela conta para trás a partir do instante ao lado. O "
                                             "mensal começa no dia 1º; o do período, no primeiro dia da barra lateral.")
-        ate = ate_tela.select_slider("Acumulado até", options=list(horas_do_periodo), value=horas_do_periodo[-1],
-                                     format_func=lambda marca: f"{marca:%d/%m %H:%M}", key="ate_chuva",
-                                     help="A janela conta para trás a partir deste instante.")
-        if not chuva_calc.cobre(leituras, ate, rotulo, inicio_local):
+        # No INMET e na OMM, só os instantes em que a janela fecha (a do período, depois do começo dele)
+        opcoes = [hora for hora in chuva_calc.fechamentos(horas_do_periodo, rotulo, metodo, fuso) if hora > inicio_m]
+        if not opcoes:
+            gaveta()
+            st.warning(f"A janela de {rotulo} ainda não fechou no método {metodo.nome} dentro do período.")
+            return
+        manter_a_escolha("ate_chuva", opcoes)
+        ate = ate_tela.select_slider("Acumulado até", options=opcoes, key="ate_chuva",
+                                     format_func=lambda marca: chuva_calc.hora(marca, metodo, fuso, uf),
+                                     help="A janela conta para trás a partir deste instante."
+                                          + (f" No {metodo.nome}, só os horários em que ela fecha, em UTC, com a "
+                                             f"hora de {uf} ao lado." if metodo.fixo else ""))
+        # As contas no relógio do método: é nele que o mês e o período começam à 00:00
+        ate_m = ate.tz_convert(metodo.relogio(fuso))
+        if not chuva_calc.cobre(leituras, ate_m, rotulo, inicio_m):
             gaveta(com_a_regra=chuva_calc.validada(rotulo))
             st.warning(f"Não há dado que alcance o começo da janela de {rotulo}: o acumulado mostraria menos chuva do "
                        "que caiu.")
             return
         produto = variaveis.por_nome("Chuva acumulada")
-        valores, valores_apoio, valores_das_redes = (chuva_calc.acumulado(dados, ate, rotulo, inicio_local)
+        valores, valores_apoio, valores_das_redes = (chuva_calc.acumulado(dados, ate_m, rotulo, inicio_m)
                                                      for dados in (leituras, apoio, das_redes))
-        horas = chuva_calc.horas_da_janela(ate, rotulo, inicio_local)
-        comeco, _ = chuva_calc.janela(ate, rotulo, inicio_local)
+        horas = chuva_calc.horas_da_janela(ate_m, rotulo, inicio_m)
+        comeco, _ = chuva_calc.janela(ate_m, rotulo, inicio_m)
         # A regra da chuva, nas janelas de 96 h, mensal e do período: o INMET e a ANA dos vizinhos (com o
         # estado), e as outras redes do estado
         com_a_regra = chuva_calc.validada(rotulo)
         automaticas = (chuva_calc.invalidas([pd.concat([leituras, apoio], ignore_index=True), das_redes], comeco, ate,
                                             coordenadas_dos_mapas(uf))
                        if com_a_regra else {})
-        quando, legenda = f"{comeco:%d/%m %H:%M} a {ate:%d/%m %H:%M}", chuva_calc.legenda(rotulo)
+        quando, legenda = chuva_calc.janela_em_texto(comeco, ate, metodo, fuso, uf), chuva_calc.legenda(rotulo)
         serie_de, serie_ate = comeco, ate
-        carimbo, nome_do_arquivo = carimbo_da_chuva(rotulo, comeco, ate), boletim.nome_da_chuva(rotulo)
-        quando_no_arquivo = f"{comeco:%d/%m/%Y %H:%M} a {ate:%d/%m/%Y %H:%M}"
-        subtitulo = periodo_painel.descrever_janela(comeco, ate)
+        carimbo, nome_do_arquivo = carimbo_da_chuva(rotulo, comeco, ate_m, metodo), boletim.nome_da_chuva(rotulo)
+        quando_no_arquivo = chuva_calc.janela_em_texto(comeco, ate, metodo, fuso, uf, com_ano=True)
+        subtitulo = (chuva_calc.janela_no_boletim(comeco, ate, metodo) if metodo.fixo
+                     else periodo_painel.descrever_janela(comeco, ate))
     else:
-        # Hora a hora e por dia respeitam o período escolhido, como as outras páginas
+        # Hora a hora e por dia respeitam o período escolhido, como as outras páginas. Por dia, os dias
+        # são os do método, e ficam os que têm a data dentro do período
         tipo = variaveis.HORA if modo == "Hora a hora" else variaveis.DIA
-        do_periodo, apoio_periodo, redes_periodo = (dados[dados["dt_local"] > inicio_local]
+        do_periodo, apoio_periodo, redes_periodo = (chuva_calc.no_relogio(dados[dados["dt_local"] > inicio_m], metodo,
+                                                                          fuso)
                                                     for dados in (leituras, apoio, das_redes))
-        paradas = variaveis.momentos(do_periodo, tipo)
+        paradas = [parada for parada in variaveis.momentos(do_periodo, tipo)
+                   if tipo == variaveis.HORA or intervalo[0] <= parada.date() <= intervalo[1]]
         if not paradas:
             gaveta()
             st.warning("Sem leituras no período escolhido.")
             return
         formatar = ((lambda marca: f"{marca:%d/%m/%Y}") if tipo == variaveis.DIA
                     else (lambda marca: f"{marca:%d/%m %H:%M}"))
-        momento = st.select_slider("Quando", options=paradas, value=paradas[-1], format_func=formatar,
-                                   key=f"quando_chuva_{tipo}")
+        # O dia escolhido continua o mesmo ao trocar de método (as datas são as mesmas, os instantes não)
+        manter_a_escolha(f"quando_chuva_{tipo}", paradas,
+                         (lambda opcao, anterior: opcao.date() <= anterior.date()) if tipo == variaveis.DIA
+                         else (lambda opcao, anterior: opcao <= anterior))
+        momento = st.select_slider("Quando", options=paradas, format_func=formatar, key=f"quando_chuva_{tipo}")
         produto = variaveis.por_nome("Chuva na hora" if tipo == variaveis.HORA else "Chuva acumulada")
         valores, valores_apoio, valores_das_redes = (
             variaveis.por_estacao(produto, variaveis.recorte(dados, tipo, momento))
             for dados in (do_periodo, apoio_periodo, redes_periodo))
         horas = 1.0 if tipo == variaveis.HORA else 24.0
-        quando = formatar(momento)
+        quando = chuva_calc.dia_em_texto(momento.date(), metodo, fuso, uf) if metodo.fixo else formatar(momento)
         legenda = "Chuva na hora" if tipo == variaveis.HORA else "Chuva do dia"
-        serie_de, serie_ate = inicio_local, fim_local
-        carimbo, nome_do_arquivo = carimbo_do_momento(tipo, momento, intervalo), produto.nome
-        quando_no_arquivo = f"{momento:%d/%m/%Y}" if tipo == variaveis.DIA else f"{momento:%d/%m/%Y %H:%M}"
-        subtitulo = boletim.subtitulo(tipo, momento, periodo_painel)
+        serie_de, serie_ate = inicio_m, fim_m
+        carimbo = carimbo_do_momento(tipo, momento, intervalo) + (f"_{metodo.nome}" if metodo.fixo else "")
+        nome_do_arquivo = produto.nome
+        quando_no_arquivo = (quando if metodo.fixo else f"{momento:%d/%m/%Y}" if tipo == variaveis.DIA
+                             else f"{momento:%d/%m/%Y %H:%M}")
+        subtitulo = (chuva_calc.dia_no_boletim(momento.date(), metodo, fuso) if metodo.fixo
+                     else boletim.subtitulo(tipo, momento, periodo_painel))
         ate = None
         automaticas, com_a_regra = {}, False
     gaveta(automaticas, com_a_regra)
@@ -3142,7 +3218,7 @@ def pagina_chuva() -> None:
         mapa_navegavel_da_chuva(produto, valores, do_inmet, valores_apoio, valores_das_redes, niveis, escritos, em_3d,
                                 quando, legenda, nome_do_arquivo, carimbo, quando_no_arquivo, serie_de, serie_ate,
                                 modo == MODOS_DA_CHUVA[0], leituras, apoio, das_redes, cadastro_das_redes, estacoes,
-                                fora, uf, imovel, automaticas)
+                                fora, uf, imovel, automaticas, metodo)
     else:
         _, meio, _ = st.columns([1, 3, 1])
         with meio:
@@ -3157,9 +3233,9 @@ def pagina_chuva() -> None:
                        if "CHUVA" in das_redes else 0)
         barras_da_janela(rotulo, todas_as_medidas, len(estacoes) + com_leitura)
     st.divider()
-    cascata_do_estado(leituras, estacoes, desde, ate if ate is not None else fim_local)
+    cascata_do_estado(leituras, estacoes, desde, ate if ate is not None else fim_m, metodo, uf, fuso)
     st.divider()
-    cascata_das_escolhidas(uf, estacoes, inicio, fim)
+    cascata_das_escolhidas(estacoes, leituras, inicio_m, fim_m, metodo, fuso)
     if ausentes:
         st.caption(f"Sem dados no período ({len(ausentes)}): {', '.join(ausentes)}")
 
@@ -3183,25 +3259,33 @@ def barras_da_janela(rotulo: str, valores: pd.Series, nas_contas: int) -> None:
                             "por \"|\" e com a vírgula nas casas decimais.")
 
 
-def cascata_do_estado(leituras: pd.DataFrame, estacoes: pd.DataFrame, desde, ate) -> None:
+def cascata_do_estado(leituras: pd.DataFrame, estacoes: pd.DataFrame, desde, ate, metodo: chuva_calc.Metodo,
+                      uf: str, fuso) -> None:
     # Sai do mesmo dado dos acumulados, então não custa consulta nenhuma: responde quando choveu no
-    # período, e não onde
+    # período, e não onde. Por dia, os dias do método, desde o primeiro que as janelas pedem
     st.subheader("Cascata do estado")
     por_dia = MODOS_GRAFICO[st.radio("Agregação", list(MODOS_GRAFICO), horizontal=True,
                                      key="modo_cascata_estado")] == variaveis.DIA
-    barras = chuva_calc.cascata_do_estado(leituras[leituras["dt_local"] <= ate], por_dia=por_dia)
+    ate_ela = leituras[leituras["dt_local"] <= ate]
+    if por_dia:
+        primeiro = chuva_calc.comeco_do_dia(desde.date(), metodo, fuso)
+        ate_ela = chuva_calc.no_relogio(ate_ela[ate_ela["dt_local"] > primeiro], metodo, fuso)
+    barras = chuva_calc.cascata_do_estado(ate_ela, por_dia=por_dia)
+    quando = chuva_calc.hora(ate, metodo, fuso, uf)
     if barras["valor"].sum() == 0:
-        st.info(f"Nenhuma estação do estado registrou chuva até {ate:%d/%m %H:%M}.")
+        st.info(f"Nenhuma estação do estado registrou chuva até {quando}.")
         return
     st.altair_chart(cascata_da_chuva(barras, por_dia), width="stretch")
     st.caption(f"**Soma das {len(estacoes)} estações** em cada passo, empilhada no que já tinha caído. É o ritmo da "
                "chuva no período, e **não** quanto choveu num lugar: milímetros de estações diferentes somados não "
                "descrevem ponto nenhum do mapa. " +
-               (f"Um dia por barra, de {desde:%d/%m} até {ate:%d/%m %H:%M}." if por_dia
-                else f"As últimas 24 horas até {ate:%d/%m %H:%M}."))
+               (f"Um dia por barra{f', no método {metodo.nome}' if metodo.fixo else ''}, de {desde:%d/%m} até "
+                f"{quando}." if por_dia else f"As últimas 24 horas até {quando}."))
 
 
-def cascata_das_escolhidas(uf: str, estacoes: pd.DataFrame, inicio: datetime, fim: datetime) -> None:
+def cascata_das_escolhidas(estacoes: pd.DataFrame, leituras: pd.DataFrame, de, ate, metodo: chuva_calc.Metodo,
+                           fuso) -> None:
+    # Do mesmo dado dos acumulados (todas as estações do estado), no período nos dias do método
     st.subheader("Cascata das estações escolhidas")
     # As mesmas estações das séries temporais da página Mapas (a escolha vale para as duas páginas)
     st.session_state["estacoes"] = [nome for nome in st.session_state.get("estacoes", [])
@@ -3213,8 +3297,9 @@ def cascata_das_escolhidas(uf: str, estacoes: pd.DataFrame, inicio: datetime, fi
         return
     por_dia = MODOS_GRAFICO[st.radio("Agregação", list(MODOS_GRAFICO), horizontal=True,
                                      key="modo_cascata")] == variaveis.DIA
-    codigos = tuple(estacoes.set_index("Estação").loc[nomes, "CD_ESTACAO"])
-    tabela, _ = carregar_leituras(codigos, tuple(nomes), inicio, fim, uf)
+    tabela = leituras[leituras["Estação"].isin(nomes) & (leituras["dt_local"] > de) & (leituras["dt_local"] <= ate)]
+    if por_dia:
+        tabela = chuva_calc.no_relogio(tabela, metodo, fuso)
     barras = chuva_calc.cascata(tabela, por_dia=por_dia)
     if barras.empty:
         st.warning("A API não devolveu chuva nas estações escolhidas.")
@@ -3237,7 +3322,8 @@ def cascata_das_escolhidas(uf: str, estacoes: pd.DataFrame, inicio: datetime, fi
                                                  altura=240), width="stretch")
     st.caption("Cada barra é a chuva daquele passo, empilhada no que já tinha caído; a barra escura no fim é o "
                "total. O rótulo só vai onde choveu — num período seco seriam dezenas de zeros cobrindo o desenho. " +
-               ("Um dia por barra." if por_dia else "As últimas 24 horas do período — uma semana daria 168 barras."))
+               (f"Um dia por barra{f', no método {metodo.nome}' if metodo.fixo else ''}." if por_dia
+                else "As últimas 24 horas do período — uma semana daria 168 barras."))
 
 
 # ----- RISCO DE FOGO -------------------------------------------------------------------------
@@ -3671,12 +3757,13 @@ def legenda_da_rodada(modelo: str, rodada: datetime) -> None:
 
 # --- por dia ------------------------------------------------------------------------------
 def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date, hoje: date, escritos: bool,
-                     ajustar: bool, em_3d: bool, estacoes: pd.DataFrame, imovel: car.Imovel | None) -> None:
+                     ajustar: bool, em_3d: bool, estacoes: pd.DataFrame, imovel: car.Imovel | None,
+                     metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     # A vista navegável de um mapa do dia, já escolhidos o mapa, o dia e as caixas
     modelo, rodada, horaria = prevista.modelo, prevista.rodada, prevista.horaria
     pontos_grade, origem = prevista.pontos_grade, prevista.origem
-    diaria_grade = diario_previsto("grade", modelo, rodada, horaria)
-    diaria_estacoes = dias_das_estacoes(prevista)
+    diaria_grade = diario_previsto("grade", modelo, rodada, horaria, metodo.nome)
+    diaria_estacoes = dias_das_estacoes(prevista, metodo)
 
     grade, malha = grade_do_ponto(previsao.UF), malha_fina(previsao.UF)
     da_grade = pontos_da_origem(origem, pontos_grade)
@@ -3713,10 +3800,10 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
         gravar = geotiff_do_risco_previsto(mapa, nivel, horas_alto, previsao.subtitulo_do_risco(dia), modelo, rodada)
         ajuda = AJUDA_DO_GEOTIFF_DO_RISCO if mapa.risco == "nivel" else AJUDA_DO_GEOTIFF_DAS_HORAS
     else:
-        chave = ("dia", modelo, rodada, mapa.nome, dia, hoje)
+        chave = ("dia", modelo, rodada, mapa.nome, dia, hoje, metodo.nome)
         valores = previsao.valores_do_dia(diaria_grade, mapa, dia, hoje)
-        gravar = geotiff_previsto(valores, pontos_grade, mapa.nome, mapa.unidade, previsao.subtitulo(mapa, dia, hoje),
-                                  metodo_previsto(modelo, rodada, pontos_grade))
+        gravar = geotiff_previsto(valores, pontos_grade, mapa.nome, mapa.unidade,
+                                  subtitulo_previsto(mapa, dia, hoje, metodo), metodo_previsto(modelo, rodada, pontos_grade))
         ajuda = AJUDA_DO_GEOTIFF
         calculadas = superficies_previstas(chave, _valores=valores, _pontos=pontos_grade,
                                            _direcoes=previsao.direcoes_do_dia(diaria_grade, dia) if mapa.setas else None)
@@ -3747,23 +3834,25 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
     tipo, escolhida = mapa_previsto_na_tela(
         imagem, pontos, celulas, relevo, imovel, chave_do_mapa("mapa_previsto_interativo", em_3d, imovel),
         bool(mapa.risco), mapa.risco == "nivel", niveis, mapa.paleta, "horas" if mapa.risco else mapa.unidade,
-        legenda_do_mapa(mapa.nome, previsao.nome_do_dia(dia), resumo, mapa.regra, conta, em_3d), escritos)
+        legenda_do_mapa(mapa.nome, previsao.nome_do_dia(dia), resumo, mapa.regra, conta, em_3d)
+        + chuva_calc.nota_dos_dias(metodo), escritos)
     with menu_de_baixar("previsto_interativo_dia"):
         botao_do_geotiff("previsto_interativo_dia",
                          nome_do_geotiff(boletim.nome_do_arquivo(mapa.titulo.replace(" — ", " "), previsao.UF,
-                                                                 previsao.carimbo(modelo, rodada, mapa, dia, hoje))),
+                                                                 carimbo_previsto(modelo, rodada, mapa, dia, hoje,
+                                                                                  metodo))),
                          gravar, ajuda)
     if imovel is not None:
         paineis_dos_imoveis(imovel, celulas, previsao.UF, mapa.nome,
                             risco_na_tabela if mapa.risco == "nivel" else horas_na_tabela if mapa.risco == "horas"
                             else na_tabela(mapa.decimais, mapa.unidade),
                             lambda escolhido: painel_previsto_no_imovel(mapa, celulas, escolhido, pontos_grade, modelo,
-                                                                        dia, hoje),
+                                                                        dia, hoje, metodo),
                             "imovel_do_grafico_previsto")
     if tipo == "ponto":
-        painel_previsto_no_ponto(mapa, celulas, escolhida, pontos_grade, modelo, dia, hoje)
+        painel_previsto_no_ponto(mapa, celulas, escolhida, pontos_grade, modelo, dia, hoje, metodo)
     elif tipo == "estacao" and escolhida in set(estacoes["Estação"]):
-        painel_previsto_na_estacao(mapa, escolhida, estacoes, dia, hoje)
+        painel_previsto_na_estacao(mapa, escolhida, estacoes, dia, hoje, metodo)
 
 
 def _com_o_valor(mapa: previsao.MapaPrevisto, pedacos: list[pd.DataFrame]) -> pd.DataFrame:
@@ -3781,7 +3870,7 @@ def _com_o_valor(mapa: previsao.MapaPrevisto, pedacos: list[pd.DataFrame]) -> pd
 
 
 def dias_no_ponto(mapa: previsao.MapaPrevisto, tabelas: list[pd.DataFrame], pontos_grade: pd.DataFrame, lons, lats,
-                  hoje: date) -> pd.DataFrame:
+                  hoje: date, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> pd.DataFrame:
     # Os três modelos no ponto (ou nas células do imóvel), pela mesma bilinear que pinta o mapa
     pedacos = []
     for horaria in tabelas:
@@ -3790,18 +3879,20 @@ def dias_no_ponto(mapa: previsao.MapaPrevisto, tabelas: list[pd.DataFrame], pont
             dias = previsao.risco_no_ponto(largos_do_risco_previsto(modelo, rodada, horaria), pontos_grade, lons,
                                            lats, hoje)
         else:
-            serie = previsao.diario_no_ponto(diario_previsto("grade", modelo, rodada, horaria), pontos_grade, lons,
-                                             lats, mapa.coluna, hoje)
+            serie = previsao.diario_no_ponto(diario_previsto("grade", modelo, rodada, horaria, metodo.nome),
+                                             pontos_grade, lons, lats, mapa.coluna, hoje)
             dias = pd.DataFrame({"dia_previsto": serie.index, mapa.coluna: serie.to_numpy()})
         pedacos.append(dias.assign(modelo=modelo))
     return _com_o_valor(mapa, pedacos)
 
 
-def dias_na_estacao(mapa: previsao.MapaPrevisto, tabelas: list[pd.DataFrame], codigo: str, hoje: date) -> pd.DataFrame:
+def dias_na_estacao(mapa: previsao.MapaPrevisto, tabelas: list[pd.DataFrame], codigo: str, hoje: date,
+                    metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> pd.DataFrame:
     # A previsão de cada modelo no ponto da estação, a mesma da página Estações
     pedacos = []
     for horaria in tabelas:
-        diaria = diario_previsto("estações", horaria["modelo"].iloc[0], previsao.rodada_da(horaria), horaria)
+        diaria = diario_previsto("estações", horaria["modelo"].iloc[0], previsao.rodada_da(horaria), horaria,
+                                 metodo.nome)
         pedacos.append(diaria[(diaria["ponto"] == codigo) & (diaria["horas"] == 24) & (diaria["dia_previsto"] >= hoje)])
     return _com_o_valor(mapa, pedacos)
 
@@ -3853,41 +3944,45 @@ def no_dia_escolhido(mapa: previsao.MapaPrevisto, dias: pd.DataFrame, dia: date,
 
 
 def painel_previsto_no_ponto(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame, celula: int,
-                             pontos_grade: pd.DataFrame, modelo: str, dia: date, hoje: date) -> None:
+                             pontos_grade: pd.DataFrame, modelo: str, dia: date, hoje: date,
+                             metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     clicado = ponto_clicado(celulas, celula, previsao.UF)
     if clicado is None:
         return
     ponto, lon, lat = clicado
     cabecalho_do_ponto_previsto(ponto, lon, lat, f"**No mapa ({openmeteo.NOMES[modelo]}, {previsao.nome_do_dia(dia)}):** "
                                                  f"{valor_da_celula(mapa, ponto)}")
-    dias = dias_no_ponto(mapa, previsoes_dos_tres(pontos_grade), pontos_grade, lon, lat, hoje)
+    dias = dias_no_ponto(mapa, previsoes_dos_tres(pontos_grade), pontos_grade, lon, lat, hoje, metodo)
     if dias.empty:
         st.info(f"Nenhum modelo traz {mapa.nome.lower()} para esse ponto.")
         return
     graficos_previstos(mapa, dias)
     st.caption(" ".join(parte for parte in (no_dia_escolhido(mapa, dias, dia, hoje),
-                                            f"Os três modelos no ponto, dia a dia. {CONTA_DO_PONTO}") if parte))
+                                            f"Os três modelos no ponto, dia a dia. {CONTA_DO_PONTO}"
+                                            f"{chuva_calc.nota_dos_dias(metodo)}") if parte))
 
 
 def painel_previsto_na_estacao(mapa: previsao.MapaPrevisto, nome: str, estacoes: pd.DataFrame, dia: date,
-                               hoje: date) -> None:
+                               hoje: date, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     codigo = str(estacoes.set_index("Estação").loc[nome, "CD_ESTACAO"])
     tabelas, avisos = previsao_dos_pontos("estações", openmeteo.pontos_das_estacoes(estacoes), config.MODELOS_PREVISAO)
     for texto in avisos:
         st.warning(texto)
     st.subheader(nome)
-    dias = dias_na_estacao(mapa, tabelas, codigo, hoje)
+    dias = dias_na_estacao(mapa, tabelas, codigo, hoje, metodo)
     if dias.empty:
         st.info(f"Nenhum modelo traz {mapa.nome.lower()} para {nome}.")
         return
     graficos_previstos(mapa, dias)
     st.caption(" ".join(parte for parte in (no_dia_escolhido(mapa, dias, dia, hoje),
-                                            "Os três modelos no ponto da estação, dia a dia, como na página Estações.")
+                                            "Os três modelos no ponto da estação, dia a dia, como na página Estações."
+                                            + chuva_calc.nota_dos_dias(metodo))
                         if parte))
 
 
 def painel_previsto_no_imovel(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame, imovel: car.Imovel,
-                              pontos_grade: pd.DataFrame, modelo: str, dia: date, hoje: date) -> None:
+                              pontos_grade: pd.DataFrame, modelo: str, dia: date, hoje: date,
+                              metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     # Nas variáveis e na chuva, a média das células do imóvel; no risco, o pior delas, como no observado
     dele = celulas_dele(celulas, imovel, previsao.UF)
     if dele is None:
@@ -3905,7 +4000,7 @@ def painel_previsto_no_imovel(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame
                         conta="Cada célula leva o valor do modelo, a mesma bilinear que pinta o mapa"
                               + (f"; o imóvel leva {pior_ou_media} delas." if len(dele) > 1 else "."))
     lons, lats = coordenadas_das_celulas(dele, previsao.UF)
-    dias = dias_no_ponto(mapa, previsoes_dos_tres(pontos_grade), pontos_grade, lons, lats, hoje)
+    dias = dias_no_ponto(mapa, previsoes_dos_tres(pontos_grade), pontos_grade, lons, lats, hoje, metodo)
     if dias.empty:
         st.info(f"Nenhum modelo traz {mapa.nome.lower()} para o imóvel.")
         return
@@ -3913,7 +4008,7 @@ def painel_previsto_no_imovel(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame
     celulas_no_texto = f" ({pior_ou_media} das {len(dele)} células)" if len(dele) > 1 else ""
     st.caption(" ".join(parte for parte in (no_dia_escolhido(mapa, dias, dia, hoje),
                                             f"Os três modelos {imovel.onde}{celulas_no_texto}, dia a dia. "
-                                            f"{CONTA_DO_PONTO}") if parte))
+                                            f"{CONTA_DO_PONTO}{chuva_calc.nota_dos_dias(metodo)}") if parte))
 
 
 # --- hora a hora --------------------------------------------------------------------------
@@ -4306,12 +4401,12 @@ def barra_da_previsao(aviso, com_modelo: bool = True) -> tuple[str, pd.DataFrame
     return modelo, estacoes, imovel
 
 
-def dia_previsto(prevista: Prevista, chave: str) -> tuple[date, date] | None:
+def dia_previsto(prevista: Prevista, chave: str, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> tuple[date, date] | None:
     # O dia do mapa e o de hoje. Trocando de modelo, o dia escolhido pode não existir no outro (o ICON
     # para no dia 7): fica o último que o modelo tem até ele, e não o primeiro, para quem olhava o fim
-    # da semana
-    diaria_grade = diario_previsto("grade", prevista.modelo, prevista.rodada, prevista.horaria)
-    hoje = pd.Timestamp.now(tz=config.FUSO_MS).date()
+    # da semana. No INMET e na OMM, os dias do método, e hoje é o dia do método que está correndo
+    diaria_grade = diario_previsto("grade", prevista.modelo, prevista.rodada, prevista.horaria, metodo.nome)
+    hoje = pd.Timestamp.now(tz=metodo.relogio(config.FUSO_MS)).date()
     dias = previsao.dias_inteiros(diaria_grade, hoje)
     if not dias:
         st.warning(f"O {openmeteo.NOMES[prevista.modelo]} não trouxe nenhum dia inteiro de hoje em diante.")
@@ -4341,10 +4436,11 @@ def hora_prevista(prevista: Prevista, chave: str) -> tuple[pd.Timestamp, pd.Time
 
 
 def mapa_previsto_escolhido(pagina: str, prevista: Prevista, mapa: previsao.MapaPrevisto, modo: str, vista: str,
-                            estacoes: pd.DataFrame, imovel: car.Imovel | None) -> None:
+                            estacoes: pd.DataFrame, imovel: car.Imovel | None,
+                            metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     # O instante, as caixas e o mapa de um mapa já escolhido, nas duas vistas: o mesmo caminho nas três
-    # páginas dos modelos de 14 dias. `pagina` separa o instante de cada página
-    escolha = (dia_previsto(prevista, f"dia_previsto_{pagina}") if modo == variaveis.DIA
+    # páginas dos modelos de 14 dias. `pagina` separa o instante de cada página; `metodo`, só na chuva
+    escolha = (dia_previsto(prevista, f"dia_previsto_{pagina}", metodo) if modo == variaveis.DIA
                else hora_prevista(prevista, f"hora_prevista_{pagina}"))
     if escolha is None:
         return
@@ -4359,7 +4455,7 @@ def mapa_previsto_escolhido(pagina: str, prevista: Prevista, mapa: previsao.Mapa
         aviso_da_grade(pontos_da_origem(prevista.origem, prevista.pontos_grade))
         if modo == variaveis.DIA:
             dia, hoje = escolha
-            dias_interativos(prevista, mapa, dia, hoje, escritos, ajustar, em_3d, estacoes, imovel)
+            dias_interativos(prevista, mapa, dia, hoje, escritos, ajustar, em_3d, estacoes, imovel, metodo)
         else:
             hora, desde, _ = escolha
             horas_interativas(prevista, mapa, hora, desde, escritos, ajustar, em_3d, estacoes, imovel)
@@ -4371,9 +4467,10 @@ def mapa_previsto_escolhido(pagina: str, prevista: Prevista, mapa: previsao.Mapa
             dia, hoje = escolha
             with st.spinner("Desenhando o mapa..."):
                 painel_do_mapa_previsto(mapa, prevista.modelo, prevista.rodada, dia, hoje, escritos, ajustar,
-                                        diario_previsto("grade", prevista.modelo, prevista.rodada, prevista.horaria),
-                                        prevista.pontos_grade, dias_das_estacoes(prevista), estacoes,
-                                        prevista.horaria)
+                                        diario_previsto("grade", prevista.modelo, prevista.rodada, prevista.horaria,
+                                                        metodo.nome),
+                                        prevista.pontos_grade, dias_das_estacoes(prevista, metodo), estacoes,
+                                        prevista.horaria, metodo)
         else:
             hora, _, horas = escolha
             with st.spinner("Desenhando o mapa..."):
@@ -4545,7 +4642,8 @@ def escolha_da_estacao(estacoes: pd.DataFrame, estacao_tela, modelos_tela=None) 
     return nome, modelos
 
 
-def previsao_da_estacao(estacoes: pd.DataFrame, nome: str, modelos: list[str]) -> tuple[str, pd.DataFrame] | None:
+def previsao_da_estacao(estacoes: pd.DataFrame, nome: str, modelos: list[str],
+                        metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> tuple[str, pd.DataFrame] | None:
     if not modelos:
         st.info("Escolha ao menos um modelo acima.")
         return None
@@ -4558,9 +4656,10 @@ def previsao_da_estacao(estacoes: pd.DataFrame, nome: str, modelos: list[str]) -
     horaria = pd.concat([tabela[tabela["ponto"] == codigo] for tabela in tabelas], ignore_index=True)
     rodadas = " · ".join(f"{openmeteo.NOMES[modelo]} {rodada:%d/%m %H} UTC" for modelo, rodada
                          in horaria.groupby("modelo")["rodada_utc"].first().items())
+    dia = (f"No método {metodo.nome}, o dia vai de {metodo.regra}" if metodo.fixo
+           else "O dia vai da 01:00 à 00:00 do dia seguinte, como no observado")
     st.caption(f"**Rodadas:** {rodadas}. Cada modelo é buscado de novo quando sai uma rodada dele, de 6 em 6 "
-               "horas. O dia vai da 01:00 à 00:00 do dia seguinte, como no observado; no modo por dia entram só "
-               f"os dias inteiros. {CREDITO_DA_PREVISAO}")
+               f"horas. {dia}; no modo por dia entram só os dias inteiros. {CREDITO_DA_PREVISAO}")
     return codigo, horaria
 
 
@@ -4571,9 +4670,10 @@ def modo_dos_graficos() -> str:
 
 
 def grafico_da_grandeza_prevista(horaria: pd.DataFrame, grandeza: str, modo: str, desde: pd.Timestamp, nome: str,
-                                 com_titulo: bool = True) -> None:
+                                 com_titulo: bool = True, relogio=None) -> None:
+    # `relogio`: os dias do método da chuva, por dia (ver app/chuva.py)
     dados_grandeza = previsao.GRANDEZAS[grandeza]
-    longo = previsao.series(horaria, grandeza, modo, desde)
+    longo = previsao.series(horaria, grandeza, modo, desde, relogio=relogio)
     if longo.empty:
         st.warning(f"{grandeza}: nenhum modelo trouxe essa variável para {nome}.")
         return
@@ -4630,17 +4730,18 @@ def series_previstas(estacoes: pd.DataFrame) -> None:
                            file_name=f"previsao_{codigo}_{desde:%Y%m%d_%H}h.csv", mime="text/csv")
 
 
-def chuva_prevista_na_estacao(estacoes: pd.DataFrame) -> None:
+def chuva_prevista_na_estacao(estacoes: pd.DataFrame, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     st.header("Chuva prevista na estação")
     estacao_tela, modelos_tela = st.columns([3, 2])
     nome, modelos = escolha_da_estacao(estacoes, estacao_tela, modelos_tela)
     modo = modo_dos_graficos()
     st.markdown(ESTILO_BALAO, unsafe_allow_html=True)
-    dados = previsao_da_estacao(estacoes, nome, modelos)
+    por_dia = modo == variaveis.DIA
+    dados = previsao_da_estacao(estacoes, nome, modelos, metodo if por_dia else chuva_calc.LOCAL)
     if dados is None:
         return
     grafico_da_grandeza_prevista(dados[1], "Chuva", modo, pd.Timestamp.now(tz=config.FUSO_MS).floor("h"), nome,
-                                 com_titulo=False)
+                                 com_titulo=False, relogio=metodo.relogio(config.FUSO_MS) if por_dia else None)
 
 
 def risco_previsto_na_estacao(estacoes: pd.DataFrame) -> None:
@@ -4695,11 +4796,20 @@ def pagina_chuva_prevista() -> None:
     sem_token()
     modelo, estacoes, imovel = barra_da_previsao(aviso)
     st.markdown(ESTILO_BALAO, unsafe_allow_html=True)
-    agregacao, vista_tela = st.columns([2, 1])
+    agregacao, metodo_tela, vista_tela = st.columns([2, 1.5, 1])
     rotulo_modo = agregacao.segmented_control(
         "Agregação", MODOS_DA_CHUVA, default=MODOS_DA_CHUVA[0], key="modo_chuva_prevista",
         help="Acumulado soma a chuva de hoje até o dia escolhido; por dia, a de cada dia; hora a hora, a de cada "
              "hora.") or MODOS_DA_CHUVA[0]
+    nome_do_metodo = metodo_tela.segmented_control(
+        "Método", list(chuva_calc.METODOS), default=chuva_calc.LOCAL.nome, key="metodo_chuva_prevista",
+        format_func=lambda nome: previsao.UF if nome == chuva_calc.LOCAL.nome else nome,
+        disabled=rotulo_modo == "Hora a hora",
+        help=f"Onde o dia vira. **{previsao.UF}**: de 00:00 a 24:00 no horário do estado. **INMET**: de 12 a 12 UTC, "
+             "com a data do fim. **OMM**: de 00 a 24 UTC. Hoje é o dia do método que está correndo. Na hora a hora, "
+             "não muda nada.")
+    metodo = (chuva_calc.METODOS.get(nome_do_metodo or "", chuva_calc.LOCAL) if rotulo_modo != "Hora a hora"
+              else chuva_calc.LOCAL)
     vista = vista_tela.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0],
                                          key="vista_chuva_prevista") or VISTAS_DO_MAPA[0]
     modo = variaveis.HORA if rotulo_modo == "Hora a hora" else variaveis.DIA
@@ -4707,9 +4817,9 @@ def pagina_chuva_prevista() -> None:
     prevista = previsao_do_modelo(modelo, estacoes, aviso)
     # O acumulado e o por dia andam no mesmo dia: trocar de um para o outro não muda o dia escolhido
     mapa_previsto_escolhido(f"chuva_{modo}", prevista, catalogo[CHUVA_PREVISTA[rotulo_modo]], modo, vista, estacoes,
-                            imovel)
+                            imovel, metodo)
     st.divider()
-    chuva_prevista_na_estacao(estacoes)
+    chuva_prevista_na_estacao(estacoes, metodo)
 
 
 # ----- RISCO DE FOGO ---------------------------------------------------------------------------

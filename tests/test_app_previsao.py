@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from app import boletim, previsao
+from app import chuva as chuva_calc
 from modulos import config, mapas, openmeteo
 from modulos.produtos import risco_fogo
 
@@ -186,6 +187,22 @@ def test_por_dia_o_dia_de_hoje_entra_mesmo_com_horas_passadas():
     longo = previsao.series(horas, "Chuva", previsao.DIA, desde)
 
     assert longo["dt_local"].min() == pd.Timestamp("2026-10-07", tz=config.FUSO_MS)
+
+
+def test_por_dia_no_metodo_do_inmet_o_dia_vai_de_12_a_12_utc():
+    # 5 mm às 07:00 de MS (11 UTC) e 3 mm às 09:00 (13 UTC) de 08/10: no INMET, o primeiro fecha o dia 08/10
+    # (12 UTC de 07/10 a 12 UTC de 08/10) e o segundo já é do dia 09/10
+    chuva = [0.0] * 96
+    chuva[30], chuva[32] = 5.0, 3.0                                  # 08/10 07:00 e 09:00, em MS
+    horas = horaria("2026-10-07 01:00", 96, modelos=("ecmwf_ifs025",), chuva=chuva)
+    desde = pd.Timestamp("2026-10-07 10:00", tz=config.FUSO_MS)      # 14 UTC: no INMET, já é o dia 08/10
+
+    longo = previsao.series(horas, "Chuva", previsao.DIA, desde, relogio=chuva_calc.INMET.relogio(config.FUSO_MS))
+
+    por_dia = longo.set_index("dt_local")["valor"]
+    assert por_dia[pd.Timestamp("2026-10-08", tz=config.FUSO_MS)] == 5.0   # a data do gráfico, em MS
+    assert por_dia[pd.Timestamp("2026-10-09", tz=config.FUSO_MS)] == 3.0
+    assert por_dia.index.min() == pd.Timestamp("2026-10-08", tz=config.FUSO_MS)
 
 
 def test_hora_sem_valor_nao_vira_ponto_no_grafico():
