@@ -5993,6 +5993,15 @@ SITUACOES_DOS_RIOS = ("Agora", "No fim do período")
 AGORA_DOS_RIOS = rios.PARA_TRAS
 # Nos gráficos, no máximo estas estações juntas: mais que isso, as linhas viram um novelo
 ESTACOES_NOS_RIOS = 8
+# Com os símbolos das estações de cota de referência no mapa, os pontos das outras ficam apagados, e o
+# número do símbolo vai acima dele (o símbolo grande tem 34 px)
+OPACIDADE_SEM_REFERENCIA = 0.45
+LADO_DOS_SIMBOLOS = [0, -26]
+# O quadro "Nível dos rios": as colunas estreitas, para caber sem rolar para o lado na tela de 1440 px
+# (a tabela tem 970 px), e "Sem leitura" no lugar de "Sem leitura recente"
+LARGURA_DOS_NUMEROS_DO_QUADRO = 50
+LARGURAS_DO_QUADRO = {"Rio": 140, "Estação": 118, "Estiagem": 60, "Alerta": 52, "Emergência": 72, "Última": 52,
+                      "Em 24 h": 60, "Situação": 112}
 SOBRE_OS_RIOS = (f"A cota (cm) e a vazão (m³/s) das estações fluviométricas telemétricas da ANA, em {config.NOME_UF} e "
                  f"a até {config.FAIXA_ANA_KM} km da divisa, só as leituras que a ANA dá como boas. A cota é a da régua "
                  "de cada estação: não é profundidade, e a de uma estação não se compara com a de outra. O que se "
@@ -6030,15 +6039,51 @@ def carregar_um_rio(codigo: str, inicio: datetime, fim: datetime) -> pd.DataFram
         return pd.DataFrame(columns=rios.COLUNAS_DAS_LEITURAS)
 
 
+# As estações do quadro "Nível dos rios", nos três dias dele
+@st.cache_data(ttl=600, show_spinner=False, max_entries=20)
+def carregar_rios_por_codigo(codigos: tuple[str, ...], inicio: datetime, fim: datetime) -> pd.DataFrame:
+    try:
+        cadastro = fluviometricas()
+        return rios.juntar(fonte.rio_ana(cadastro[cadastro["CD_ESTACAO"].isin(codigos)], inicio, fim))
+    except fonte.ErroFonte:
+        return pd.DataFrame(columns=rios.COLUNAS_DAS_LEITURAS)
+
+
+# As cotas de estiagem, alerta e emergência que a equipe mantém no banco (a tabela ana_cota_referencia):
+# com o cache de dez minutos, como as leituras, a cota que ela mudar aparece logo
+@st.cache_data(ttl=600, show_spinner=False)
+def cotas_de_referencia() -> pd.DataFrame:
+    try:
+        return fonte.cotas_de_referencia()
+    except fonte.ErroFonte:
+        return pd.DataFrame(columns=fonte.COLUNAS_COTAS_DE_REFERENCIA)
+
+
+def legenda_dos_simbolos(contagem: dict[str, int]) -> str:
+    # Embaixo da legenda das cores, os símbolos das estações com cota de referência, como no mapa
+    itens = "".join(f'<span style="display:flex;align-items:center;margin-top:0.25rem">'
+                    f'<img src="{rios.icone_do_simbolo(nome)}" style="width:1.1rem;height:1.1rem;margin-right:0.35rem">'
+                    f'{nome} ({quantas})</span>' for nome, quantas in contagem.items() if quantas)
+    return f'<div style="font-size:0.8rem;color:#e0e0e0;margin-top:0.5rem"><b>A cota de referência</b>{itens}</div>'
+
+
 def legenda_dos_rios(contagem: dict[str, int], titulo: str = "A cota em 24 h", sobre_o_mapa: bool = True) -> str:
     itens = [("rgb({}, {}, {})".format(*rios.CORES[nome]), f"{nome} ({quantas})")
              for nome, quantas in contagem.items() if quantas]
     return camadas.legenda(itens, titulo, sobre_o_mapa=sobre_o_mapa)
 
 
-def mapa_dos_rios(pontos: pd.DataFrame, uf: str, recorte: config.Recorte) -> pdk.Deck:
-    pilha = [*camadas.limites(*contornos_interativos(uf)), camadas.estacoes(pontos),
+def mapa_dos_rios(pontos: pd.DataFrame, uf: str, recorte: config.Recorte, simbolos: pd.DataFrame | None = None
+                  ) -> pdk.Deck:
+    # Com as estações de cota de referência, os símbolos delas vão por cima, e os pontos das outras
+    # ficam mais apagados (a alternativa B do protótipo, escolhida em 07/12/2026)
+    com_simbolos = simbolos is not None and not simbolos.empty
+    pilha = [*camadas.limites(*contornos_interativos(uf)),
+             camadas.estacoes(pontos, opacidade=OPACIDADE_SEM_REFERENCIA if com_simbolos else None),
              *camadas.rotulos_dos_valores(pontos)]
+    if com_simbolos:
+        pilha += [camadas.simbolos(simbolos, "simbolos_dos_rios"),
+                  *camadas.rotulos_dos_valores(simbolos, deslocamento=LADO_DOS_SIMBOLOS)]
     return camadas.deck(pilha, pdk.ViewState(**visao_inicial(recorte)), st.session_state.get("fundo_interativo", True))
 
 
@@ -6046,7 +6091,8 @@ def estacao_clicada_nos_rios(evento) -> None:
     # A estação clicada no mapa entra na lista dos gráficos, uma vez por clique: a seleção do mapa fica
     # de uma execução para a outra, e sem guardar o último clique a estação tirada da lista voltaria
     objetos = evento.selection.get("objects", {}) if evento is not None else {}
-    clicada = objetos["estacoes"][0]["titulo"] if objetos.get("estacoes") else None
+    clicados = objetos.get("estacoes") or objetos.get("simbolos_dos_rios")
+    clicada = clicados[0]["Estação"] if clicados else None
     if clicada and clicada != st.session_state.get("rios_clique"):
         escolhidas = [nome for nome in st.session_state.get("rios_estacoes", []) if nome != clicada]
         st.session_state["rios_estacoes"] = [*escolhidas, clicada][-ESTACOES_NOS_RIOS:]
@@ -6054,17 +6100,31 @@ def estacao_clicada_nos_rios(evento) -> None:
 
 
 def situacao_dos_rios(tabela: pd.DataFrame, uf: str, recorte: config.Recorte, ate: pd.Timestamp) -> None:
+    referencias = cotas_de_referencia()
+    com_referencia = rios.com_referencia(tabela, referencias)
+    sem_simbolo = com_referencia["Situação"] == ""
+    if not rios.com_marca(referencias).empty:
+        st.html(rios.faixa(com_referencia, referencias, fluviometricas()))
     valor = st.segmented_control("Número no mapa", list(rios.VALORES_NO_MAPA), default=list(rios.VALORES_NO_MAPA)[0],
                                  key="rios_valor") or list(rios.VALORES_NO_MAPA)[0]
-    evento = st.pydeck_chart(mapa_dos_rios(rios.pontos(tabela, valor), uf, recorte), on_select="rerun",
-                             selection_mode="single-object", key="mapa_rios", height=ALTURA_MAPA)
-    escala_no_mapa("escala_rios", legenda_dos_rios(rios.contagem(tabela)))
+    simbolos = rios.simbolos(com_referencia, valor)
+    evento = st.pydeck_chart(mapa_dos_rios(rios.pontos(tabela[sem_simbolo.to_numpy()], valor), uf, recorte, simbolos),
+                             on_select="rerun", selection_mode="single-object", key="mapa_rios", height=ALTURA_MAPA)
+    legenda = legenda_dos_rios(rios.contagem(tabela[sem_simbolo.to_numpy()]))
+    if not simbolos.empty:
+        legenda += legenda_dos_simbolos(rios.contagem_das_situacoes(com_referencia))
+    escala_no_mapa("escala_rios", legenda)
     estacao_clicada_nos_rios(evento)
     st.caption(f"A cor é quanto a cota mudou nas 24 h até a última leitura de cada estação: até "
                f"{rios.ESTAVEL_CM:.0f} cm, para cima ou para baixo, é estável. Em branco, a estação sem leitura nas "
-               f"{rios.RECENTE.total_seconds() / 3600:.0f} h antes de {ate:%d/%m %H:%M}. Role para aproximar, arraste "
-               "para deslocar, passe o mouse numa estação para ver a cota e a vazão, e **clique** para ver o período "
-               "dela nos gráficos, embaixo. Dados: ANA.")
+               f"{rios.RECENTE.total_seconds() / 3600:.0f} h antes de {ate:%d/%m %H:%M}."
+               + (" Nas estações com cota de referência, o símbolo é a situação da cota: na de emergência ou acima, "
+                  "emergência; na de alerta ou acima, alerta; na de estiagem ou abaixo, estiagem."
+                  if not simbolos.empty else "")
+               + " Role para aproximar, arraste para deslocar, passe o mouse numa estação para ver a cota e a vazão, e "
+               "**clique** para ver o período dela nos gráficos, embaixo. Dados: ANA.")
+    if not rios.com_marca(referencias).empty:
+        niveis_dos_rios(com_referencia, referencias, ate)
     st.subheader("Situação das estações")
     mostrada = tabela.assign(**{"Última leitura": tabela["Última leitura"].dt.tz_convert(recorte.fuso)
                                 .dt.tz_localize(None)})
@@ -6073,6 +6133,42 @@ def situacao_dos_rios(tabela: pd.DataFrame, uf: str, recorte: config.Recorte, at
                  column_config={"Última leitura": st.column_config.DatetimeColumn(format="DD/MM HH:mm")})
     st.download_button("Baixar CSV", coleta.csv(mostrada.rename(columns={"CD_ESTACAO": "Código"})),
                        file_name=f"rios_{ate:%Y%m%d_%H%M}.csv", mime="text/csv", key="csv_rios")
+
+
+def niveis_dos_rios(com_referencia: pd.DataFrame, referencias: pd.DataFrame, ate: pd.Timestamp) -> None:
+    # O quadro "Nível dos rios", como a planilha que a equipe preenchia à mão (pedido de 07/12/2026): as
+    # cotas das 07:00 dos três últimos dias, a última, a média, a máxima e a mínima das 24 h, com as
+    # células na cor da marca alcançada
+    st.subheader("Nível dos rios")
+    codigos = tuple(sorted(rios.com_marca(referencias)["CD_ESTACAO"]))
+    leituras = carregar_rios_por_codigo(codigos, _em_utc(ate - rios.PARA_TRAS_DO_QUADRO), _em_utc(ate))
+    quadro = rios.quadro(leituras, com_referencia, referencias, fluviometricas(), ate)
+    numericas = [coluna for coluna in quadro.columns if pd.api.types.is_numeric_dtype(quadro[coluna])]
+    # Os números já em texto: no Styler, o Streamlit escreve "None" no vazio
+    escrito = quadro.assign(**{coluna: quadro[coluna].map(lambda numero: rios._numero(numero, 0))
+                               for coluna in numericas},
+                            **{"Situação": quadro["Situação"].replace(rios.SEM_LEITURA, "Sem leitura")})
+    estilos = rios.estilos_do_quadro(quadro)
+    larguras = {coluna: st.column_config.TextColumn(width=LARGURAS_DO_QUADRO.get(coluna, LARGURA_DOS_NUMEROS_DO_QUADRO),
+                                                    alignment="right" if coluna in numericas else None)
+                for coluna in quadro.columns}
+    for coluna in quadro.columns:
+        if coluna[:2].isdigit():
+            larguras[coluna] = st.column_config.TextColumn(width=LARGURA_DOS_NUMEROS_DO_QUADRO, alignment="right",
+                                                           help=f"A cota das 07:00 de {coluna}")
+    larguras["Última"] = st.column_config.TextColumn(width=LARGURAS_DO_QUADRO["Última"], alignment="right",
+                                                     help="A cota da última leitura")
+    for coluna in rios.NAS_24_H:
+        larguras[coluna] = st.column_config.TextColumn(width=LARGURA_DOS_NUMEROS_DO_QUADRO, alignment="right",
+                                                       help="Nas 24 h até " + f"{ate:%d/%m %H:%M}")
+    st.dataframe(escrito.style.apply(lambda _: estilos, axis=None), hide_index=True, width="stretch",
+                 height=38 + 35 * len(quadro), column_config=larguras)
+    st.caption("Como a planilha da equipe: as cotas (cm) das 07:00 de MS dos três últimos dias, a da última leitura "
+               "e a variação dela em 24 h, e a média, a máxima e a mínima das 24 h. Em amarelo, no alerta ou acima; em "
+               "vermelho, na emergência ou acima; em marrom, na estiagem ou abaixo. As cotas de referência ficam no "
+               "banco (a tabela ana_cota_referencia), onde a equipe as muda e põe outros rios. Dados: ANA.")
+    st.download_button("Baixar CSV", coleta.csv(quadro), file_name=f"nivel_dos_rios_{ate:%Y%m%d_%H%M}.csv",
+                       mime="text/csv", key="csv_niveis_dos_rios")
 
 
 def graficos_dos_rios(leituras: pd.DataFrame, cadastro: pd.DataFrame, intervalo: tuple, uf: str) -> None:

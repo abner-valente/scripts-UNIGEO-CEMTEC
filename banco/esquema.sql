@@ -212,6 +212,61 @@ COMMENT ON COLUMN ana_telemetria.chuva_situacao IS
 COMMENT ON COLUMN ana_telemetria.cota_situacao IS 'O controle de qualidade da ANA: 0 ok, 1 suspeito, 2 ruim.';
 COMMENT ON COLUMN ana_telemetria.vazao_situacao IS 'O controle de qualidade da ANA: 0 ok, 1 suspeito, 2 ruim.';
 
+-- As cotas de estiagem, de alerta e de emergência de algumas fluviométricas (pedido de 07/12/2026),
+-- que outra equipe acompanha à mão: a página Rios põe um símbolo na estação que chega a uma delas. A
+-- equipe mantém a tabela, e põe outro rio com uma linha nova. Sem chave estrangeira para a ana_estacao:
+-- a estação que não está no cadastro só não aparece, e a carga do esquema não depende do coletor
+CREATE TABLE IF NOT EXISTS ana_cota_referencia (
+    codigo        integer PRIMARY KEY,
+    nome          text,
+    rio           text,
+    ordem         smallint,
+    estiagem      real,
+    alerta        real,
+    emergencia    real,
+    fonte         text,
+    atualizada_em timestamptz NOT NULL DEFAULT now(),
+    CHECK (estiagem < alerta),
+    CHECK (alerta < emergencia),
+    CHECK (estiagem < emergencia)
+);
+COMMENT ON TABLE ana_cota_referencia IS
+    'As cotas de referência das fluviométricas da ANA que a equipe acompanha, na régua de cada estação. A '
+    'página Rios mostra a situação pela cota mais nova: na emergência ou acima, emergência; no alerta ou '
+    'acima, alerta; na estiagem ou abaixo, estiagem.';
+COMMENT ON COLUMN ana_cota_referencia.codigo IS 'O código da estação na ANA, como na ana_estacao (ex.: 66825000).';
+COMMENT ON COLUMN ana_cota_referencia.nome IS 'O nome da estação como a equipe chama; vazio, o do cadastro da ANA.';
+COMMENT ON COLUMN ana_cota_referencia.rio IS 'O rio como a equipe agrupa as estações; vazio, o do cadastro da ANA.';
+COMMENT ON COLUMN ana_cota_referencia.ordem IS 'A ordem no quadro "Nível dos rios"; vazia, depois das outras.';
+COMMENT ON COLUMN ana_cota_referencia.estiagem IS 'cm na régua da estação: na cota ou abaixo, estiagem. Vazia, não há.';
+COMMENT ON COLUMN ana_cota_referencia.alerta IS 'cm na régua da estação: na cota ou acima, alerta. Vazia, não há.';
+COMMENT ON COLUMN ana_cota_referencia.emergencia IS 'cm na régua da estação: na cota ou acima, emergência. Vazia, não há.';
+COMMENT ON COLUMN ana_cota_referencia.fonte IS 'De onde vieram as cotas.';
+COMMENT ON COLUMN ana_cota_referencia.atualizada_em IS 'Quando a linha entrou (quem a muda à mão pode atualizar).';
+
+-- A carga inicial é a planilha "Nível dos rios" da equipe (recebida em 07/12/2026), e só entra com a
+-- tabela vazia, na primeira vez que o esquema roda: rodar de novo não desfaz o que a equipe mudou
+INSERT INTO ana_cota_referencia (codigo, nome, rio, ordem, estiagem, alerta, emergencia, fonte)
+SELECT carga.codigo, carga.nome, carga.rio, carga.ordem, carga.estiagem, carga.alerta, carga.emergencia,
+       'Planilha "Nível dos rios" da equipe, recebida em 07/12/2026'
+FROM (VALUES
+    (66650000, 'São José do Piquiri', 'Rio Piquiri/Cuiabá', 1, 167, 520, 580),
+    (66710000, 'Pousada Taiamã', 'Rio Piquiri/Cuiabá', 2, 263, 500, 560),
+    (66810000, 'São Francisco', 'Rio Paraguai', 3, 346, 750, 830),
+    (66825000, 'Ladário', 'Rio Paraguai', 4, 52, 400, 460),
+    (66960008, 'Porto Esperança', 'Rio Paraguai', 5, 35, 500, 560),
+    (67100000, 'Porto Murtinho', 'Rio Paraguai', 6, 184, 640, 700),
+    (66941000, 'Palmeiras', 'Rio Aquidauana/Miranda', 7, 105, 450, 650),
+    (66945000, 'Aquidauana', 'Rio Aquidauana/Miranda', 8, 200, 600, 730),
+    (66900000, 'Estrada MT-738', 'Rio Aquidauana/Miranda', 9, 96, 470, 650),
+    (66910000, 'Miranda', 'Rio Aquidauana/Miranda', 10, 123, 600, 700),
+    (66870000, 'Coxim', 'Rio Taquari', 11, 350, 400, 500),
+    (60968200, 'Cassilândia', 'Rio Aporé', 12, 100, 150, 200),
+    (63970000, 'Fazenda Buriti', 'Rio Pardo', 13, 303, 530, 630),
+    (64608900, 'Dourados', 'Rio Dourados', 14, 112, 310, 400)
+) AS carga (codigo, nome, rio, ordem, estiagem, alerta, emergencia)
+WHERE NOT EXISTS (SELECT 1 FROM ana_cota_referencia);
+
 -- =====================================================
 -- A PREVISÃO DO OPEN-METEO, HORA A HORA
 -- =====================================================

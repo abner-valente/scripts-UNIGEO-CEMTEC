@@ -566,6 +566,23 @@ def ler_ana_estacoes(conexao: psycopg.Connection, uf: str | None = None, com_lei
     return _numeros(tabela, ["latitude", "longitude", "altitude", "area_drenagem"])
 
 
+COLUNAS_COTAS_DE_REFERENCIA = ["codigo", "nome", "rio", "ordem", "estiagem", "alerta", "emergencia"]
+
+
+@_sem_deixar_transacao
+def ler_ana_cotas_de_referencia(conexao: psycopg.Connection) -> pd.DataFrame:
+    # As cotas de estiagem, alerta e emergência que a equipe mantém (a tabela ana_cota_referencia), na
+    # ordem do quadro. O banco em que o esquema ainda não rodou não tem a tabela: vem vazia, e o painel
+    # segue sem os símbolos
+    if conexao.execute("SELECT to_regclass('ana_cota_referencia')").fetchone()[0] is None:
+        return pd.DataFrame(columns=COLUNAS_COTAS_DE_REFERENCIA)
+    tabela = _tabela(conexao, sql.SQL("SELECT {} FROM ana_cota_referencia ORDER BY ordem NULLS LAST, codigo")
+                     .format(_lista(COLUNAS_COTAS_DE_REFERENCIA)))
+    tabela = _numeros(tabela.astype({"codigo": "int64"}), ["estiagem", "alerta", "emergencia"])
+    tabela["ordem"] = tabela["ordem"].astype("Int16")
+    return tabela
+
+
 @_sem_deixar_transacao
 def ler_ana_leituras(conexao: psycopg.Connection, inicio, fim, codigos: Iterable[int] | None = None) -> pd.DataFrame:
     # As leituras de (início, fim], como no CEMADEN, nas colunas de ana.ler_leituras

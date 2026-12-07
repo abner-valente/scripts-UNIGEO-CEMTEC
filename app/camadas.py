@@ -158,6 +158,13 @@ def fluviometricas(pontos: pd.DataFrame, opacidade: float | None = None) -> pdk.
                      **_opacidade(opacidade))
 
 
+def simbolos(pontos: pd.DataFrame, id: str, opacidade: float | None = None) -> pdk.Layer:
+    # Um ícone por ponto, com a imagem na coluna "icone" e a altura em pixels na "tamanho": os símbolos
+    # da situação das fluviométricas com cota de referência (rios.simbolos)
+    return pdk.Layer("IconLayer", data=pontos, id=id, get_position=["Longitude", "Latitude"], get_icon="icone",
+                     get_size="tamanho", pickable=True, **_opacidade(opacidade))
+
+
 def quadradinhos(celulas: pd.DataFrame, id: str, opacidade: float | None = None) -> pdk.Layer:
     # As células de 0,1° dos raios (a densidade, e os flashes recentes quando são muitos), cada uma na
     # cor que vem com ela

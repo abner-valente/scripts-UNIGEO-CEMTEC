@@ -9,6 +9,8 @@ com a de outra), e a vazão em m³/s.
 
 Só cálculo, sem tela, para poder ser testado.
 """
+import base64
+import functools
 import html
 import re
 
@@ -213,3 +215,264 @@ def serie(leituras: pd.DataFrame, nomes: list[str], medida: str, modo: str) -> p
         quando = dados["dt_local"].dt.ceil("h")
     medias = dados.groupby([quando.rename("dt_local"), "Estação"])[medida].mean().rename("valor").reset_index()
     return medias.assign(Série=SERIES[medida])[["dt_local", "Estação", "Série", "valor"]]
+
+
+# =====================================================
+# AS COTAS DE REFERÊNCIA
+# =====================================================
+# Outra equipe acompanha a cota de algumas estações com três marcas na régua de cada uma: a da
+# estiagem, a do alerta e a da emergência (pedido de 07/12/2026; a tabela ana_cota_referencia do banco,
+# que a equipe mantém, por fonte.cotas_de_referencia). A situação é a da cota da última leitura: na
+# emergência ou acima, emergência; no alerta ou acima, alerta; na estiagem ou abaixo, estiagem. A
+# estação sem leitura recente fica sem situação
+EMERGENCIA, ALERTA, ESTIAGEM, NORMAL = "Emergência", "Alerta", "Estiagem", "Normal"
+SITUACOES = [EMERGENCIA, ALERTA, ESTIAGEM, NORMAL, SEM_LEITURA]
+# O amarelo e o vermelho das células da planilha da equipe, o marrom da terra seca e o azul do rio
+CORES_DA_SITUACAO = {EMERGENCIA: "#d32f2f", ALERTA: "#ffc107", ESTIAGEM: "#8d5b3c", NORMAL: "#1e88e5",
+                     SEM_LEITURA: "#b0bec5"}
+LETRA_DA_SITUACAO = {EMERGENCIA: "white", ALERTA: "#1a1a1a", ESTIAGEM: "white", NORMAL: "white",
+                     SEM_LEITURA: "#1a1a1a"}
+MARCAS = {"ESTIAGEM": "Estiagem (cm)", "ALERTA": "Alerta (cm)", "EMERGENCIA": "Emergência (cm)"}
+COLUNAS_COM_REFERENCIA = [*COLUNAS_DA_SITUACAO, *MARCAS.values(), "Situação"]
+# Os símbolos da alternativa B do protótipo, que a equipe escolheu (07/12/2026): a forma diz a
+# situação também para quem não distingue as cores, e os que pedem atenção são maiores
+TAMANHO_DO_SIMBOLO = {EMERGENCIA: 34, ALERTA: 34, ESTIAGEM: 34, NORMAL: 24, SEM_LEITURA: 24}
+COLUNAS_DOS_SIMBOLOS = [*interativo.COLUNAS_DOS_PONTOS, "icone", "tamanho", "borda"]
+SETAS = {SUBINDO: "↑", DESCENDO: "↓", ESTAVEL: "→"}
+# O quadro "Nível dos rios", como a planilha da equipe: a cota das 07:00 de MS dos três últimos dias
+# (a leitura das 07:00, ou a mais perto dela até 1 h) e a média, a máxima e a mínima das 24 h
+HORA_DO_QUADRO = pd.Timedelta(hours=7)
+FOLGA_DO_QUADRO = pd.Timedelta(hours=1)
+DIAS_DO_QUADRO = 3
+PARA_TRAS_DO_QUADRO = pd.Timedelta(days=DIAS_DO_QUADRO) + FOLGA_DO_QUADRO
+DO_QUADRO = ["Estiagem", "Alerta", "Emergência"]
+NAS_24_H = ["Média", "Máx.", "Mín."]
+
+
+def situacao_da_cota(cota: float, estiagem: float, alerta: float, emergencia: float) -> str:
+    # A marca que falta (a estação só com a de alerta) não conta
+    if pd.isna(cota):
+        return SEM_LEITURA
+    if pd.notna(emergencia) and cota >= emergencia:
+        return EMERGENCIA
+    if pd.notna(alerta) and cota >= alerta:
+        return ALERTA
+    if pd.notna(estiagem) and cota <= estiagem:
+        return ESTIAGEM
+    return NORMAL
+
+
+def com_referencia(tabela: pd.DataFrame, referencias: pd.DataFrame) -> pd.DataFrame:
+    # A situação (situacao()) com as marcas de cada estação (as colunas de fonte.cotas_de_referencia) e a
+    # situação da cota. A estação sem marca nenhuma fica com a situação vazia, e sem símbolo
+    marcas = referencias[["CD_ESTACAO", *MARCAS]].rename(columns=MARCAS)
+    juntas = tabela.merge(marcas, on="CD_ESTACAO", how="left")
+    com_marca = juntas[list(MARCAS.values())].notna().any(axis=1)
+    juntas["Situação"] = ["" if not tem else SEM_LEITURA if nome == SEM_LEITURA else situacao_da_cota(cota, *limites)
+                          for tem, nome, cota, *limites in zip(com_marca, juntas["Tendência"], juntas["Cota (cm)"],
+                                                               *(juntas[coluna] for coluna in MARCAS.values()))]
+    return juntas[COLUNAS_COM_REFERENCIA]
+
+
+def com_marca(referencias: pd.DataFrame) -> pd.DataFrame:
+    # As referências com alguma marca: a linha que a equipe pôs sem as cotas ainda não conta
+    return referencias[referencias[list(MARCAS)].notna().any(axis=1)]
+
+
+def contagem_das_situacoes(tabela: pd.DataFrame) -> dict[str, int]:
+    return {nome: int((tabela["Situação"] == nome).sum()) for nome in SITUACOES}
+
+
+def _passou(cota: float, marca: float, nome: str) -> str:
+    diferenca = round(abs(cota - marca))
+    if diferenca == 0:
+        return f"na cota de {nome}"
+    return f"{diferenca:.0f} cm {'acima' if cota > marca else 'abaixo'} da cota de {nome}"
+
+
+def distancia(cota: float, situacao: str, estiagem: float, alerta: float, emergencia: float) -> str:
+    # Quanto a cota passou da marca da situação, e quanto falta para a próxima
+    if situacao == EMERGENCIA:
+        return _passou(cota, emergencia, "emergência")
+    if situacao == ALERTA:
+        texto = _passou(cota, alerta, "alerta")
+        return texto + (f"; faltam {round(emergencia - cota):.0f} cm para a de emergência" if pd.notna(emergencia)
+                        else "")
+    if situacao == ESTIAGEM:
+        return _passou(cota, estiagem, "estiagem")
+    if situacao == NORMAL:
+        proxima = next(((marca, nome) for marca, nome in ((alerta, "alerta"), (emergencia, "emergência"))
+                        if pd.notna(marca)), None)
+        if proxima is not None:
+            return f"faltam {round(proxima[0] - cota):.0f} cm para a cota de {proxima[1]}"
+    return ""
+
+
+def texto_das_marcas(estiagem: float, alerta: float, emergencia: float) -> str:
+    # "Estiagem 123 · Alerta 600 · Emergência 700 cm", sem a que faltar
+    partes = [f"{nome} {_numero(marca, 0)}" for nome, marca in zip(DO_QUADRO, (estiagem, alerta, emergencia))
+              if pd.notna(marca)]
+    return " · ".join(partes) + " cm" if partes else ""
+
+
+def svg_do_simbolo(situacao: str) -> str:
+    # O triângulo do alerta, o octógono da emergência, a gota cortada da estiagem, a gota do normal e o
+    # traço da estação sem leitura recente
+    abre = "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'>"
+    exclamacao = ("<rect x='29' y='{y}' width='6' height='19' rx='2' fill='{cor}'/>"
+                  "<circle cx='32' cy='{c}' r='3.6' fill='{cor}'/>")
+    cor = CORES_DA_SITUACAO[situacao]
+    if situacao == ALERTA:
+        corpo = (f"<path d='M32 5 L61 57 H3 Z' fill='{cor}' stroke='#1a1a1a' stroke-width='3.5' "
+                 "stroke-linejoin='round'/>" + exclamacao.format(y=22, c=48, cor="#1a1a1a"))
+    elif situacao == EMERGENCIA:
+        corpo = (f"<path d='M20 3 H44 L61 20 V44 L44 61 H20 L3 44 V20 Z' fill='{cor}' stroke='white' "
+                 "stroke-width='3.5' stroke-linejoin='round'/>" + exclamacao.format(y=14, c=43, cor="white"))
+    elif situacao == ESTIAGEM:
+        corpo = (f"<circle cx='32' cy='32' r='28' fill='{cor}' stroke='white' stroke-width='4'/>"
+                 "<path d='M32 13 C32 13 19 29 19 38 a13 13 0 0 0 26 0 C45 29 32 13 32 13 Z' fill='none' "
+                 "stroke='white' stroke-width='4'/><line x1='17' y1='50' x2='47' y2='14' stroke='white' "
+                 "stroke-width='4' stroke-linecap='round'/>")
+    elif situacao == NORMAL:
+        corpo = (f"<circle cx='32' cy='32' r='26' fill='{cor}' stroke='white' stroke-width='4'/>"
+                 "<path d='M32 14 C32 14 20 29 20 37 a12 12 0 0 0 24 0 C44 29 32 14 32 14 Z' fill='white'/>")
+    else:
+        corpo = (f"<circle cx='32' cy='32' r='26' fill='{cor}' stroke='white' stroke-width='4'/>"
+                 "<rect x='20' y='29' width='24' height='6' rx='2' fill='white'/>")
+    return abre + corpo + "</svg>"
+
+
+@functools.cache
+def icone_do_simbolo(situacao: str) -> str:
+    return "data:image/svg+xml;base64," + base64.b64encode(svg_do_simbolo(situacao).encode("utf-8")).decode("ascii")
+
+
+def simbolos(tabela: pd.DataFrame, valor: str) -> pd.DataFrame:
+    # Um símbolo por estação com marca (as de com_referencia com situação), com o valor escolhido escrito
+    # ao lado, como nos pontos; no balão, a situação, quanto falta e as marcas, e a faixa dele na cor da
+    # situação
+    delas = tabela[tabela["Situação"] != ""].reset_index(drop=True)
+    if delas.empty:
+        return pd.DataFrame(columns=COLUNAS_DOS_SIMBOLOS)
+    feitos = pontos(delas[COLUNAS_DA_SITUACAO], valor)
+    marcas = [delas[coluna] for coluna in MARCAS.values()]
+    cabecalhos = []
+    for nome, cota, *limites in zip(delas["Situação"], delas["Cota (cm)"], *marcas):
+        falta = distancia(cota, nome, *limites)
+        cabecalhos.append((f"{nome}: {falta}" if falta else nome) + interativo.QUEBRA + texto_das_marcas(*limites))
+    feitos["detalhe"] = [f"{cabecalho}{interativo.QUEBRA}{detalhe}"
+                         for cabecalho, detalhe in zip(cabecalhos, feitos["detalhe"])]
+    feitos["icone"] = [{"url": icone_do_simbolo(nome), "width": 64, "height": 64, "anchorY": 32}
+                       for nome in delas["Situação"]]
+    feitos["tamanho"] = [TAMANHO_DO_SIMBOLO[nome] for nome in delas["Situação"]]
+    feitos["borda"] = [CORES_DA_SITUACAO[nome] for nome in delas["Situação"]]
+    return feitos[COLUNAS_DOS_SIMBOLOS]
+
+
+def _nome_na_planilha(referencia: pd.Series, nome_de: dict) -> str:
+    nome = referencia["NOME"]
+    return nome if isinstance(nome, str) and nome else nome_de.get(referencia["CD_ESTACAO"], referencia["CD_ESTACAO"])
+
+
+def faixa(tabela: pd.DataFrame, referencias: pd.DataFrame, cadastro: pd.DataFrame) -> str:
+    # Acima do mapa, uma caixa por situação com as estações nela, a cota e quanto passou da marca (no
+    # nome que a equipe usa). A estação com marca que não está na tabela (sem leitura nenhuma no
+    # trecho lido) entra na caixa da que está sem leitura recente
+    nome_de = dict(zip(cadastro["CD_ESTACAO"], cadastro["Estação"]))
+    referencia_de = {referencia["CD_ESTACAO"]: referencia for _, referencia in com_marca(referencias).iterrows()}
+    nomes = {nome: [] for nome in SITUACOES}
+    for _, linha in tabela[tabela["Situação"] != ""].iterrows():
+        nome = html.escape(_nome_na_planilha(referencia_de[linha["CD_ESTACAO"]], nome_de))
+        situacao = linha["Situação"]
+        if situacao == SEM_LEITURA:
+            nomes[situacao].append(f"<b>{nome}</b>")
+            continue
+        texto = f"<b>{nome}</b> {_com_unidade(linha['Cota (cm)'], 0, 'cm')}"
+        if situacao != NORMAL:
+            falta = distancia(linha["Cota (cm)"], situacao, *(linha[coluna] for coluna in MARCAS.values()))
+            texto += f" <span style='opacity:.75'>({html.escape(falta)})</span>"
+        nomes[situacao].append(texto)
+    no_mapa = set(tabela["CD_ESTACAO"])
+    nomes[SEM_LEITURA] += [f"<b>{html.escape(_nome_na_planilha(referencia, nome_de))}</b>"
+                           for codigo, referencia in referencia_de.items() if codigo not in no_mapa]
+    caixas = []
+    for situacao, dela in nomes.items():
+        apagada = "" if dela else "opacity:.45;"
+        caixas.append(
+            f"<div style='{apagada}flex:1;min-width:9.5rem;border-left:6px solid {CORES_DA_SITUACAO[situacao]};"
+            "background:rgba(127,127,127,.10);border-radius:6px;padding:0.5rem 0.65rem'>"
+            "<div style='font-size:.72rem;letter-spacing:.06em;text-transform:uppercase;font-weight:700;"
+            f"opacity:.8'>{html.escape(situacao)}</div>"
+            f"<div style='font-size:1.5rem;font-weight:700;line-height:1.2'>{len(dela)}</div>"
+            f"<div style='font-size:.8rem;line-height:1.45'>{'<br>'.join(dela) or '—'}</div></div>")
+    return f"<div style='display:flex;gap:0.5rem;flex-wrap:wrap'>{''.join(caixas)}</div>"
+
+
+def dias_do_quadro(ate: pd.Timestamp) -> list[pd.Timestamp]:
+    # Os três últimos dias com as 07:00 até `ate`, do mais antigo ao mais novo
+    hoje = ate.normalize()
+    ultimo = hoje if ate >= hoje + HORA_DO_QUADRO else hoje - pd.Timedelta(days=1)
+    return [ultimo - pd.Timedelta(days=quantos) for quantos in range(DIAS_DO_QUADRO - 1, -1, -1)]
+
+
+def _cota_das_7(dela: pd.DataFrame, dia: pd.Timestamp) -> float:
+    if dela.empty:
+        return float("nan")
+    longe = (dela["dt_local"] - (dia + HORA_DO_QUADRO)).abs().to_numpy()
+    mais_perto = int(longe.argmin())
+    return float(dela[COTA].iloc[mais_perto]) if longe[mais_perto] <= FOLGA_DO_QUADRO.to_timedelta64() \
+        else float("nan")
+
+
+def quadro(leituras: pd.DataFrame, tabela: pd.DataFrame, referencias: pd.DataFrame, cadastro: pd.DataFrame,
+           ate) -> pd.DataFrame:
+    # O quadro "Nível dos rios", como a planilha da equipe: uma linha por estação com marca, na ordem das
+    # referências. `leituras` são as dessas estações de PARA_TRAS_DO_QUADRO antes de `ate` até ele, e
+    # `tabela`, a de com_referencia em `ate`. Os números ficam em cm; "Em 24 h" é a seta da tendência
+    # com a variação. O nome e o rio são os da equipe, e, sem eles, os do cadastro
+    ate = pd.Timestamp(ate)
+    dias = dias_do_quadro(ate)
+    nome_de = dict(zip(cadastro["CD_ESTACAO"], cadastro["Estação"]))
+    rio_de = dict(zip(cadastro["CD_ESTACAO"], cadastro["RIO"]))
+    da_tabela = tabela.set_index("CD_ESTACAO")
+    com_cota = leituras[leituras[COTA].notna() & (leituras["dt_local"] <= ate)].sort_values("dt_local", kind="stable")
+    por_estacao = dict(tuple(com_cota.groupby("Estação", sort=False))) if not com_cota.empty else {}
+    vazia = com_cota.iloc[0:0]
+    linhas = []
+    for _, referencia in com_marca(referencias).iterrows():
+        codigo = referencia["CD_ESTACAO"]
+        dela = por_estacao.get(nome_de.get(codigo), vazia)
+        nas_24_h = dela.loc[dela["dt_local"] > ate - VARIACAO, COTA]
+        rio = referencia["RIO"] if isinstance(referencia["RIO"], str) and referencia["RIO"] else rio_de.get(codigo)
+        linha = {"Rio": rio, "Estação": _nome_na_planilha(referencia, nome_de),
+                 **dict(zip(DO_QUADRO, (referencia[coluna] for coluna in MARCAS))),
+                 **{f"{dia:%d/%m}": _cota_das_7(dela, dia) for dia in dias}}
+        if codigo in da_tabela.index:
+            situacao = da_tabela.loc[codigo]
+            variacao, seta = situacao["Variação 24 h (cm)"], SETAS.get(situacao["Tendência"], "")
+            linha.update({"Última": situacao["Cota (cm)"],
+                          "Em 24 h": f"{seta} {_numero(variacao, 0, True)}".strip() if pd.notna(variacao) else "—",
+                          "Situação": situacao["Situação"]})
+        else:
+            linha.update({"Última": float("nan"), "Em 24 h": "—", "Situação": SEM_LEITURA})
+        linha.update(dict(zip(NAS_24_H, (nas_24_h.mean(), nas_24_h.max(), nas_24_h.min()) if not nas_24_h.empty
+                              else [float("nan")] * 3)))
+        linhas.append(linha)
+    colunas = ["Rio", "Estação", *DO_QUADRO, *(f"{dia:%d/%m}" for dia in dias), "Última", "Em 24 h", *NAS_24_H,
+               "Situação"]
+    return pd.DataFrame(linhas, columns=colunas)
+
+
+def estilos_do_quadro(tabela: pd.DataFrame) -> pd.DataFrame:
+    # O estilo de cada célula do quadro, como na planilha da equipe: a cota no alerta ou acima em
+    # amarelo, na emergência ou acima em vermelho, e, aqui também, na estiagem ou abaixo em marrom
+    das_cotas = [coluna for coluna in tabela.columns if coluna[:2].isdigit() or coluna == "Última"]
+    estilos = pd.DataFrame("", index=tabela.index, columns=tabela.columns)
+    for indice, linha in tabela.iterrows():
+        marcas = [linha[coluna] for coluna in DO_QUADRO]
+        for coluna in [*das_cotas, "Situação"]:
+            situacao = linha[coluna] if coluna == "Situação" else situacao_da_cota(linha[coluna], *marcas)
+            if situacao in (EMERGENCIA, ALERTA, ESTIAGEM):
+                estilos.loc[indice, coluna] = (f"background-color: {CORES_DA_SITUACAO[situacao]}; "
+                                               f"color: {LETRA_DA_SITUACAO[situacao]}; font-weight: 700")
+    return estilos

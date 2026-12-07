@@ -212,3 +212,167 @@ def test_as_leituras_de_cada_estacao_se_juntam_com_o_nome():
                                             ("Uchoa (Fazenda Pchama)", False)])
 def test_a_estacao_da_usina_se_reconhece_pelo_nome(nome, da_usina):
     assert rios.de_usina(nome) == da_usina
+
+
+# =====================================================
+# AS COTAS DE REFERÊNCIA
+# =====================================================
+def referencias(*linhas) -> pd.DataFrame:
+    return pd.DataFrame([{"CD_ESTACAO": codigo, "NOME": nome, "RIO": rio, "ORDEM": ordem, "ESTIAGEM": estiagem,
+                          "ALERTA": alerta, "EMERGENCIA": emergencia}
+                         for codigo, nome, rio, ordem, estiagem, alerta, emergencia in linhas],
+                        columns=["CD_ESTACAO", "NOME", "RIO", "ORDEM", "ESTIAGEM", "ALERTA", "EMERGENCIA"])
+
+
+NAN = float("nan")
+MIRANDA_NA_PLANILHA = ("66945000", "Miranda na planilha", "Rio Aquidauana/Miranda", 1, 123.0, 600.0, 700.0)
+COXIM_NA_PLANILHA = ("66870000", None, None, 2, 350.0, 400.0, 500.0)
+
+
+@pytest.mark.parametrize("cota, esperada", [(700.0, rios.EMERGENCIA), (699.9, rios.ALERTA), (600.0, rios.ALERTA),
+                                            (124.0, rios.NORMAL), (123.0, rios.ESTIAGEM), (NAN, rios.SEM_LEITURA)])
+def test_a_situacao_e_a_da_marca_que_a_cota_alcancou(cota, esperada):
+    assert rios.situacao_da_cota(cota, 123.0, 600.0, 700.0) == esperada
+
+
+def test_a_marca_que_falta_nao_conta():
+    assert rios.situacao_da_cota(900.0, NAN, 600.0, NAN) == rios.ALERTA
+    assert rios.situacao_da_cota(10.0, NAN, 600.0, NAN) == rios.NORMAL
+
+
+def test_a_estacao_com_marca_ganha_a_situacao_e_a_sem_leitura_recente_fica_sem_leitura():
+    dados = pd.concat([leituras("Miranda", "2026-12-02 11:00", [705.0, 710.0], passo="h"),
+                       leituras("Coxim", "2026-12-02 01:00", [420.0])])
+    bonito = ("66900000", "Bonito", "Rio Miranda", "Bonito", "MS")
+    dados = pd.concat([dados, leituras("Bonito", "2026-12-02 11:00", [100.0])])
+    tabela = rios.com_referencia(rios.situacao(dados, cadastro(MIRANDA, COXIM, bonito), FIM),
+                                 referencias(MIRANDA_NA_PLANILHA, COXIM_NA_PLANILHA))
+
+    situacao = dict(zip(tabela["Estação"], tabela["Situação"]))
+    assert situacao == {"Bonito": "", "Coxim": rios.SEM_LEITURA, "Miranda": rios.EMERGENCIA}
+    assert list(tabela.columns) == rios.COLUNAS_COM_REFERENCIA
+    miranda = tabela.set_index("Estação").loc["Miranda"]
+    assert (miranda["Estiagem (cm)"], miranda["Alerta (cm)"], miranda["Emergência (cm)"]) == (123.0, 600.0, 700.0)
+    assert rios.contagem_das_situacoes(tabela) == {rios.EMERGENCIA: 1, rios.ALERTA: 0, rios.ESTIAGEM: 0,
+                                                   rios.NORMAL: 0, rios.SEM_LEITURA: 1}
+
+
+def test_a_linha_sem_marca_nenhuma_nao_da_situacao():
+    dados = leituras("Miranda", "2026-12-02 11:00", [705.0])
+    tabela = rios.com_referencia(rios.situacao(dados, cadastro(MIRANDA), FIM),
+                                 referencias(("66945000", None, None, None, NAN, NAN, NAN)))
+    assert tabela["Situação"].tolist() == [""]
+
+
+@pytest.mark.parametrize("cota, situacao, esperado", [
+    (737.0, rios.EMERGENCIA, "37 cm acima da cota de emergência"),
+    (700.0, rios.EMERGENCIA, "na cota de emergência"),
+    (640.0, rios.ALERTA, "40 cm acima da cota de alerta; faltam 60 cm para a de emergência"),
+    (100.0, rios.ESTIAGEM, "23 cm abaixo da cota de estiagem"),
+    (339.0, rios.NORMAL, "faltam 261 cm para a cota de alerta"),
+    (NAN, rios.SEM_LEITURA, ""),
+])
+def test_o_balao_e_a_faixa_dizem_quanto_a_cota_passou_e_quanto_falta(cota, situacao, esperado):
+    assert rios.distancia(cota, situacao, 123.0, 600.0, 700.0) == esperado
+
+
+def test_as_marcas_vem_escritas_sem_a_que_falta():
+    assert rios.texto_das_marcas(123.0, 600.0, 700.0) == "Estiagem 123 · Alerta 600 · Emergência 700 cm"
+    assert rios.texto_das_marcas(NAN, 600.0, NAN) == "Alerta 600 cm"
+
+
+def test_o_simbolo_e_o_da_situacao_com_o_balao_na_cor_dela():
+    dados = pd.concat([leituras("Miranda", "2026-12-01 12:00", [700.0] * 24 + [737.0], passo="h"),
+                       leituras("Coxim", "2026-12-02 11:00", [420.0])])
+    tabela = rios.com_referencia(rios.situacao(dados, cadastro(MIRANDA, COXIM), FIM),
+                                 referencias(MIRANDA_NA_PLANILHA, COXIM_NA_PLANILHA))
+    feitos = rios.simbolos(tabela, "Cota").set_index("Estação")
+
+    assert list(feitos.reset_index().columns) == rios.COLUNAS_DOS_SIMBOLOS
+    miranda, coxim = feitos.loc["Miranda"], feitos.loc["Coxim"]
+    assert miranda["icone"]["url"] == rios.icone_do_simbolo(rios.EMERGENCIA) != coxim["icone"]["url"]
+    assert (miranda["tamanho"], miranda["borda"], miranda["rotulo"]) == (34, "#d32f2f", "737")
+    assert miranda["titulo"] == "Miranda"
+    assert miranda["detalhe"].startswith("Emergência: 37 cm acima da cota de emergência\n"
+                                         "Estiagem 123 · Alerta 600 · Emergência 700 cm\nRio Miranda")
+    assert coxim["detalhe"].startswith("Alerta: 20 cm acima da cota de alerta; faltam 80 cm")
+
+
+def test_sem_estacao_com_marca_nao_ha_simbolos():
+    dados = leituras("Miranda", "2026-12-02 11:00", [705.0])
+    tabela = rios.com_referencia(rios.situacao(dados, cadastro(MIRANDA), FIM), referencias())
+    vazios = rios.simbolos(tabela, "Cota")
+    assert vazios.empty and list(vazios.columns) == rios.COLUNAS_DOS_SIMBOLOS
+
+
+@pytest.mark.parametrize("situacao", rios.SITUACOES)
+def test_cada_situacao_tem_o_seu_simbolo(situacao):
+    svg = rios.svg_do_simbolo(situacao)
+    assert svg.startswith("<svg") and rios.CORES_DA_SITUACAO[situacao] in svg
+    assert len({rios.svg_do_simbolo(nome) for nome in rios.SITUACOES}) == len(rios.SITUACOES)
+
+
+def test_a_faixa_tem_uma_caixa_por_situacao_com_os_nomes_da_planilha_e_a_estacao_que_nao_mandou_nada():
+    dados = leituras("Miranda", "2026-12-02 11:00", [737.0])
+    sem = ("66810000", "São Francisco", "Rio Paraguai", 3, 346.0, 750.0, 830.0)
+    tabela = rios.com_referencia(rios.situacao(dados, cadastro(MIRANDA, COXIM), FIM),
+                                 referencias(MIRANDA_NA_PLANILHA, COXIM_NA_PLANILHA, sem))
+    texto = rios.faixa(tabela, referencias(MIRANDA_NA_PLANILHA, COXIM_NA_PLANILHA, sem), cadastro(MIRANDA, COXIM))
+
+    assert texto.count("border-left:6px") == len(rios.SITUACOES)
+    assert "<b>Miranda na planilha</b> 737 cm" in texto and "(37 cm acima da cota de emergência)" in texto
+    # Coxim não tem leitura no trecho, e São Francisco nem está no cadastro: as duas sem leitura
+    assert "<b>Coxim</b>" in texto and "<b>São Francisco</b>" in texto
+
+
+def test_o_quadro_tem_as_07_00_dos_tres_dias_e_as_24_h_como_a_planilha():
+    # De hora em hora, de 30/11 às 06:00 até o fim (02/12 às 12:00), subindo 1 cm por hora a partir de 600
+    horas = len(pd.date_range(pd.Timestamp("2026-11-30 06:00", tz=FUSO), FIM, freq="h"))
+    dados = leituras("Miranda", "2026-11-30 06:00", [600.0 + numero for numero in range(horas)], passo="h")
+    # Coxim: só a leitura das 07:40 de 01/12 (a até 1 h das 07:00) e a das 09:00 de 02/12 (longe)
+    coxim = pd.concat([leituras("Coxim", "2026-12-01 07:40", [410.0]), leituras("Coxim", "2026-12-02 09:00", [450.0])])
+    dados = pd.concat([dados, coxim])
+    tabela = rios.com_referencia(rios.situacao(dados, cadastro(MIRANDA, COXIM), FIM),
+                                 referencias(MIRANDA_NA_PLANILHA, COXIM_NA_PLANILHA))
+    feito = rios.quadro(dados, tabela, referencias(MIRANDA_NA_PLANILHA, COXIM_NA_PLANILHA),
+                        cadastro(MIRANDA, COXIM), FIM)
+
+    assert feito.columns.tolist() == ["Rio", "Estação", "Estiagem", "Alerta", "Emergência", "30/11", "01/12", "02/12",
+                                      "Última", "Em 24 h", "Média", "Máx.", "Mín.", "Situação"]
+    miranda = feito.iloc[0]
+    assert (miranda["Rio"], miranda["Estação"]) == ("Rio Aquidauana/Miranda", "Miranda na planilha")
+    assert (miranda["30/11"], miranda["01/12"], miranda["02/12"], miranda["Última"]) == (601.0, 625.0, 649.0, 654.0)
+    assert (miranda["Em 24 h"], miranda["Máx."], miranda["Mín."], miranda["Média"]) == ("↑ +24", 654.0, 631.0, 642.5)
+    assert miranda["Situação"] == rios.ALERTA
+    # Sem nome nem rio na planilha, os do cadastro
+    coxim = feito.iloc[1]
+    assert (coxim["Rio"], coxim["Estação"], coxim["01/12"]) == ("Rio Taquari", "Coxim", 410.0)
+    assert pd.isna(coxim["30/11"]) and pd.isna(coxim["02/12"]) and coxim["Situação"] == rios.ALERTA
+
+
+def test_antes_das_07_00_o_quadro_vai_ate_a_de_ontem():
+    assert [f"{dia:%d/%m}" for dia in rios.dias_do_quadro(pd.Timestamp("2026-12-02 06:50", tz=FUSO))] == \
+        ["29/11", "30/11", "01/12"]
+    assert [f"{dia:%d/%m}" for dia in rios.dias_do_quadro(pd.Timestamp("2026-12-02 07:00", tz=FUSO))] == \
+        ["30/11", "01/12", "02/12"]
+
+
+def test_a_estacao_da_planilha_sem_leitura_entra_no_quadro_com_tracos():
+    tabela = rios.com_referencia(rios.situacao(leituras("Coxim", "2026-12-02 11:00", [420.0]), cadastro(COXIM), FIM),
+                                 referencias(COXIM_NA_PLANILHA))
+    feito = rios.quadro(leituras("Coxim", "2026-12-02 11:00", [420.0]).iloc[0:0], tabela.iloc[0:0],
+                        referencias(MIRANDA_NA_PLANILHA), cadastro(MIRANDA), FIM)
+    linha = feito.iloc[0]
+    assert linha["Situação"] == rios.SEM_LEITURA and linha["Em 24 h"] == "—"
+    assert feito[["30/11", "01/12", "02/12", "Última", "Média", "Máx.", "Mín."]].isna().all(axis=None)
+
+
+def test_a_celula_do_quadro_tem_a_cor_da_marca_que_a_cota_alcancou():
+    feito = pd.DataFrame([{"Rio": "R", "Estação": "E", "Estiagem": 123.0, "Alerta": 600.0, "Emergência": 700.0,
+                           "30/11": 100.0, "01/12": 650.0, "02/12": 720.0, "Última": NAN, "Em 24 h": "—",
+                           "Média": 700.0, "Máx.": 720.0, "Mín.": 650.0, "Situação": rios.EMERGENCIA}])
+    estilos = rios.estilos_do_quadro(feito).iloc[0]
+
+    assert "#8d5b3c" in estilos["30/11"] and "#ffc107" in estilos["01/12"] and "#d32f2f" in estilos["02/12"]
+    assert "#d32f2f" in estilos["Situação"]
+    assert estilos["Última"] == estilos["Média"] == estilos["Alerta"] == ""
