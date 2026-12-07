@@ -83,6 +83,7 @@ Pedido da equipe (02/12/2026), em todas as páginas com mapa navegável:
 ### Corrigido
 
 - **O GeoJSON sem o campo "name" não abria na geolocalização**: o painel procurava no arquivo uma camada com um nome que ele não tinha. Agora abre com ou sem o "name".
+- **O coletor do GLM podia cair ao buscar um dia inteiro** (`coletar.py glm --dia` e os pedidos do "Buscar na NOAA"): as 8 threads dos downloads liam os arquivos ao mesmo tempo, e a biblioteca do netCDF não aguenta duas leituras juntas. A leitura vai uma por vez, em poucos milissegundos; os downloads continuam em paralelo.
 
 ## [0.5.1] — 01/12/2026
 

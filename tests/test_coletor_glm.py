@@ -3,6 +3,9 @@
 Sem rede: os arquivos são netCDF sintéticos com as variáveis, os tipos e a escala do GLM-L2-LCFA, e a
 listagem do bucket é simulada. Os testes do banco são pulados sem ele (a fixture `conexao`).
 """
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
 import netCDF4
@@ -209,6 +212,36 @@ def test_o_arquivo_sem_flash_e_o_arquivo_quebrado():
     assert comeco == COMECO and tabela.empty and "time_utc" in tabela
     with pytest.raises(glm.ErroGLM, match="ilegível"):
         glm.ler(b"isto nao e um netcdf")
+
+
+def test_a_leitura_do_netcdf_vai_uma_por_vez_nas_threads(monkeypatch):
+    # O netCDF-C não é seguro entre threads: duas leituras juntas derrubavam o Python na CI. Cada
+    # abertura demora um pouco, para as threads se sobreporem se nada as segurar
+    conteudo = arquivo([CAMPO_GRANDE, PORTO_ALEGRE])
+    original, contagem, trava = netCDF4.Dataset, {"abertos": 0, "maximo": 0}, threading.Lock()
+
+    class Contado:
+        def __init__(self, *args, **kwargs):
+            with trava:
+                contagem["abertos"] += 1
+                contagem["maximo"] = max(contagem["maximo"], contagem["abertos"])
+            time.sleep(0.005)
+            self.dados = original(*args, **kwargs)
+
+        def __enter__(self):
+            return self.dados.__enter__()
+
+        def __exit__(self, *erro):
+            resposta = self.dados.__exit__(*erro)
+            with trava:
+                contagem["abertos"] -= 1
+            return resposta
+
+    monkeypatch.setattr(glm.netCDF4, "Dataset", Contado)
+    with ThreadPoolExecutor(8) as threads:
+        lidos = list(threads.map(glm.ler, [conteudo] * 40))
+    assert contagem["maximo"] == 1
+    assert all(len(flashes) == 2 for _, flashes in lidos)
 
 
 def test_fica_so_o_que_cai_no_circulo():
