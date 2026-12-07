@@ -145,6 +145,9 @@ TOKEN_EXEMPLO = "seu_token_aqui"  # valor do .env.example, tratado como "não co
 # está, sem tirar espaços
 CEMADEN_EMAIL = os.getenv("CEMADEN_EMAIL", "").strip()
 CEMADEN_SENHA = os.getenv("CEMADEN_SENHA", "")
+# A conta do HidroWebService da ANA: também só a máquina do coletor. A senha vai como está
+ANA_IDENTIFICADOR = os.getenv("ANA_IDENTIFICADOR", "").strip()
+ANA_SENHA = os.getenv("ANA_SENHA", "")
 
 # De onde vêm os dados (modulos/fonte.py), escolhido por instalação: no .env do servidor ou nos
 # Secrets do Streamlit Cloud: "apis", as APIs públicas, ou "banco", o banco da UNIGEO (com a conexão
@@ -212,6 +215,37 @@ PAUSA_NO_LIMITE_CEMADEN = 60         # segundos
 RECUSAS_NO_LIMITE_CEMADEN = 3
 
 # =====================================================
+# HIDROWEBSERVICE DA ANA (TELEMÉTRICAS)
+# =====================================================
+# A conta (identificador e senha) dá um token, que vai no "Authorization: Bearer". O login diz que
+# ele vale 2 horas, mas o manual da ANA (versão de 20/02/2026) diz 60 minutos, e avisa que login
+# repetido demais pode bloquear o endereço: o token é renovado aos 50 minutos, e só então. O
+# serviço oscila: em 01/12/2026, em cinco minutos, o login esperou 30 s por um HTTP 504 e depois o
+# serviço inteiro respondeu 503 por alguns minutos, antes de voltar a responder em ~1 s. Por isso
+# as tentativas são mais e esperam mais que as das outras APIs (15, 30, 60 e 120 s)
+URL_ANA = "https://www.ana.gov.br/hidrowebservice/EstacoesTelemetricas"
+VALIDADE_TOKEN_ANA = 50 * 60         # segundos
+TIMEOUT_ANA = 120                    # segundos
+INTERVALO_ANA = 1.0                  # segundos entre o começo de uma consulta e o da seguinte (sem limite publicado)
+TENTATIVAS_ANA = 5
+PAUSA_ENTRE_TENTATIVAS_ANA = 15      # segundos; dobra a cada tentativa
+ESTACOES_POR_CONSULTA_ANA = 10       # o máximo que a ANA aceita (HTTP 406 com 11)
+# As horas da ANA são as de Brasília, com o horário de verão que valeu até 2019: na madrugada em que
+# o relógio adiantou (16/10/2016) falta a hora da meia-noite, e na que atrasou (19/02/2017) a hora
+# repetida aparece uma vez só
+FUSO_ANA = ZoneInfo("America/Sao_Paulo")
+# As estações dos estados vizinhos a até esta distância da divisa de MS entram no cadastro e na
+# coleta, para a borda dos mapas (decidido em 02/12/2026: são 271 vizinhas, além das 239 de MS). A
+# margem retangular do INMET (MARGEM_RECORTE) traria 1.533 estações, quase o Paraná inteiro
+FAIXA_ANA_KM = 100
+# A telemétrica da ANA que nunca passou de 0,0 mm no banco, com leitura de chuva em pelo menos tantos
+# dias, fica fora dos mapas da chuva (decidido em 02/12/2026): é régua sem pluviômetro, quase sempre no
+# barramento de uma PCH, que manda o campo da chuva zerado, e na chuva puxaria a superfície para o zero.
+# Em 02/12/2026 eram 18. Com menos dias, pode ser a estação nova num período seco: fica (e a regra da
+# chuva tira, nas janelas de 96 h, mensal e do período, a que somar 0,0 com as vizinhas chovendo)
+ANA_SEM_PLUVIOMETRO_DIAS = 30
+
+# =====================================================
 # RAIOS DO GOES (GLM)
 # =====================================================
 # O GLM manda um arquivo a cada 20 s, com os flashes do disco inteiro (raios dentro da nuvem e até o
@@ -233,6 +267,20 @@ MARGEM_DO_QUADRO_DOS_RAIOS = 1.0           # graus em volta do círculo, no PNG 
 # Campo Grande, o círculo do Agora: a do colega guardava o disco inteiro do GOES-19 (pedido de
 # 26/11/2026, com 2.000 km; antes da carga, o usuário preferiu 1.500)
 RAIO_DA_TABELA_GLM_KM = 1500
+# Os flashes ficam 30 dias na glm_rt; a contagem por hora e célula (raios_glm_hora), que é o que o
+# painel lê para qualquer período, fica para sempre. Decisão de 03/12/2026: a glm_rt crescia ~150 MB
+# por dia, e o painel só lê os flashes das últimas 3 horas. Quem apaga é o coletar.py raios, e só a
+# hora que já está contada. Os arquivos continuam no bucket da NOAA. 0 desliga a limpeza
+DIAS_DOS_FLASHES_GLM = 30
+# A hora cujo último arquivo entrou há menos que isso não é apagada: ela pode estar chegando (um dia
+# buscado com --dia ou pedido pelo painel), e a contagem ainda não tem todos os arquivos dela
+MINUTOS_PARA_A_HORA_ASSENTAR_GLM = 60
+# O dia que falta na contagem pode ser pedido pela página Raios (pedido de 03/12/2026): o painel põe
+# o dia na fila (a tabela pedidos_glm, com a conexão de gravação dos coletores) e o coletar.py glm
+# --pedidos o busca no bucket, ~3 min e ~1,2 GB por dia. Até 7 dias por clique, e só desde que o
+# GOES-19 tem GLM no bucket da NOAA
+MAXIMO_DE_DIAS_POR_PEDIDO_GLM = 7
+PRIMEIRO_DIA_DO_GLM = date(2025, 1, 15)
 # Quem alimenta a glm_rt é o nosso coletor (coletar.py glm), com os arquivos de 20 s do bucket público
 # da NOAA: sem conta nem chave, a listagem do S3 por hora e o download por HTTPS. O arquivo entra no
 # bucket ~15 a 35 s depois de terminar e tem ~260 a 400 KB (medido em 27/11/2026)
@@ -240,7 +288,7 @@ URL_BUCKET_GLM = "https://noaa-goes19.s3.amazonaws.com"
 PRODUTO_GLM = "GLM-L2-LCFA"
 SEGUNDOS_DO_ARQUIVO_GLM = 20
 TIMEOUT_GLM = 60                     # segundos
-DOWNLOADS_SIMULTANEOS_GLM = 8        # na busca de um dia: ~4.300 arquivos em ~10 min, contra ~70 em fila
+DOWNLOADS_SIMULTANEOS_GLM = 8        # na busca de um dia: ~4.300 arquivos em ~3 min, contra ~70 em fila
 # O trecho de 20 s que não tem arquivo no bucket tanto tempo depois de a hora fechar foi perdido pela
 # NOAA: vira "sem cena" no controle, e a hora fica com os 180 arquivos contados
 MINUTOS_PARA_DAR_O_ARQUIVO_POR_PERDIDO = 15
@@ -307,6 +355,10 @@ AGRUPAR_CHUVA_KM = 15.0
 # O começo do nome das estações do CEMADEN nas listas que juntam as duas redes ("CEMADEN · Bonito
 # (Centro)"). O ranking do mapa do boletim o tira: ali o nome longo cobria o mapa do estado
 PREFIXO_CEMADEN = "CEMADEN · "
+# O mesmo para as telemétricas da ANA ("ANA · Três Lagoas (Porto Velho)")
+PREFIXO_ANA = "ANA · "
+# As redes além do INMET pelo começo do nome, na ordem em que entram no crédito do mapa
+REDES_POR_PREFIXO = {PREFIXO_CEMADEN: "CEMADEN", PREFIXO_ANA: "ANA"}
 # Folga da poda das estações de apoio: quantas mais próximas olhar ao decidir se uma
 # estação de fora pode entrar na conta de alguma célula. O IDW usa 8; olhar o dobro
 # guarda a que só vira vizinha quando outra falta naquela hora — e falta: num dia comum

@@ -90,14 +90,21 @@ def varias(codigos: tuple[str, ...], nomes: tuple[str, ...], inicio: datetime, f
     return pd.concat(series, ignore_index=True), sorted(falharam)
 
 
-def juntar_cemaden(coletados: list[tuple[pd.Series, pd.DataFrame]], inicio: datetime, fim: datetime,
-                   fuso: ZoneInfo = config.FUSO_MS) -> pd.DataFrame:
-    # As tabelas de fonte.chuva_cemaden numa só, como a de varias: com a coluna "Estação", e só as
-    # horas de (inicio, fim], porque a do CEMADEN vem com os dias UTC inteiros
+def juntar_pluviometros(coletados: list[tuple[pd.Series, pd.DataFrame]], inicio: datetime, fim: datetime,
+                        fuso: ZoneInfo = config.FUSO_MS) -> pd.DataFrame:
+    # As tabelas de fonte.chuva_cemaden (ou de fonte.chuva_ana) numa só, como a de varias: com a coluna
+    # "Estação", e só as horas de (inicio, fim], porque elas vêm com os dias UTC inteiros
     if not coletados:
         return sem_leituras(fuso)
     juntas = pd.concat([dados.assign(Estação=estacao["Estação"]) for estacao, dados in coletados], ignore_index=True)
-    return juntas[(juntas["dt_utc"] > inicio) & (juntas["dt_utc"] <= fim)].reset_index(drop=True)
+    return no_trecho(juntas, inicio, fim)
+
+
+def no_trecho(tabela: pd.DataFrame, inicio: datetime, fim: datetime) -> pd.DataFrame:
+    # As horas de (inicio, fim] de uma tabela de varias ou de juntar_pluviometros: o mesmo que a
+    # consulta só daquele trecho devolveria. A linha do tempo do mapa de camadas carrega os 30 dias
+    # uma vez e recorta cada quadro daqui
+    return tabela[(tabela["dt_utc"] > inicio) & (tabela["dt_utc"] <= fim)].reset_index(drop=True)
 
 
 def sem_leituras(fuso: ZoneInfo) -> pd.DataFrame:

@@ -339,7 +339,7 @@ def _bloco_do_tempo(condicoes: dict) -> list[str]:
         partes.append(
             f'<div class="miudo" style="margin-top:0.3rem"><b>No local do relato</b>, interpolado{de_quando}: o IDW '
             'das estações que mediram cada medida (as do INMET e as vizinhas; na chuva, também os pluviômetros do '
-            'CEMADEN), a mesma conta do mapa</div>'
+            'CEMADEN e as telemétricas da ANA), a mesma conta do mapa</div>'
             + _ladrilhos({chave: no_local.get(chave) for chave, *_ in MEDIDAS_DA_FICHA}))
     inmet = condicoes.get("inmet")
     if inmet:

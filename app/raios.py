@@ -1,30 +1,40 @@
 """Os raios do GOES-19 (GLM) no painel: as contas da página Raios, sem tela, para poder ser testado.
 
-- **Agora**: os flashes recentes, cada um com a cor da idade, e a contagem a cada 5 minutos. No
-  círculo de 1.500 km de Campo Grande, os de dentro do estado vão um a um e os de fora em
-  quadradinhos de 0,1°: um ponto por flash pesaria ~10 a 25 MB por minuto no navegador;
-- **Densidade**: os flashes de um período por km², nas células de 0,1° que o coletor conta.
+- **Agora**: as 24 h até o último arquivo do GLM no banco, numa linha do tempo de 5, 15, 30 ou 60
+  minutos por quadro, com um play; cada flash com a cor da idade até o fim do quadro, e a contagem
+  a cada 5 minutos. No círculo de 1.500 km de Campo Grande, os de dentro do estado vão um a um e
+  os de fora em quadradinhos de 0,1°: um ponto por flash pesaria ~10 a 25 MB por minuto no
+  navegador;
+- **Período** (até 04/12/2026, Densidade): os flashes de MS hora a hora, um a um, com a cor do
+  quarto da hora em que caíram (os pontos que o coletor guarda para sempre), com um play que anda
+  de hora em hora ou de 10 em 10 minutos, e os flashes do
+  período por km², nas células de 0,1° que o coletor conta. O dia que falta pode ser pedido dali:
+  o coletor o busca no bucket da NOAA.
 
 O GLM é um sensor óptico em órbita: vê os raios dentro da nuvem e os que chegam ao solo, sem
 separar uns dos outros, com ~8 a 10 km de resolução, e não pega todos. O flash marca onde houve
 atividade elétrica, não o ponto exato de uma descarga.
 """
 import math
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
 import shapely
 
 from app import interativo
-from modulos import calculos, config
+from modulos import banco, calculos, config
 
 CREDITO = "NOAA (GOES-19/GLM)/SEMADESC"
 # As idades do mapa do Agora, do flash mais novo ao mais velho: até tantos minutos, esta cor
 IDADES = [(5, "#fff200"), (15, "#ff9900"), (30, "#ff2a00"), (60, "#a3007d")]
 # O título da legenda dessas cores: "Tempo", e não "Idade do flash" (pedido da equipe, 24/11/2026)
 LEGENDA_DO_TEMPO = "Tempo"
-JANELAS_DO_AGORA = [15, 30, 60]   # minutos no mapa (cada uma termina numa das idades)
+JANELAS_DO_AGORA = [15, 30, 60]   # minutos no mapa de camadas (cada uma termina numa das idades)
+# A linha do tempo do Agora (pedido de 04/12/2026): as 24 h até o último arquivo do GLM no banco, de
+# tantos minutos por quadro; cada flash com a cor da idade até o fim do quadro
+PASSOS_DO_AGORA = (5, 15, 30, 60)
+HORAS_DO_AGORA = 24
 # Os flashes de MS (e, no alcance do estado e no mapa de camadas, os da caixa) vão um a um até este
 # tanto na janela (pedido de 30/11/2026: até ali era 5 mil, e acima disso viravam quadradinhos).
 # Acima dele, os mais novos vão um a um e os mais velhos em quadradinhos (um_a_um_e_o_resto). Cada
@@ -54,18 +64,80 @@ def cor_da_idade(minutos: float) -> str | None:
     return None
 
 
-def rotulos_das_idades() -> list[tuple[str, str]]:
-    # (cor, rótulo) para a legenda: "até 5 min", "5 a 15 min"...
+def idades_ate(minutos: int = IDADES[-1][0]) -> list[tuple[int, str]]:
+    # As idades que cabem num quadro de `minutos`: o de 5 min só tem a primeira
+    return [(limite, cor) for limite, cor in IDADES if limite <= minutos]
+
+
+def rotulos_das_idades(minutos: int = IDADES[-1][0]) -> list[tuple[str, str]]:
+    # (cor, rótulo) para a legenda: "até 5 min", "5 a 15 min"... só as que cabem em `minutos`
     rotulos, anterior = [], 0
-    for limite, cor in IDADES:
+    for limite, cor in idades_ate(minutos):
         rotulos.append((cor, f"até {limite} min" if anterior == 0 else f"{anterior} a {limite} min"))
         anterior = limite
     return rotulos
 
 
-def pontos_por_idade(flashes: pd.DataFrame, agora: datetime, minutos: int, fuso) -> pd.DataFrame:
+# Os pontos do Período (pedido de 04/12/2026): a cor diz em que quarto da hora o flash caiu, nas
+# mesmas quatro cores do Agora
+QUARTOS_DA_HORA = [(15, "#fff200"), (30, "#ff9900"), (45, "#ff2a00"), (60, "#a3007d")]
+LEGENDA_DOS_QUARTOS = "Minutos"
+
+
+def rotulos_dos_quartos() -> list[tuple[str, str]]:
+    # (cor, rótulo) para a legenda: "hh:00 a hh:15"... e "hh:45 a hh:59"
+    rotulos, anterior = [], 0
+    for limite, cor in QUARTOS_DA_HORA:
+        rotulos.append((cor, f"hh:{anterior:02d} a hh:{min(limite, 59):02d}"))
+        anterior = limite
+    return rotulos
+
+
+def pontos_por_quarto(flashes: pd.DataFrame, hora: datetime, fuso) -> pd.DataFrame:
+    # Os flashes da hora que termina em `hora`, com a cor do quarto da hora e o balão do mapa, do
+    # começo da hora para o fim (o mais novo por cima). O flash que começou pouco antes do primeiro
+    # arquivo da hora fica nela, como na contagem, e no primeiro quarto
+    comeco = pd.Timestamp(hora).tz_convert("UTC") - pd.Timedelta(hours=1)
+    pontos = flashes.sort_values("hora_utc", kind="stable").reset_index(drop=True)
+    minutos = ((pontos["hora_utc"] - comeco).dt.total_seconds() / 60).clip(lower=0).to_numpy()
+    quarto = np.minimum(np.searchsorted([limite for limite, _ in QUARTOS_DA_HORA[:-1]], minutos, side="right"),
+                        len(QUARTOS_DA_HORA) - 1)
+    cores = [interativo.rgba(cor) for _, cor in QUARTOS_DA_HORA]
+    pontos[["longitude", "latitude"]] = pontos[["longitude", "latitude"]].round(4)
+    pontos["cor"] = [cores[indice] for indice in quarto]
+    locais = pontos["hora_utc"].dt.tz_convert(fuso)
+    pontos["titulo"] = [f"Flash às {momento:%H:%M:%S}" for momento in locais]
+    pontos["detalhe"] = [f"{momento:%d/%m/%Y}" for momento in locais]
+    return pontos.drop(columns=["hora_utc"])
+
+
+def paradas_do_play(comecos: list, minutos: int) -> list[pd.Timestamp]:
+    # O começo de cada quadro da linha do tempo dos pontos: as horas, ou cada `minutos` dentro delas
+    return [comeco + pd.Timedelta(minutes=m) for comeco in comecos for m in range(0, 60, minutos)]
+
+
+def flashes_do_trecho(flashes: pd.DataFrame, comeco, minutos: int) -> pd.DataFrame:
+    # Os flashes de uma hora (ler_pontos_de_raios) que caíram no trecho de `minutos` que começa em
+    # `comeco`, pelo minuto da hora: o que começou antes do primeiro arquivo da hora fica no primeiro
+    # trecho, e o último vai até o fim da hora
+    comeco = pd.Timestamp(comeco)
+    inicio_da_hora = comeco.floor("h")
+    desde = ((flashes["hora_utc"] - inicio_da_hora.tz_convert("UTC")).dt.total_seconds() / 60).clip(lower=0)
+    primeiro = (comeco - inicio_da_hora).total_seconds() / 60
+    return flashes[(desde >= primeiro) & ((desde < primeiro + minutos) | (primeiro + minutos >= 60))]
+
+
+def horas_do_periodo(inicio: datetime, fim: datetime, fuso) -> list[pd.Timestamp]:
+    # O começo (no fuso) de cada hora de (início, fim]: a linha do tempo dos pontos
+    comecos = pd.date_range(pd.Timestamp(inicio).tz_convert("UTC"),
+                            pd.Timestamp(fim).tz_convert("UTC") - pd.Timedelta(hours=1), freq="h")
+    return list(comecos.tz_convert(fuso))
+
+
+def pontos_por_idade(flashes: pd.DataFrame, agora: datetime, minutos: int, fuso, ao_vivo: bool = True) -> pd.DataFrame:
     # Os flashes dos últimos `minutos`, com a cor da idade e o balão do mapa. Os mais velhos vêm
-    # primeiro, para o mais novo ficar por cima no desenho
+    # primeiro, para o mais novo ficar por cima no desenho. Num quadro passado da linha do tempo
+    # (`ao_vivo` falso), o balão diz o dia, e não "há tantos minutos"
     idade = idade_em_minutos(flashes["hora_utc"], agora)
     dentro = (idade >= 0) & (idade < minutos)
     pontos = flashes.loc[dentro, ["hora_utc", "longitude", "latitude"]].assign(idade=idade[dentro])
@@ -73,8 +145,10 @@ def pontos_por_idade(flashes: pd.DataFrame, agora: datetime, minutos: int, fuso)
     # 4 casas (~10 m, e o GLM vê a ~8 km): menos texto no mapa que vai ao navegador a cada minuto
     pontos[["longitude", "latitude"]] = pontos[["longitude", "latitude"]].round(4)
     pontos["cor"] = [interativo.rgba(cor_da_idade(valor)) for valor in pontos["idade"]]
-    pontos["titulo"] = [f"Flash às {hora:%H:%M:%S}" for hora in pontos["hora_utc"].dt.tz_convert(fuso)]
-    pontos["detalhe"] = [_ha(valor) for valor in pontos["idade"]]
+    locais = pontos["hora_utc"].dt.tz_convert(fuso)
+    pontos["titulo"] = [f"Flash às {hora:%H:%M:%S}" for hora in locais]
+    pontos["detalhe"] = ([_ha(valor) for valor in pontos["idade"]] if ao_vivo else
+                         [f"{hora:%d/%m/%Y}" for hora in locais])
     return pontos.drop(columns=["hora_utc"])
 
 
@@ -104,7 +178,8 @@ def em_celulas(flashes: pd.DataFrame, agora: datetime) -> pd.DataFrame:
         flashes=("hora_utc", "size"), mais_novo=("hora_utc", "max"))
 
 
-def celulas_da_janela(celulas: pd.DataFrame, agora: datetime, minutos: int, fuso) -> pd.DataFrame:
+def celulas_da_janela(celulas: pd.DataFrame, agora: datetime, minutos: int, fuso,
+                      ao_vivo: bool = True) -> pd.DataFrame:
     # Um quadradinho por célula com os flashes dos últimos `minutos` (as faixas de idade até ali),
     # na cor da idade do mais novo, com o balão do mapa
     faixas = [faixa for faixa, (limite, _) in enumerate(IDADES) if limite <= minutos]
@@ -121,8 +196,8 @@ def celulas_da_janela(celulas: pd.DataFrame, agora: datetime, minutos: int, fuso
     tabela["Latitude"] = ((tabela["lat_celula"] + 0.5) * passo).round(4)
     tabela["cor"] = [interativo.rgba(cor_da_idade(valor), 230) for valor in tabela["idade"]]
     tabela["titulo"] = [f"{n} flash" + ("es" if n != 1 else "") for n in tabela["flashes"]]
-    tabela["detalhe"] = [f"o mais novo às {hora:%H:%M:%S} ({_ha(valor)})\nCélula de 0,1° em {abs(lat):.2f}° S, "
-                         f"{abs(lon):.2f}° O".replace(".", ",")
+    tabela["detalhe"] = [f"o mais novo às {hora:%H:%M:%S} " + (f"({_ha(valor)})" if ao_vivo else f"de {hora:%d/%m}")
+                         + f"\nCélula de 0,1° em {abs(lat):.2f}° S, {abs(lon):.2f}° O".replace(".", ",")
                          for hora, valor, lon, lat in zip(tabela["mais_novo"].dt.tz_convert(fuso), tabela["idade"],
                                                           tabela["Longitude"], tabela["Latitude"])]
     return tabela.drop(columns=["idade"])
@@ -132,27 +207,68 @@ def _ha(minutos: float) -> str:
     return f"há {int(minutos)} min" if minutos >= 1 else "há menos de 1 min"
 
 
-def um_a_um_e_o_resto(flashes: pd.DataFrame, agora: datetime, minutos: int,
-                      fuso) -> tuple[pd.DataFrame, pd.DataFrame]:
+def um_a_um_e_o_resto(flashes: pd.DataFrame, agora: datetime, minutos: int, fuso,
+                      ao_vivo: bool = True) -> tuple[pd.DataFrame, pd.DataFrame]:
     # Os flashes dos últimos `minutos`: os LIMITE_DE_PONTOS mais novos um a um (pontos_por_idade) e os
     # mais velhos que passam disso como vieram, para os quadradinhos (em_celulas)
     idade = idade_em_minutos(flashes["hora_utc"], agora) if not flashes.empty else pd.Series(dtype=float)
     na_janela = flashes[((idade >= 0) & (idade < minutos)).to_numpy()].sort_values("hora_utc", kind="stable")
     sobra = max(len(na_janela) - LIMITE_DE_PONTOS, 0)
-    return pontos_por_idade(na_janela.iloc[sobra:], agora, minutos, fuso), na_janela.iloc[:sobra]
+    return pontos_por_idade(na_janela.iloc[sobra:], agora, minutos, fuso, ao_vivo), na_janela.iloc[:sobra]
 
 
 def agora_no_circulo(flashes: pd.DataFrame, dentro: np.ndarray, de_fora: pd.DataFrame, agora: datetime,
-                     minutos: int, fuso) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+                     minutos: int, fuso, ao_vivo: bool = True) -> tuple[pd.DataFrame, pd.DataFrame, int]:
     # O mapa do círculo: os flashes de dentro do estado um a um (até LIMITE_DE_PONTOS, os mais novos)
     # e o resto em quadradinhos: os da caixa que ficam fora do estado e os do estado que passam do
     # limite, contados aqui, e os de fora da caixa, já contados no banco. O número do fim é quantos do
     # estado foram para os quadradinhos
-    pontos, resto = um_a_um_e_o_resto(flashes[dentro], agora, minutos, fuso)
+    pontos, resto = um_a_um_e_o_resto(flashes[dentro], agora, minutos, fuso, ao_vivo)
     da_caixa = pd.concat([flashes[~dentro], resto], ignore_index=True) if not resto.empty else flashes[~dentro]
     contadas = [tabela for tabela in (em_celulas(da_caixa, agora), de_fora) if not tabela.empty]
     celulas = pd.concat(contadas, ignore_index=True) if contadas else pd.DataFrame(columns=COLUNAS_DAS_CELULAS)
-    return pontos, celulas_da_janela(celulas, agora, minutos, fuso), len(resto)
+    return pontos, celulas_da_janela(celulas, agora, minutos, fuso, ao_vivo), len(resto)
+
+
+def fim_do_agora(ultimo) -> pd.Timestamp:
+    # O fim da linha do tempo do Agora: o minuto que vem depois do fim do arquivo de 20 s mais novo
+    return (pd.Timestamp(ultimo).tz_convert("UTC") + pd.Timedelta(seconds=config.SEGUNDOS_DO_ARQUIVO_GLM)).ceil("min")
+
+
+def quadros_do_agora(fim, minutos: int, horas: int = HORAS_DO_AGORA) -> list[pd.Timestamp]:
+    # O fim de cada quadro da linha do tempo do Agora: nas `horas` até `fim`, de `minutos` em `minutos`
+    # pelo relógio (os rótulos não mudam a cada minuto), e por último os `minutos` até `fim`, que se
+    # sobrepõem ao quadro de antes: é o "últimos tantos minutos" de sempre
+    fim = pd.Timestamp(fim).tz_convert("UTC")
+    passo = f"{minutos}min"
+    primeiro = (fim - pd.Timedelta(hours=horas) + pd.Timedelta(minutes=minutos)).ceil(passo)
+    quadros = list(pd.date_range(primeiro, fim.floor(passo), freq=passo)) if primeiro <= fim.floor(passo) else []
+    if not quadros or quadros[-1] != fim:
+        quadros.append(fim)
+    return quadros
+
+
+def horas_do_grafico(fim, horas: int = HORAS_DO_AGORA) -> list[pd.Timestamp]:
+    # O fim de cada hora do relógio que toca as `horas` até `fim`: o gráfico do Agora lê hora a hora
+    fim = pd.Timestamp(fim).tz_convert("UTC")
+    return list(pd.date_range((fim - pd.Timedelta(hours=horas)).floor("h") + pd.Timedelta(hours=1), fim.ceil("h"),
+                              freq="h"))
+
+
+def parada_da_linha_do_tempo(paradas: list, atual, pelo_fim: bool, no_fim: bool = False) -> pd.Timestamp:
+    # Onde a linha do tempo fica quando as paradas mudam (outro passo, outro período, a janela do Agora
+    # que andou). Sem nada escolhido, ou acompanhando o fim, no fim; a mesma, se ainda existe. Senão,
+    # com as paradas pelo fim de cada quadro (o Agora), a primeira que termina depois dela, e, pelo
+    # começo (o Período), a última que começa antes
+    if atual is None or no_fim or not isinstance(atual, pd.Timestamp):
+        return paradas[-1]
+    if atual in paradas:
+        return atual
+    if pelo_fim:
+        depois = [parada for parada in paradas if parada >= atual]
+        return depois[0] if depois else paradas[-1]
+    antes = [parada for parada in paradas if parada <= atual]
+    return antes[-1] if antes else paradas[-1]
 
 
 def aneis(centro: tuple[float, float] = config.CENTRO_DOS_RAIOS,
@@ -273,6 +389,76 @@ def horas_que_faltam(cobertura: pd.DataFrame, inicio: datetime, fim: datetime,
     return {"esperadas": len(esperadas), "ausentes": int(tem.isna().sum()),
             "faltando": int((config.ARQUIVOS_GLM_POR_HORA - contadas).clip(lower=0).sum()),
             "previstos": config.ARQUIVOS_GLM_POR_HORA * len(contadas), "ultima": ultima}
+
+
+def _faltas(cobertura: pd.DataFrame, inicio: datetime, fim: datetime,
+            agora: datetime) -> tuple[pd.DatetimeIndex, np.ndarray, np.ndarray]:
+    # As horas de (início, fim] e, de cada uma, se está fora da contagem ou sem os 180 arquivos e se
+    # está contada, mas sem os pontos do estado, depois de os flashes saírem da glm_rt
+    # (config.DIAS_DOS_FLASHES_GLM).
+    # A hora que acabou há menos de uma hora ainda está chegando: o tempo real dá o trecho perdido
+    # pela NOAA 15 minutos depois de a hora fechar
+    agora = pd.Timestamp(agora).tz_convert("UTC")
+    limite = (agora - pd.Timedelta(hours=1)).floor("h")
+    esperadas = pd.date_range(pd.Timestamp(inicio).tz_convert("UTC") + pd.Timedelta(hours=1),
+                              min(pd.Timestamp(fim).tz_convert("UTC"), limite), freq="h")
+    por_hora = (cobertura.set_index("hora_utc")[["arquivos", "sem_arquivo"]].sum(axis=1)
+                if not cobertura.empty else pd.Series(dtype=float))
+    tem = por_hora.reindex(esperadas)
+    sem_contagem = (tem.isna() | (tem < config.ARQUIVOS_GLM_POR_HORA)).to_numpy()
+    sem_pontos = np.zeros(len(esperadas), dtype=bool)
+    if "pontos" in cobertura.columns and config.DIAS_DOS_FLASHES_GLM:
+        pontos = (cobertura.set_index("hora_utc")["pontos"] if not cobertura.empty
+                  else pd.Series(dtype=float)).reindex(esperadas)
+        velhas = esperadas <= agora - pd.Timedelta(days=config.DIAS_DOS_FLASHES_GLM)
+        sem_pontos = pontos.isna().to_numpy() & np.asarray(velhas) & tem.notna().to_numpy()
+    return esperadas, sem_contagem, sem_pontos
+
+
+def _dias_das_horas(horas: pd.DatetimeIndex, fuso) -> list[date]:
+    return sorted({(hora - pd.Timedelta(hours=1)).tz_convert(fuso).date() for hora in horas}, reverse=True)
+
+
+def dias_que_faltam(cobertura: pd.DataFrame, inicio: datetime, fim: datetime, fuso, agora: datetime) -> list[date]:
+    # Os dias (no fuso) com alguma hora de (início, fim] fora da contagem, sem os 180 arquivos ou sem
+    # os pontos do estado (veja _faltas), do mais novo para o mais velho
+    esperadas, sem_contagem, sem_pontos = _faltas(cobertura, inicio, fim, agora)
+    return _dias_das_horas(esperadas[sem_contagem | sem_pontos], fuso)
+
+
+def dias_sem_pontos(cobertura: pd.DataFrame, inicio: datetime, fim: datetime, fuso, agora: datetime) -> list[date]:
+    # Os dias com alguma hora sem os pontos do estado: os flashes um a um dela já saíram da glm_rt, e
+    # só voltam com o dia buscado de novo na NOAA
+    esperadas, _, sem_pontos = _faltas(cobertura, inicio, fim, agora)
+    return _dias_das_horas(esperadas[sem_pontos], fuso)
+
+
+def andamento_da_busca(pedidos: pd.DataFrame, arquivos: dict, agora: datetime, por_dia: int) -> dict:
+    # O andamento dos pedidos de dias na NOAA que ainda não terminaram (a tabela vem com os outros
+    # dias de cada pedido): o dia que está sendo buscado, com os arquivos que já entraram, e o pedido
+    # inteiro, com os dias que já terminaram. O tempo que falta sai do ritmo do dia desde que ele
+    # começou, depois do primeiro minuto; antes disso, e com o dia ainda na fila, fica sem
+    pendentes = pedidos["situacao"].isin([banco.NA_FILA, banco.BUSCANDO])
+    lote = pedidos[pedidos["pedido_em"].isin(pedidos.loc[pendentes, "pedido_em"])]
+    buscando, ritmo = [], None
+    for linha in lote[lote["situacao"] == banco.BUSCANDO].sort_values("dia", ascending=False).itertuples():
+        feitos = int(arquivos.get(linha.dia, 0))
+        decorrido = (pd.Timestamp(agora) - linha.comecou_em).total_seconds() if pd.notna(linha.comecou_em) else 0.0
+        falta = None
+        if decorrido >= 60 and feitos > 0:
+            ritmo = feitos / decorrido
+            falta = timedelta(seconds=max(por_dia - feitos, 0) / ritmo)
+        buscando.append({"dia": linha.dia, "arquivos": feitos, "fracao": min(feitos / por_dia, 1.0), "falta": falta})
+    na_fila = lote[lote["situacao"] == banco.NA_FILA].sort_values(["pedido_em", "dia"], ascending=[True, False])
+    terminados = int(lote["situacao"].isin([banco.PRONTO, banco.FALHOU]).sum())
+    total = len(lote)
+    falta = None
+    if ritmo and all(dia["falta"] is not None for dia in buscando):
+        falta = (sum((dia["falta"] for dia in buscando), timedelta(0))
+                 + len(na_fila) * timedelta(seconds=por_dia / ritmo))
+    return {"buscando": buscando, "na_fila": na_fila["dia"].tolist(), "terminados": terminados, "total": total,
+            "fracao": (terminados + sum(dia["fracao"] for dia in buscando)) / total if total else 0.0,
+            "falta": falta}
 
 
 def total_no_estado(por_celula: pd.DataFrame, estado) -> int:

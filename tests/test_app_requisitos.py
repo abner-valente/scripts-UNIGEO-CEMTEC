@@ -24,7 +24,7 @@ REQUISITOS = RAIZ / "app" / "requirements.txt"
 
 # Os módulos do painel que a tela importa. O explorador.py fica de fora: importá-lo executa a
 # página inteira, que precisa do Streamlit rodando.
-MODULOS = ["animacao", "camadas", "chuva", "dados", "previsao", "qualidade", "risco", "servicos", "superficie",
+MODULOS = ["animacao", "camadas", "chuva", "dados", "previsao", "qualidade", "rios", "risco", "servicos", "superficie",
            "variaveis"]
 
 ESPIAO = f"""
@@ -117,15 +117,20 @@ def test_todo_cache_resource_tem_teto_de_entradas():
 
 
 def test_as_partes_que_se_atualizam_sozinhas_seguem_fragmentos():
-    # O Agora da página Raios e o corpo do Mapa de camadas se refazem a cada minuto sem refazer a
-    # página. Uma função posta entre o decorador e o corpo levaria o fragmento para ela (aconteceu em
-    # 30/11/2026, com a máscara da data)
+    # As contagens e o gráfico do Agora da página Raios e o corpo do Mapa de camadas se refazem a cada
+    # minuto sem refazer a página. Uma função posta entre o decorador e o corpo levaria o fragmento
+    # para ela (aconteceu em 30/11/2026, com a máscara da data). Os quadros das linhas do tempo com
+    # play viram fragmento na hora (st.fragment(quadro, run_every=...)), com o ritmo do play; o corpo
+    # do Mapa de camadas também, desde que ganhou a linha do tempo (04/12/2026)
     arvore = ast.parse((RAIZ / "app" / "explorador.py").read_text(encoding="utf-8"))
 
     fragmentos = {no.name for no in ast.walk(arvore) if isinstance(no, ast.FunctionDef)
                   for enfeite in no.decorator_list if "fragment" in ast.unparse(enfeite)}
+    na_hora = {no.args[0].id for no in ast.walk(arvore) if isinstance(no, ast.Call)
+               and ast.unparse(no.func).endswith("fragment") and no.args and isinstance(no.args[0], ast.Name)}
 
-    assert {"raios_agora", "corpo_das_camadas"} <= fragmentos
+    assert {"cartoes_do_agora", "grafico_do_agora"} <= fragmentos
+    assert {"quadro_do_agora", "quadro_dos_pontos", "corpo_das_camadas"} <= na_hora
 
 
 def _do_escopo(funcao: ast.AST):

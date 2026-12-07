@@ -57,6 +57,20 @@ def test_os_municipios_so_respondem_ao_mouse_quando_clicaveis():
     assert parados["id"] == clicaveis["id"] == "municipios"
 
 
+def test_o_deck_vai_ao_navegador_sem_os_espacos_do_pydeck_e_com_o_mesmo_conteudo():
+    quadrado = {"type": "Polygon", "coordinates": [[[-55, -21], [-54, -21], [-54, -20], [-55, -21]]]}
+    contornos = {"type": "FeatureCollection",
+                 "features": [{"type": "Feature", "properties": {"titulo": "Campo Grande"}, "geometry": quadrado}]}
+    pilha = camadas.limites(contornos, contornos, clicaveis=True)
+
+    compacto = camadas.deck(pilha, VISAO, com_fundo=False).to_json()
+    do_pydeck = pdk.Deck(layers=pilha, map_provider=None, map_style=interativo.ESTILO_SEM_FUNDO,
+                         initial_view_state=VISAO, tooltip=interativo.BALAO).to_json()
+
+    assert "\n" not in compacto and len(compacto) < len(do_pydeck) / 2
+    assert json.loads(compacto) == json.loads(do_pydeck)
+
+
 def test_os_limites_sao_os_municipios_e_o_estado_com_a_borda_clara_por_baixo():
     vazio = {"type": "FeatureCollection", "features": []}
 
@@ -129,6 +143,15 @@ def test_as_estacoes_e_os_pluviometros_em_camadas_proprias():
     assert pluviometros["getLineColor"] == interativo.COR_DO_CEMADEN
     assert pluviometros["radiusMaxPixels"] < estacoes["radiusMaxPixels"]
     assert estacoes["pickable"] is pluviometros["pickable"] is True
+
+
+def test_as_telemetricas_da_ana_na_camada_delas_com_a_borda_roxa():
+    pontos = pd.DataFrame({"Estação": ["ANA · Aquidauana"], "Longitude": [-55.8], "Latitude": [-20.5],
+                           "cor": [[123, 31, 162, 235]]})
+
+    ana, = no_navegador(camadas.pluviometros(pontos, id="ana", cor=interativo.COR_DA_ANA))
+
+    assert ana["id"] == "ana" and ana["getLineColor"] == interativo.COR_DA_ANA and ana["pickable"] is True
 
 
 def test_os_quadradinhos_dos_raios_levam_ao_navegador_so_o_que_desenham():
@@ -331,6 +354,39 @@ def test_a_hora_que_o_horario_de_verao_pulou_vai_para_a_seguinte():
     fim, _ = camadas.fim_da_janela(datetime(2018, 11, 4, 0, 0), AGORA)
 
     assert fim == pd.Timestamp("2018-11-04 01:00", tz=FUSO_MS)
+
+
+@pytest.mark.parametrize("horas, quantos, primeiro, penultimo", [
+    (1, 721, "2026-10-31 11:00", "2026-11-30 10:00"),
+    (3, 241, "2026-10-31 12:00", "2026-11-30 09:00"),
+    (6, 121, "2026-10-31 12:00", "2026-11-30 06:00"),
+    (24, 31, "2026-11-01 00:00", "2026-11-30 00:00"),
+])
+def test_os_quadros_da_linha_do_tempo_seguem_o_relogio_do_estado_e_terminam_agora(horas, quantos, primeiro,
+                                                                                    penultimo):
+    # 30 dias para trás de 30/11 10:42: de passo em passo pelo relógio de MS, e o último é o agora
+    quadros = camadas.quadros_da_linha_do_tempo(AGORA, horas)
+
+    assert len(quadros) == quantos
+    assert quadros[0] == pd.Timestamp(primeiro, tz=FUSO_MS)
+    assert quadros[-2:] == [pd.Timestamp(penultimo, tz=FUSO_MS), AGORA]
+    assert {depois - antes for antes, depois in zip(quadros[:-2], quadros[1:-1])} == {pd.Timedelta(hours=horas)}
+
+
+def test_a_data_escolhida_na_hora_do_passo_nao_sai_duas_vezes_na_linha_do_tempo():
+    fim = pd.Timestamp("2026-11-20 18:00", tz=FUSO_MS)
+
+    quadros = camadas.quadros_da_linha_do_tempo(fim, 6)
+
+    assert quadros[0] == pd.Timestamp("2026-10-21 18:00", tz=FUSO_MS)   # os 30 dias inteiros
+    assert quadros[-2:] == [pd.Timestamp("2026-11-20 12:00", tz=FUSO_MS), fim]
+
+
+def test_na_linha_do_tempo_a_meia_noite_que_o_horario_de_verao_pulou_vai_para_a_01h():
+    quadros = camadas.quadros_da_linha_do_tempo(pd.Timestamp("2018-11-10 00:00", tz=FUSO_MS), 24)
+
+    assert pd.Timestamp("2018-11-04 01:00", tz=FUSO_MS) in quadros
+    assert pd.Timestamp("2018-11-05 00:00", tz=FUSO_MS) in quadros
 
 
 def celulas_de(nome: str, valores: list[float], mais_proxima: str) -> pd.DataFrame:

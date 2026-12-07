@@ -5,9 +5,9 @@ desenho. Para o boletim a equipe quer o mapa como o `main.py` entrega — títul
 logos do CEMTEC e da SEMADESC, o ranking das cinco estações, a barra de cores e o crédito
 INMET/SEMADESC no rodapé —, mas com **as cores da tela** (decisão de 01/10/2026): a mesma paleta e a mesma
 escala, fixa ou ajustada ao dado, que a pessoa estava vendo quando clicou. O que se baixa é o
-que se vê, pronto para ir ao boletim. O mapa de chuva com pluviômetros do CEMADEN leva embaixo a
-crédito "Dados: INMET/SEMADESC/CEMADEN", e nele as estações a até 15 km umas das outras mostram só
-o maior valor (config.AGRUPAR_CHUVA_KM).
+que se vê, pronto para ir ao boletim. O mapa de chuva com pluviômetros do CEMADEN ou da ANA leva
+embaixo o crédito com a rede ("Dados: INMET/SEMADESC/CEMADEN/ANA"), e nele as estações a até 15 km
+umas das outras mostram só o maior valor (config.AGRUPAR_CHUVA_KM).
 
 O desenho não é refeito aqui: é o de `modulos/mapas.py` chamado sem `Tela`, que é o caminho do
 relatório — o mesmo código, com os mesmos logos no mesmo lugar. Este módulo só escreve o texto
@@ -17,7 +17,7 @@ import io
 from datetime import datetime
 
 from app import chuva, variaveis
-from modulos import config, fonte, mapas
+from modulos import config, mapas
 
 # Como o ranking chama os valores de cada grandeza — "5 MAIORES TEMPERATURAS", como no main.py.
 # A radiação vai com a chuva porque as duas são acumuladas.
@@ -64,8 +64,8 @@ def espec(nome: str, grandeza: str, unidade: str, paleta: str, decimais: int, uf
 
 
 def credito(estacoes) -> str:
-    # O crédito do rodapé: com estação do CEMADEN no mapa, ele entra junto ("INMET/SEMADESC/CEMADEN")
-    return mapas.CREDITO_COM_CEMADEN if fonte.do_cemaden(estacoes) else mapas.CREDITO
+    # O crédito do rodapé: com estação do CEMADEN ou da ANA no mapa, ela entra junto ("INMET/SEMADESC/CEMADEN/ANA")
+    return mapas.credito(estacoes)
 
 
 def nome_do_arquivo(nome: str, uf: str, carimbo: str) -> str:

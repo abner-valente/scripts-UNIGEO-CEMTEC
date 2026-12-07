@@ -308,8 +308,8 @@ def com_buracos(estacao: str, faltando: int, milimetros=0.0, no_fim: bool = Fals
     return tabela
 
 
-def test_a_regra_vale_so_nas_janelas_de_96_h_e_do_mes():
-    assert [rotulo for rotulo in chuva.rotulos() if chuva.validada(rotulo)] == ["96 h", chuva.MENSAL]
+def test_a_regra_vale_so_nas_janelas_de_96_h_do_mes_e_do_periodo():
+    assert [rotulo for rotulo in chuva.rotulos() if chuva.validada(rotulo)] == ["96 h", chuva.MENSAL, chuva.PERIODO]
     assert chuva.validada("720 h")    # os 30 dias do CICOE
 
 

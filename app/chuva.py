@@ -130,8 +130,8 @@ def cascata_do_estado(leituras: pd.DataFrame, por_dia: bool, ultimas_horas: int 
 # A REGRA DA CHUVA: AS ESTAÇÕES QUE SAEM SOZINHAS
 # =====================================================
 # Pedido da equipe, 27/11/2026: algumas estações mandam chuva errada, como 0,0 mm, e o CICOE é para o
-# público, que não tira estação na mão. Nas janelas de 96 h e do mês (no CICOE, os 30 dias), sai do
-# mapa e da interpolação da chuva a estação que:
+# público, que não tira estação na mão. Nas janelas de 96 h, do mês e do período (esta desde 02/12/2026,
+# pedido da equipe; no CICOE, os 30 dias), sai do mapa e da interpolação da chuva a estação que:
 # - mandou leitura em menos de 90% das horas da janela. O zero conta como leitura: é a hora sem chuva
 #   (em 30 dias, a estação que mais teve horas com chuva teve 23% delas, medido em 27/11/2026);
 # - ou somou 0,0 mm enquanto pelo menos 2/3 das vizinhas a até 100 km (no mínimo duas) mediram 1 mm
@@ -143,7 +143,7 @@ def cascata_do_estado(leituras: pd.DataFrame, por_dia: bool, ultimas_horas: int 
 # chegando, e um buraco da rede inteira (a API, o coletor) não tiram ninguém. O INMET (as estações do
 # estado e as vizinhas) e o CEMADEN são redes separadas nessa conta. Na distância e nas vizinhas, as
 # três entram juntas
-JANELAS_VALIDADAS = ("96 h", "720 h", MENSAL)
+JANELAS_VALIDADAS = ("96 h", "720 h", MENSAL, PERIODO)
 FRACAO_MINIMA = 0.9
 RAIO_DAS_VIZINHAS_KM = 100.0
 CHUVA_DAS_VIZINHAS_MM = 1.0       # a vizinha que mediu isto ou mais na janela choveu
@@ -217,13 +217,13 @@ def invalidas(redes: list[pd.DataFrame], comeco: datetime, fim: datetime,
     return motivos
 
 
-REDES_DA_GAVETA = ("INMET", "CEMADEN")
+REDES_DA_GAVETA = ("INMET", "CEMADEN", "ANA")
 
 
 def por_estado_e_rede(motivos: dict[str, str], cadastro: pd.DataFrame,
                       uf: str) -> list[tuple[str, list[tuple[str, list[tuple[str, str]]]]]]:
     # As que a regra tirou, para a gaveta (pedido de 30/11/2026): por estado, o do painel (`uf`)
-    # primeiro e os outros pela sigla, e em cada um por rede, o INMET antes do CEMADEN, com o motivo.
+    # primeiro e os outros pela sigla, e em cada um por rede (o INMET, o CEMADEN e a ANA), com o motivo.
     # `cadastro`: as colunas "Estação", "SG_ESTADO" e "rede". A que não está no cadastro vai no fim,
     # com o estado vazio
     onde = cadastro.drop_duplicates("Estação").set_index("Estação")

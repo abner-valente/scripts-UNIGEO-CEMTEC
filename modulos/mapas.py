@@ -36,6 +36,24 @@ MAX_CLASSES = 12
 CREDITO = "INMET/SEMADESC"
 # O do mapa que tem estação do CEMADEN (decisão da equipe, 16/11/2026, no lugar da citação em inglês da PED)
 CREDITO_COM_CEMADEN = "INMET/SEMADESC/CEMADEN"
+
+
+def rede(nome) -> str:
+    # De qual rede é a estação, pelo começo do nome nas listas que juntam as redes
+    return next((rede for prefixo, rede in config.REDES_POR_PREFIXO.items() if str(nome).startswith(prefixo)), "INMET")
+
+
+def sem_a_rede(nome) -> str:
+    # O nome sem o "CEMADEN · " ou o "ANA · " da frente
+    nome = str(nome)
+    prefixo = next((prefixo for prefixo in config.REDES_POR_PREFIXO if nome.startswith(prefixo)), "")
+    return nome.removeprefix(prefixo)
+
+
+def credito(nomes) -> str:
+    # O crédito com as redes que têm estação no mapa: "INMET/SEMADESC/CEMADEN/ANA" (a ANA desde 02/12/2026)
+    presentes = {rede(nome) for nome in nomes if isinstance(nome, str)}
+    return "/".join([CREDITO, *(rede for rede in config.REDES_POR_PREFIXO.values() if rede in presentes)])
 # No mapa do círculo dos raios os logos vão para o canto de baixo à direita, sobre o oceano, e não em
 # cima do Brasil (pedido da equipe, 24/11/2026): a esta distância da borda de baixo
 MARGEM_DOS_LOGOS_EMBAIXO = 0.015
@@ -580,8 +598,9 @@ def _ranking(ax, gdf, espec: EspecMapa, tamanho_fonte, sufixos=None) -> None:
     texto = f"{espec.ranking}:\n"
     for indice, linha in extremos.iterrows():
         sufixo = sufixos[indice] if sufixos is not None else ""
-        # Sem o "CEMADEN · ": o nome longo alargava o quadro por cima do mapa, e o crédito já diz a rede
-        nome = str(linha["Estação"]).removeprefix(config.PREFIXO_CEMADEN)
+        # Sem o "CEMADEN · " (e o "ANA · "): o nome longo alargava o quadro por cima do mapa, e o crédito
+        # já diz a rede
+        nome = sem_a_rede(linha["Estação"])
         texto += f"{nome}: {_formato(espec)(linha[espec.coluna])}{sufixo}\n"
     ax.text(0.97, 0.04, texto, transform=ax.transAxes, ha="right", va="bottom",
             fontsize=tamanho_fonte, weight="bold",

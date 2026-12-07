@@ -3,8 +3,8 @@
 PostgreSQL 16, com PostGIS 3.4, no schema `climageo`. O esquema está em `banco/esquema.sql`; as
 decisões que o desenham, no passo 3 de docs/plano_arquitetura.md e na decisão 6 de
 docs/escopo_v0.3.1.md. Em resumo: o banco guarda só as horas, do INMET e da previsão, e o dia, a
-semana e o mês saem delas na leitura; o EC46 é a exceção e fica por semana, e a chuva do CEMADEN fica
-por leitura, como a PED manda.
+semana e o mês saem delas na leitura; o EC46 é a exceção e fica por semana, e a chuva do CEMADEN e as
+telemétricas da ANA ficam por leitura, como a PED e a ANA mandam.
 
 Três coisas moram aqui:
 - **conectar**, com o papel certo: o usuário que grava (os coletores), o que só lê (o painel e a
@@ -25,7 +25,8 @@ isso as leituras daqui não deixam transação aberta, e quem grava confirma log
 import functools
 import os
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager
 from datetime import date, datetime, time, timedelta, timezone
 
 import pandas as pd
@@ -33,7 +34,7 @@ import psycopg
 from psycopg import sql
 from psycopg.pq import TransactionStatus
 
-from . import calculos, cemaden, config, openmeteo
+from . import ana, calculos, cemaden, config, openmeteo
 
 # Como cada tabela particionada é dividida, e por qual coluna (decisão de 09/10/2026)
 PARTICOES = {
@@ -41,6 +42,7 @@ PARTICOES = {
     "previsao_horaria_grade": ("dia", "rodada_utc"),
     "previsao_horaria_estacao": ("mes", "rodada_utc"),
     "cemaden_chuva": ("mes", "leitura_utc"),
+    "ana_telemetria": ("mes", "leitura_utc"),
 }
 COLUNAS_CEMADEN_CHUVA = ["estacao", "leitura_utc", "chuva"]
 DIAS_DA_GRADE = 21   # a grade guarda 21 dias de rodadas: 14 de horizonte e uma semana de folga
@@ -67,6 +69,11 @@ def _conferir_nome(nome: str) -> str:
     if not re.fullmatch(r"[a-z_][a-z0-9_]*", nome):
         raise ErroBanco(f"nome inválido para o banco: {nome!r}")
     return nome
+
+
+# Como abrir a conexão, para quem espera uma API entre uma leitura e uma gravação: o servidor derruba a
+# conexão parada há 10 minutos (idle_session_timeout), e ela abre só na hora de usar
+Conectar = Callable[[], AbstractContextManager[psycopg.Connection]]
 
 
 def conectar(papel: str = "leitura", schema: str = config.BANCO_SCHEMA) -> psycopg.Connection:
@@ -322,6 +329,42 @@ def gravar_cemaden_chuva(conexao: psycopg.Connection, leituras: pd.DataFrame) ->
     return gravadas
 
 
+def gravar_ana_estacoes(conexao: psycopg.Connection, cadastro: pd.DataFrame) -> int:
+    # O inventário da ANA vale como vem (o de ana.cadastro, já recortado pela faixa da divisa). Só a
+    # estação que mudou é reescrita
+    if cadastro.empty:
+        return 0
+    colunas = list(ana.COLUNAS_DO_CADASTRO)
+    _carregar(conexao, "ana_estacao", colunas, _linhas(cadastro.drop_duplicates("codigo"), colunas))
+    novos, antes, depois = _atribuicoes(colunas[1:], "ana_estacao")
+    gravadas = conexao.execute(
+        sql.SQL("INSERT INTO ana_estacao ({}) SELECT {} FROM carga ON CONFLICT (codigo) "
+                "DO UPDATE SET {}, atualizada_em = now() WHERE ({}) IS DISTINCT FROM ({})")
+        .format(_lista(colunas), _lista(colunas), novos, antes, depois)).rowcount
+    conexao.commit()
+    return gravadas
+
+
+def gravar_ana_leituras(conexao: psycopg.Connection, leituras: pd.DataFrame) -> int:
+    # As leituras de ana.leituras e ana.atualizadas, de estações que já estão no cadastro. A que a ANA
+    # corrigiu depois (o valor ou a situação) é reescrita; a que veio igual, não. Em ordem, como no
+    # CEMADEN: a carga do histórico e o coletor de hora em hora não se travam. A mesma leitura pode vir
+    # em dois lotes (a telemétrica de dois códigos, ana.py): fica a última
+    if leituras.empty:
+        return 0
+    leituras = leituras.drop_duplicates(["codigo", "leitura_utc"], keep="last")
+    colunas = list(ana.COLUNAS_DAS_LEITURAS)
+    garantir_particoes(conexao, "ana_telemetria", leituras["leitura_utc"].min(), leituras["leitura_utc"].max())
+    _carregar(conexao, "ana_telemetria", colunas, _linhas(leituras, colunas))
+    novos, antes, depois = _atribuicoes(colunas[2:], "ana_telemetria")
+    gravadas = conexao.execute(
+        sql.SQL("INSERT INTO ana_telemetria ({}) SELECT {} FROM carga ORDER BY codigo, leitura_utc "
+                "ON CONFLICT (codigo, leitura_utc) DO UPDATE SET {} WHERE ({}) IS DISTINCT FROM ({})")
+        .format(_lista(colunas), _lista(colunas), novos, antes, depois)).rowcount
+    conexao.commit()
+    return gravadas
+
+
 # =====================================================
 # LER
 # =====================================================
@@ -504,6 +547,94 @@ def ler_cemaden_chuva(conexao: psycopg.Connection, inicio, fim, estacoes: list[s
 
 
 @_sem_deixar_transacao
+def ler_ana_estacoes(conexao: psycopg.Connection, uf: str | None = None, com_leitura: bool = False) -> pd.DataFrame:
+    # com_leitura: só as que têm alguma leitura no banco. Fica de fora o código que nunca mandou nada,
+    # como o pluviométrico da estação de dois códigos, cuja série vem no fluviométrico (no banco de
+    # verdade, com o histórico desde 2015: 199 dos 513 códigos, em ~1 s)
+    colunas = list(ana.COLUNAS_DO_CADASTRO)
+    condicoes, argumentos = [], []
+    if uf:
+        condicoes.append(sql.SQL("uf = %s"))
+        argumentos.append(uf)
+    if com_leitura:
+        condicoes.append(sql.SQL("EXISTS (SELECT 1 FROM ana_telemetria AS t WHERE t.codigo = ana_estacao.codigo)"))
+    filtro = sql.SQL(" WHERE ") + sql.SQL(" AND ").join(condicoes) if condicoes else sql.SQL("")
+    tabela = _tabela(conexao, sql.SQL("SELECT {} FROM ana_estacao{} ORDER BY codigo").format(_lista(colunas), filtro),
+                     argumentos)
+    for coluna in ("telemetrica_desde", "atualizada_na_ana"):
+        tabela[coluna] = pd.to_datetime(tabela[coluna])
+    return _numeros(tabela, ["latitude", "longitude", "altitude", "area_drenagem"])
+
+
+@_sem_deixar_transacao
+def ler_ana_leituras(conexao: psycopg.Connection, inicio, fim, codigos: Iterable[int] | None = None) -> pd.DataFrame:
+    # As leituras de (início, fim], como no CEMADEN, nas colunas de ana.ler_leituras
+    colunas = list(ana.COLUNAS_DAS_LEITURAS)
+    filtro = sql.SQL(" AND codigo = ANY(%s)") if codigos is not None else sql.SQL("")
+    argumentos = (_em_utc(inicio), _em_utc(fim), *([[int(codigo) for codigo in codigos]] if codigos is not None else []))
+    resultado = _tabela(conexao, sql.SQL("SELECT {} FROM ana_telemetria WHERE leitura_utc > %s AND leitura_utc <= %s{} "
+                                         "ORDER BY codigo, leitura_utc").format(_lista(colunas), filtro), argumentos)
+    resultado = _numeros(resultado.astype({"codigo": "int64"}), ana.MEDIDAS)
+    for medida in ana.MEDIDAS:
+        resultado[f"{medida}_situacao"] = resultado[f"{medida}_situacao"].astype("Int16")
+    return _horas_em_utc(resultado, ["leitura_utc"])
+
+
+@_sem_deixar_transacao
+def ler_ana_chuva_por_hora(conexao: psycopg.Connection, inicio, fim, codigos: Iterable[int]) -> pd.DataFrame:
+    # A chuva das leituras de (início, fim] somada por hora, pelo fim dela: a das 13:15 e a das 14:00
+    # entram na das 14:00, como no CEMADEN. Só conta a leitura boa: a hora com uma leitura que a ANA
+    # marcou (suspeita, ruim...) fica sem dado, e não com a soma das outras, que pareceria verdadeira
+    consulta = sql.SQL(
+        "SELECT codigo, date_trunc('hour', leitura_utc - interval '1 microsecond') + interval '1 hour' AS hora_utc, "
+        "CASE WHEN bool_and(chuva_situacao IS NOT DISTINCT FROM %s) THEN round(sum(chuva)::numeric, %s) END AS chuva "
+        "FROM ana_telemetria WHERE leitura_utc > %s AND leitura_utc <= %s AND codigo = ANY(%s) AND chuva IS NOT NULL "
+        "GROUP BY 1, 2 ORDER BY 1, 2")
+    resultado = _tabela(conexao, consulta, (ana.BOA, ana.CASAS, _em_utc(inicio), _em_utc(fim),
+                                            [int(codigo) for codigo in codigos]))
+    return _horas_em_utc(_numeros(resultado.astype({"codigo": "int64"}), ["chuva"]), ["hora_utc"])
+
+
+@_sem_deixar_transacao
+def ler_ana_sem_chuva(conexao: psycopg.Connection, dias: int) -> list[int]:
+    # Os códigos cuja chuva nunca passou de 0,0 mm (em qualquer situação), com leitura dela em `dias`
+    # dias (UTC) ou mais. Primeiro as que nunca tiveram chuva acima de zero, pelo índice de cada código,
+    # e só delas os dias: no banco de verdade, ~1 s com 6,6 milhões de leituras
+    consulta = sql.SQL(
+        "SELECT t.codigo FROM ana_telemetria AS t WHERE t.chuva IS NOT NULL AND t.codigo IN ("
+        "SELECT e.codigo FROM ana_estacao AS e WHERE NOT EXISTS ("
+        "SELECT 1 FROM ana_telemetria AS x WHERE x.codigo = e.codigo AND x.chuva > 0)) "
+        "GROUP BY t.codigo HAVING count(DISTINCT (t.leitura_utc AT TIME ZONE 'UTC')::date) >= %s ORDER BY t.codigo")
+    return [int(codigo) for codigo in _tabela(conexao, consulta, (dias,))["codigo"]]
+
+
+@_sem_deixar_transacao
+def ultima_leitura_ana(conexao: psycopg.Connection, ate) -> datetime | None:
+    # A leitura mais recente até `ate`: a de uma estação com o relógio adiantado não conta
+    (ultima,) = conexao.execute("SELECT max(leitura_utc) FROM ana_telemetria WHERE leitura_utc <= %s",
+                                (_em_utc(ate),)).fetchone()
+    return None if ultima is None else ultima.astimezone(timezone.utc)
+
+
+@_sem_deixar_transacao
+def dias_ana_guardados(conexao: psycopg.Connection, desde: date, ate: date) -> set[date]:
+    # Os dias de Brasília, de desde a ate inclusive, que estão no banco: com leitura nas duas primeiras
+    # horas e nas duas últimas (a consulta à ANA é por dia de Brasília). O dia pela metade não conta: o
+    # de hoje, o primeiro da coleta pelos últimos dias (que conta as horas para trás a partir de agora)
+    # e o dia antigo só com a leitura que a ANA corrigiu. Um dia por vez, pelo índice da leitura,
+    # porque o DISTINCT dos dias leria a tabela inteira, de dezenas de milhões de leituras
+    parametros = {"desde": desde, "ate": ate, "fuso": str(config.FUSO_ANA), "borda": timedelta(hours=2)}
+    linhas = conexao.execute(
+        "SELECT dia::date FROM generate_series(%(desde)s::timestamp, %(ate)s::timestamp, interval '1 day') AS dia "
+        "WHERE EXISTS (SELECT 1 FROM ana_telemetria WHERE leitura_utc >= dia AT TIME ZONE %(fuso)s "
+        "AND leitura_utc < (dia + %(borda)s) AT TIME ZONE %(fuso)s) "
+        "AND EXISTS (SELECT 1 FROM ana_telemetria WHERE leitura_utc >= (dia + interval '1 day' - %(borda)s) "
+        "AT TIME ZONE %(fuso)s AND leitura_utc < (dia + interval '1 day') AT TIME ZONE %(fuso)s)",
+        parametros).fetchall()
+    return {dia for (dia,) in linhas}
+
+
+@_sem_deixar_transacao
 def ler_inmet(conexao: psycopg.Connection, inicio, fim, estacoes: list[str] | None = None) -> pd.DataFrame:
     colunas = ["estacao", "hora_utc", *COLUNAS_INMET, *COLUNAS_INMET_EXTRAS]
     filtro = sql.SQL(" AND estacao = ANY(%s)") if estacoes is not None else sql.SQL("")
@@ -536,6 +667,11 @@ NO_CIRCULO = sql.SQL("r.flash_lon >= %(c_oeste)s AND r.flash_lon <= %(c_leste)s 
                      "AND r.flash_lat <= %(c_norte)s AND ST_DistanceSphere(ST_SetSRID(ST_MakePoint(r.flash_lon, "
                      "r.flash_lat), 4326), ST_SetSRID(ST_MakePoint(%(c_lon)s, %(c_lat)s), 4326)) <= %(c_metros)s")
 FOLGA_DA_CAIXA_DO_CIRCULO = 0.01   # graus: quem decide é a distância
+# Dentro do estado, para os pontos guardados para sempre: a caixa do contorno, que é só comparar
+# números, e o contorno no PostGIS só para quem está dentro dela (veja contorno_para_o_banco)
+NO_ESTADO = sql.SQL("r.flash_lon >= %(e_oeste)s AND r.flash_lon <= %(e_leste)s AND r.flash_lat >= %(e_sul)s "
+                    "AND r.flash_lat <= %(e_norte)s AND ST_Contains(ST_GeomFromText(%(e_contorno)s, 4326), "
+                    "ST_SetSRID(ST_MakePoint(r.flash_lon, r.flash_lat), 4326))")
 
 
 def _do_glm(tabela: str) -> sql.Identifier:
@@ -599,11 +735,33 @@ def arquivos_do_glm(conexao: psycopg.Connection, horas: Iterable) -> pd.DataFram
     return _horas_em_utc(tabela, ["hora_utc"]).astype({"arquivos": int, "sem_arquivo": int})
 
 
-def contar_raios(conexao: psycopg.Connection, de, ate, arquivos: pd.DataFrame) -> int:
+def contorno_para_o_banco(estado) -> dict:
+    # Os parâmetros de NO_ESTADO: a caixa e o contorno (shapely, em graus) em texto
+    oeste, sul, leste, norte = estado.bounds
+    return {"e_oeste": oeste, "e_sul": sul, "e_leste": leste, "e_norte": norte, "e_contorno": estado.wkt}
+
+
+def _gravar_pontos(conexao: psycopg.Connection, de: datetime, ate: datetime, estado: dict) -> dict[pd.Timestamp, int]:
+    # Os flashes de dentro do estado dos arquivos de [de, ate), um a um, no lugar dos que as horas
+    # tinham, sem fechar a transação. Devolve quantos ficaram em cada hora
+    conexao.execute("DELETE FROM raios_glm_pontos WHERE hora_utc > %s AND hora_utc <= %s", (de, ate))
+    conexao.execute(sql.SQL(ARQUIVOS_DO_TRECHO +
+        "INSERT INTO raios_glm_pontos (hora_utc, momento, longitude, latitude) "
+        "SELECT date_trunc('hour', c.data_hora_referencia) + interval '1 hour', r.time_utc, r.flash_lon, r.flash_lat "
+        "FROM c JOIN {} r ON r.id_cena = c.id WHERE {}").format(_controle_do_glm(), _flashes_do_glm(), NO_ESTADO),
+        {"de": de, "ate": ate, **estado})
+    linhas = conexao.execute("SELECT hora_utc, count(*) FROM raios_glm_pontos WHERE hora_utc > %s AND hora_utc <= %s "
+                             "GROUP BY 1", (de, ate)).fetchall()
+    return {pd.Timestamp(hora).tz_convert("UTC"): n for hora, n in linhas}
+
+
+def contar_raios(conexao: psycopg.Connection, de, ate, arquivos: pd.DataFrame, estado: dict | None = None) -> int:
     # Refaz a contagem das horas que terminam em (de, ate], com os arquivos de [de, ate), e grava a
     # cobertura delas (`arquivos`, de arquivos_do_glm). Uma transação só: quem lê no meio vê a
-    # contagem velha ou a nova, nunca a hora vazia. Devolve os flashes contados
+    # contagem velha ou a nova, nunca a hora vazia. Com o `estado` (contorno_para_o_banco), os pontos
+    # de dentro dele também são copiados de novo. Devolve os flashes contados
     de, ate = _em_utc(de), _em_utc(ate)
+    pontos = _gravar_pontos(conexao, de, ate, estado) if estado is not None else None
     conexao.execute("DELETE FROM raios_glm_hora WHERE hora_utc > %s AND hora_utc <= %s", (de, ate))
     contadas = conexao.execute(sql.SQL(ARQUIVOS_DO_TRECHO +
         "INSERT INTO raios_glm_hora (hora_utc, lon_celula, lat_celula, flashes) "
@@ -620,12 +778,64 @@ def contar_raios(conexao: psycopg.Connection, de, ate, arquivos: pd.DataFrame) -
     linhas = [(hora.to_pydatetime(), int(feitos), int(sem), por_hora.get(hora, 0))
               for hora, feitos, sem in dentro[["hora_utc", "arquivos", "sem_arquivo"]].itertuples(index=False)]
     with conexao.cursor() as cursor:
-        cursor.executemany("INSERT INTO raios_glm_cobertura (hora_utc, arquivos, sem_arquivo, flashes) "
-                           "VALUES (%s, %s, %s, %s) ON CONFLICT (hora_utc) DO UPDATE SET "
-                           "arquivos = EXCLUDED.arquivos, sem_arquivo = EXCLUDED.sem_arquivo, "
-                           "flashes = EXCLUDED.flashes, contada_em = now()", linhas)
+        if pontos is None:
+            cursor.executemany("INSERT INTO raios_glm_cobertura (hora_utc, arquivos, sem_arquivo, flashes) "
+                               "VALUES (%s, %s, %s, %s) ON CONFLICT (hora_utc) DO UPDATE SET "
+                               "arquivos = EXCLUDED.arquivos, sem_arquivo = EXCLUDED.sem_arquivo, "
+                               "flashes = EXCLUDED.flashes, contada_em = now()", linhas)
+        else:
+            cursor.executemany("INSERT INTO raios_glm_cobertura (hora_utc, arquivos, sem_arquivo, flashes, pontos, "
+                               "pontos_arquivos) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (hora_utc) DO UPDATE SET "
+                               "arquivos = EXCLUDED.arquivos, sem_arquivo = EXCLUDED.sem_arquivo, "
+                               "flashes = EXCLUDED.flashes, contada_em = now(), pontos = EXCLUDED.pontos, "
+                               "pontos_arquivos = EXCLUDED.pontos_arquivos",
+                               [(*linha, pontos.get(pd.Timestamp(linha[0]), 0), linha[1]) for linha in linhas])
     conexao.commit()
     return sum(por_hora.values())
+
+
+@_sem_deixar_transacao
+def horas_sem_pontos(conexao: psycopg.Connection, assentada_antes) -> list[pd.Timestamp]:
+    # As horas contadas cujos pontos do estado faltam copiar ou vieram de menos arquivos do que o
+    # controle tem agora, da mais nova para a mais velha. Só as que dá para copiar (com os arquivos
+    # no controle, ou sem arquivo nenhum) e que não estão chegando: completas no controle, ou com o
+    # último arquivo de antes de `assentada_antes`. Os pontos de uma hora pela metade não ficam
+    tabela = _tabela(conexao, sql.SQL(
+        "SELECT h.hora_utc FROM raios_glm_cobertura h LEFT JOIN {} c "
+        "ON c.data_hora_referencia >= h.hora_utc - interval '1 hour' AND c.data_hora_referencia < h.hora_utc "
+        "GROUP BY h.hora_utc, h.arquivos, h.pontos_arquivos "
+        "HAVING (count(c.id) FILTER (WHERE c.status = %s) > 0 OR h.arquivos = 0) "
+        "AND (h.pontos_arquivos IS NULL OR h.pontos_arquivos < count(c.id) FILTER (WHERE c.status = %s)) "
+        "AND (count(c.id) FILTER (WHERE c.status IN (%s, %s)) >= %s OR max(c.concluido_em) IS NULL "
+        "OR max(c.concluido_em) < %s) ORDER BY h.hora_utc DESC").format(_controle_do_glm()),
+        (CONCLUIDO, CONCLUIDO, CONCLUIDO, SEM_CENA, config.ARQUIVOS_GLM_POR_HORA, _em_utc(assentada_antes)))
+    return list(_horas_em_utc(tabela, ["hora_utc"])["hora_utc"])
+
+
+def copiar_pontos(conexao: psycopg.Connection, de, ate, estado: dict) -> int:
+    # Os pontos do estado das horas que terminam em (de, ate], sem recontar: a hora contada antes dos
+    # pontos existirem, e o dia velho buscado de novo. Grava na cobertura quantos ficaram e de
+    # quantos arquivos. Devolve os pontos copiados
+    de, ate = _em_utc(de), _em_utc(ate)
+    pontos = _gravar_pontos(conexao, de, ate, estado)
+    conexao.execute(sql.SQL(
+        "UPDATE raios_glm_cobertura h SET pontos = coalesce(p.pontos, 0), pontos_arquivos = a.arquivos "
+        "FROM (SELECT hora, count(c.id) FILTER (WHERE c.status = %s) AS arquivos FROM generate_series("
+        "%s::timestamptz + interval '1 hour', %s::timestamptz, interval '1 hour') AS hora LEFT JOIN {} c "
+        "ON c.data_hora_referencia >= hora - interval '1 hour' AND c.data_hora_referencia < hora GROUP BY hora) a "
+        "LEFT JOIN unnest(%s::timestamptz[], %s::int[]) AS p(hora, pontos) ON p.hora = a.hora "
+        "WHERE h.hora_utc = a.hora").format(_controle_do_glm()),
+        (CONCLUIDO, de, ate, [hora.to_pydatetime() for hora in pontos], list(pontos.values())))
+    conexao.commit()
+    return sum(pontos.values())
+
+
+@_sem_deixar_transacao
+def ler_pontos_de_raios(conexao: psycopg.Connection, hora) -> pd.DataFrame:
+    # Os flashes de dentro do estado dos arquivos da hora que termina em `hora`, um a um
+    tabela = _tabela(conexao, "SELECT momento AS hora_utc, longitude, latitude FROM raios_glm_pontos "
+                              "WHERE hora_utc = %s ORDER BY momento", (_em_utc(hora),))
+    return _numeros(_horas_em_utc(tabela, ["hora_utc"]), ["longitude", "latitude"])
 
 
 @_sem_deixar_transacao
@@ -657,9 +867,11 @@ def cobertura_dos_raios(conexao: psycopg.Connection, inicio=None, fim=None,
         filtro, argumentos = sql.SQL("hora_utc = ANY(%s)"), ([_em_utc(hora) for hora in horas],)
     else:
         filtro, argumentos = sql.SQL("hora_utc > %s AND hora_utc <= %s"), (_em_utc(inicio), _em_utc(fim))
-    tabela = _tabela(conexao, sql.SQL("SELECT hora_utc, arquivos, sem_arquivo, flashes FROM raios_glm_cobertura "
+    tabela = _tabela(conexao, sql.SQL("SELECT hora_utc, arquivos, sem_arquivo, flashes, pontos FROM raios_glm_cobertura "
                                       "WHERE {} ORDER BY hora_utc").format(filtro), argumentos)
-    return _horas_em_utc(tabela, ["hora_utc"]).astype({"arquivos": int, "sem_arquivo": int, "flashes": int})
+    tabela = _horas_em_utc(tabela, ["hora_utc"]).astype({"arquivos": int, "sem_arquivo": int, "flashes": int})
+    tabela["pontos"] = pd.to_numeric(tabela["pontos"]).astype(float)   # vazia: os pontos ainda não foram copiados
+    return tabela
 
 
 @_sem_deixar_transacao
@@ -780,3 +992,102 @@ def marcar_sem_cena(conexao: psycopg.Connection, referencias: Iterable) -> None:
                            "VALUES (%s, %s, 1, %s) ON CONFLICT (data_hora_referencia) DO NOTHING",
                            [(_em_utc(referencia), SEM_CENA, PERDIDO_PELA_NOAA) for referencia in referencias])
     conexao.commit()
+
+
+@_sem_deixar_transacao
+def horas_velhas_da_glm_rt(conexao: psycopg.Connection, antes) -> pd.DataFrame:
+    # As horas (pelo fim, como na contagem) dos arquivos do nosso controle de antes de `antes`, com
+    # os arquivos processados de cada uma, os que estavam na contagem dela e os de quando os pontos
+    # do estado foram copiados (vazios se ainda não foram) e quando entrou o último arquivo dela
+    tabela = _tabela(conexao,
+        "WITH h AS (SELECT date_trunc('hour', data_hora_referencia) + interval '1 hour' AS hora_utc, "
+        "count(*) FILTER (WHERE status = %s) AS arquivos, max(concluido_em) AS ultima_entrada "
+        "FROM controle_glm_rt WHERE data_hora_referencia < %s GROUP BY 1) "
+        "SELECT h.hora_utc, h.arquivos, c.arquivos AS contados, c.pontos_arquivos AS com_pontos, h.ultima_entrada "
+        "FROM h LEFT JOIN raios_glm_cobertura c ON c.hora_utc = h.hora_utc ORDER BY h.hora_utc",
+        (CONCLUIDO, _em_utc(antes)))
+    tabela = _horas_em_utc(tabela, ["hora_utc", "ultima_entrada"]).astype({"arquivos": int})
+    tabela["contados"] = pd.to_numeric(tabela["contados"])
+    tabela["com_pontos"] = pd.to_numeric(tabela["com_pontos"])
+    return tabela
+
+
+def apagar_hora_da_glm_rt(conexao: psycopg.Connection, hora) -> tuple[int, int]:
+    # Os arquivos da hora que termina em `hora` e os flashes deles, numa transação: a hora sai
+    # inteira ou não sai. Devolve quantos arquivos e quantos flashes saíram
+    fim = _em_utc(hora)
+    ids = [id_ for (id_,) in conexao.execute(
+        "SELECT id FROM controle_glm_rt WHERE data_hora_referencia >= %s AND data_hora_referencia < %s",
+        (fim - timedelta(hours=1), fim)).fetchall()]
+    flashes = conexao.execute("DELETE FROM glm_rt WHERE id_cena = ANY(%s)", (ids,)).rowcount
+    arquivos = conexao.execute("DELETE FROM controle_glm_rt WHERE id = ANY(%s)", (ids,)).rowcount
+    conexao.commit()
+    return arquivos, flashes
+
+
+# Os dias do GLM pedidos pelo painel (a tabela pedidos_glm)
+NA_FILA, BUSCANDO, PRONTO, FALHOU = "NA_FILA", "BUSCANDO", "PRONTO", "FALHOU"
+
+
+def _dias(dias: Iterable) -> list[date]:
+    return sorted({pd.Timestamp(dia).date() for dia in dias})
+
+
+def pedir_dias_glm(conexao: psycopg.Connection, dias: Iterable) -> int:
+    # Põe os dias na fila. O que já está na fila ou sendo buscado fica como está; o pronto e o que
+    # falhou voltam para ela. Devolve quantos entraram
+    entraram = conexao.execute(
+        "INSERT INTO pedidos_glm (dia) SELECT unnest(%s::date[]) ON CONFLICT (dia) DO UPDATE SET "
+        "situacao = %s, pedido_em = now(), comecou_em = NULL, terminou_em = NULL, mensagem = NULL "
+        "WHERE pedidos_glm.situacao IN (%s, %s) RETURNING dia", (_dias(dias), NA_FILA, PRONTO, FALHOU)).fetchall()
+    conexao.commit()
+    return len(entraram)
+
+
+@_sem_deixar_transacao
+def pedidos_glm(conexao: psycopg.Connection, dias: Iterable | None = None, com_os_lotes: bool = False) -> pd.DataFrame:
+    # Os pedidos dos dias, ou os que ainda não terminaram, do dia mais novo para o mais velho. Com
+    # `com_os_lotes`, vêm também os outros dias pedidos junto (no mesmo clique, o mesmo pedido_em)
+    # com um dos dias que ainda não terminou: o painel mostra o andamento do pedido inteiro
+    if dias is None:
+        filtro, argumentos = sql.SQL("situacao IN (%s, %s)"), (NA_FILA, BUSCANDO)
+    else:
+        filtro, argumentos = sql.SQL("dia = ANY(%s::date[])"), (_dias(dias),)
+        if com_os_lotes:
+            filtro = sql.SQL("{} OR pedido_em IN (SELECT pedido_em FROM pedidos_glm WHERE dia = ANY(%s::date[]) "
+                             "AND situacao IN (%s, %s))").format(filtro)
+            argumentos += (_dias(dias), NA_FILA, BUSCANDO)
+    tabela = _tabela(conexao, sql.SQL("SELECT dia, situacao, pedido_em, comecou_em, terminou_em, mensagem "
+                                      "FROM pedidos_glm WHERE {} ORDER BY dia DESC").format(filtro), argumentos)
+    return _horas_em_utc(tabela, ["pedido_em", "comecou_em", "terminou_em"])
+
+
+def proximo_pedido_glm(conexao: psycopg.Connection, abandonado_antes) -> date | None:
+    # O próximo dia da fila, já marcado como sendo buscado: o do pedido mais antigo e, no mesmo
+    # pedido, o dia mais novo. O que está sendo buscado desde antes de `abandonado_antes` ficou de
+    # uma execução que caiu, e volta. Duas execuções juntas não pegam o mesmo dia (SKIP LOCKED)
+    linha = conexao.execute(
+        "UPDATE pedidos_glm SET situacao = %s, comecou_em = now() WHERE dia = (SELECT dia FROM pedidos_glm "
+        "WHERE situacao = %s OR (situacao = %s AND comecou_em < %s) ORDER BY pedido_em, dia DESC LIMIT 1 "
+        "FOR UPDATE SKIP LOCKED) RETURNING dia", (BUSCANDO, NA_FILA, BUSCANDO, _em_utc(abandonado_antes))).fetchone()
+    conexao.commit()
+    return linha[0] if linha else None
+
+
+def terminar_pedido_glm(conexao: psycopg.Connection, dia, situacao: str, mensagem: str | None = None) -> None:
+    conexao.execute("UPDATE pedidos_glm SET situacao = %s, terminou_em = now(), mensagem = %s WHERE dia = %s",
+                    (situacao, mensagem, pd.Timestamp(dia).date()))
+    conexao.commit()
+
+
+@_sem_deixar_transacao
+def arquivos_dos_dias_da_glm_rt(conexao: psycopg.Connection, dias: Iterable) -> dict[date, int]:
+    # Quantos arquivos de 20 s (processados ou sem cena) cada dia de MS já tem no nosso controle:
+    # o andamento de um pedido. O dia de MS vai das 04:00 às 04:00 UTC
+    contagem = {}
+    for dia in _dias(dias):
+        comeco = pd.Timestamp(dia).tz_localize(config.FUSO_MS)
+        (contagem[dia],) = conexao.execute(
+            "SELECT count(*) FROM controle_glm_rt WHERE data_hora_referencia >= %s AND data_hora_referencia < %s",
+            (_em_utc(comeco), _em_utc(comeco + pd.Timedelta(days=1)))).fetchone()
+    return contagem

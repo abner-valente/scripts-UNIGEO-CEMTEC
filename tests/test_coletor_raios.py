@@ -7,6 +7,7 @@ banco (a fixture `conexao`, no conftest.py).
 from datetime import datetime, timedelta, timezone
 
 import pandas as pd
+import psycopg
 import pytest
 
 import coletar
@@ -63,8 +64,9 @@ class GLM:
     def arquivo(self, referencia: datetime, flashes=(), status: str = banco.CONCLUIDO, id_: int | None = None) -> int:
         id_ = id_ if id_ is not None else self.proximo_id
         self.proximo_id = max(self.proximo_id, id_) + 1
+        # Como se tivesse entrado logo depois de a NOAA publicar
         self.conexao.execute(f"INSERT INTO {self.controle} (id, data_hora_referencia, status, concluido_em) "
-                             "VALUES (%s, %s, %s, now())", (id_, referencia, status))
+                             "VALUES (%s, %s, %s, %s)", (id_, referencia, status, referencia + timedelta(seconds=40)))
         self.flashes(id_, referencia, flashes)
         self.conexao.commit()
         return id_
@@ -87,11 +89,24 @@ class GLM:
 def glm(conexao, monkeypatch, request):
     monkeypatch.setattr(config, "GLM_SCHEMA", SCHEMA_DE_TESTE)
     monkeypatch.setattr(config, "FONTE_GLM", request.param)
+    # Os testes são de 18/11/2026: sem isto, a limpeza dos 30 dias apagaria os flashes deles
+    monkeypatch.setattr(config, "DIAS_DOS_FLASHES_GLM", 0)
     conexao.execute(ESQUEMA_DO_GLM)
     conexao.execute("TRUNCATE controle_processamento_glm, relampagos_glm_rt, controle_glm_rt, glm_rt, raios_glm_hora, "
-                    "raios_glm_cobertura, raios_glm_coleta")
+                    "raios_glm_cobertura, raios_glm_coleta, raios_glm_pontos")
     conexao.commit()
     return GLM(conexao, request.param)
+
+
+@pytest.fixture
+def nossa(conexao, monkeypatch):
+    # Só a nossa glm_rt, com a limpeza dos 30 dias
+    monkeypatch.setattr(config, "FONTE_GLM", "nossa")
+    monkeypatch.setattr(config, "DIAS_DOS_FLASHES_GLM", 30)
+    conexao.execute("TRUNCATE controle_glm_rt, glm_rt, raios_glm_hora, raios_glm_cobertura, raios_glm_coleta, "
+                    "raios_glm_pontos")
+    conexao.commit()
+    return GLM(conexao, "nossa")
 
 
 def contagem(conexao) -> dict[tuple, int]:
@@ -128,6 +143,15 @@ def test_reconta_so_a_hora_cujos_arquivos_mudaram():
     guardadas = pd.DataFrame({"hora_utc": [hora("01:00"), hora("02:00"), hora("03:00")],
                               "arquivos": [180, 180, 100], "sem_arquivo": [0, 0, 0], "flashes": [5, 5, 5]})
     assert coletor_raios.a_recontar(atuais, guardadas) == [hora("02:00"), hora("04:00")]
+
+
+def test_nunca_reconta_a_hora_com_menos_arquivos_do_que_a_contagem_tinha():
+    # Os flashes da hora velha saíram da glm_rt: recontar zeraria a hora
+    atuais = pd.DataFrame({"hora_utc": [hora("01:00"), hora("02:00"), hora("03:00")],
+                           "arquivos": [0, 120, 180], "sem_arquivo": [0, 0, 0]})
+    guardadas = pd.DataFrame({"hora_utc": [hora("01:00"), hora("02:00"), hora("03:00")],
+                              "arquivos": [179, 179, 179], "sem_arquivo": [1, 1, 0], "flashes": [5, 5, 5]})
+    assert coletor_raios.a_recontar(atuais, guardadas) == [hora("03:00")]
 
 
 # =====================================================
@@ -232,6 +256,275 @@ def test_coletar_py_raios_no_banco_de_teste(glm, conexao, capsys):
     assert "18/11 13:00 a 18/11 14:00 UTC: 1 h, 1 flashes" in saida
     assert "1 horas recontadas, 1 flashes" in saida
     assert "o banco tem de 18/11/2026 13:00 a 18/11/2026 14:00 UTC" in saida
+
+
+# =====================================================
+# A LIMPEZA DOS FLASHES COM MAIS DE 30 DIAS
+# =====================================================
+def flashes_na_glm_rt(conexao) -> int:
+    (total,) = conexao.execute("SELECT count(*) FROM glm_rt").fetchone()
+    conexao.rollback()
+    return total
+
+
+def arquivos_no_controle(conexao) -> int:
+    (total,) = conexao.execute("SELECT count(*) FROM controle_glm_rt").fetchone()
+    conexao.rollback()
+    return total
+
+
+def test_apaga_os_flashes_velhos_ja_contados_e_a_contagem_fica(glm, conexao, monkeypatch):
+    monkeypatch.setattr(config, "DIAS_DOS_FLASHES_GLM", 30)
+    glm.arquivo(TREZE, [CAMPO_GRANDE, CAMPO_GRANDE])
+    glm.arquivo(TREZE + timedelta(seconds=20), status=banco.SEM_CENA)
+    glm.arquivo(TREZE + timedelta(hours=1), [DOURADOS])
+    coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+    antes = contagem(conexao)
+
+    # 30 dias e meia hora depois do fim da hora das 14:00: ela sai, a das 15:00 ainda não
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=30, hours=1, minutes=30))
+
+    assert contagem(conexao) == antes
+    if config.FONTE_GLM == "colega":    # a contagem vem das tabelas do colega: a glm_rt não é tocada
+        assert coleta.horas_apagadas == 0
+        return
+    assert (coleta.horas_apagadas, coleta.flashes_apagados) == (1, 2)
+    assert coleta.ate_onde == hora("14:00")
+    assert flashes_na_glm_rt(conexao) == 1 and arquivos_no_controle(conexao) == 1
+    assert cobertura(conexao)[hora("14:00")] == (1, 1, 2)
+
+    # Sem os flashes, a hora velha não é recontada nas execuções seguintes
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=30, hours=1, minutes=40))
+    assert coleta.horas == [] and contagem(conexao) == antes
+
+
+def test_a_hora_velha_ainda_nao_contada_fica(nossa, conexao, monkeypatch, capsys):
+    nossa.arquivo(TREZE, [CAMPO_GRANDE])
+    coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+    # Como se um arquivo tivesse entrado depois da contagem, e ela ainda não tivesse sido refeita
+    conexao.execute("UPDATE raios_glm_cobertura SET arquivos = 0")
+    conexao.commit()
+    monkeypatch.setattr(coletor_raios, "a_recontar", lambda atuais, guardadas: [])
+
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=40))
+
+    assert coleta.horas_apagadas == 0 and coleta.nao_contadas == 1
+    assert flashes_na_glm_rt(conexao) == 1
+    assert "ainda não estão todos na contagem" in capsys.readouterr().out
+
+
+def test_apaga_ate_um_dia_por_execucao(nossa, conexao, monkeypatch, capsys):
+    monkeypatch.setattr(coletor_raios, "HORAS_APAGADAS_POR_EXECUCAO", 2)
+    for horas in range(3):
+        nossa.arquivo(TREZE + timedelta(hours=horas), [CAMPO_GRANDE])
+    coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=40))
+    assert (coleta.horas_apagadas, coleta.horas_por_apagar) == (2, 1)
+    assert "1 horas velhas ficam para as próximas execuções" in capsys.readouterr().out
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=40))
+    assert (coleta.horas_apagadas, coleta.horas_por_apagar) == (1, 0)
+    assert flashes_na_glm_rt(conexao) == 0 and arquivos_no_controle(conexao) == 0
+    assert len(contagem(conexao)) == 3
+
+
+def test_o_dia_velho_buscado_de_novo_nao_estraga_a_contagem(nossa, conexao):
+    nossa.arquivo(TREZE, [CAMPO_GRANDE])
+    nossa.arquivo(TREZE + timedelta(seconds=20), [DOURADOS])
+    coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+    antes = contagem(conexao)
+    coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=40))
+    assert flashes_na_glm_rt(conexao) == 0
+
+    # O coletar.py glm --dia traz os arquivos de volta, um por um (ids novos): com menos arquivos
+    # do que a contagem tinha, ela fica
+    nossa.arquivo(TREZE, [CAMPO_GRANDE], id_=500)
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+    assert coleta.horas == [] and contagem(conexao) == antes
+    # Com mais (o que faltava na primeira vez), a hora é recontada
+    nossa.arquivo(TREZE + timedelta(seconds=20), [DOURADOS], id_=501)
+    nossa.arquivo(TREZE + timedelta(seconds=40), [DOURADOS], id_=502)
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+    assert coleta.horas == [hora("14:00")] and cobertura(conexao)[hora("14:00")] == (3, 0, 3)
+
+
+def test_a_hora_que_ainda_esta_chegando_nao_e_apagada(nossa, conexao):
+    # Um dia velho sendo buscado agora (--dia, ou um pedido do painel): a contagem ainda não tem tudo
+    agora = TREZE + timedelta(days=40)
+    nossa.arquivo(TREZE, [CAMPO_GRANDE])
+    nossa.arquivo(TREZE + timedelta(hours=1), [CAMPO_GRANDE])
+    conexao.execute("UPDATE controle_glm_rt SET concluido_em = %s WHERE data_hora_referencia = %s",
+                    (agora - timedelta(minutes=10), TREZE))
+    conexao.commit()
+    coletor_raios.coletar(conexao, agora=agora)
+    coleta = coletor_raios.coletar(conexao, agora=agora)
+    assert coleta.ate_onde is None and (coleta.horas_por_apagar, coleta.nao_contadas) == (0, 0)
+    assert flashes_na_glm_rt(conexao) == 1                          # a das 15:00 saiu na primeira
+    coleta = coletor_raios.coletar(conexao, agora=agora + timedelta(hours=1))
+    assert coleta.ate_onde == hora("14:00") and flashes_na_glm_rt(conexao) == 0
+
+
+def test_uma_contagem_por_vez(nossa, conexao):
+    # Outra conexão segura a trava: a contagem espera e segue quando ela solta
+    nossa.arquivo(TREZE, [CAMPO_GRANDE])
+    with banco.conectar("teste", schema=SCHEMA_DE_TESTE) as outra:
+        outra.execute("SELECT pg_advisory_lock(%s)", (coletor_raios.TRAVA_DA_CONTAGEM,))
+        outra.commit()
+        conexao.execute("SET lock_timeout = '1s'")
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+        conexao.rollback()
+        outra.execute("SELECT pg_advisory_unlock(%s)", (coletor_raios.TRAVA_DA_CONTAGEM,))
+        outra.commit()
+    conexao.execute("RESET lock_timeout")
+    conexao.commit()
+    assert coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1)).flashes == 1
+
+
+def test_com_zero_dias_nao_apaga_nada(nossa, conexao, monkeypatch):
+    monkeypatch.setattr(config, "DIAS_DOS_FLASHES_GLM", 0)
+    nossa.arquivo(TREZE, [CAMPO_GRANDE])
+    coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=400))
+    assert coleta.horas_apagadas == 0 and flashes_na_glm_rt(conexao) == 1
+
+
+# =====================================================
+# OS PONTOS DE DENTRO DO ESTADO, PARA SEMPRE
+# =====================================================
+def pontos(conexao) -> dict[pd.Timestamp, int]:
+    linhas = conexao.execute("SELECT hora_utc, count(*) FROM raios_glm_pontos GROUP BY 1").fetchall()
+    conexao.rollback()
+    return {pd.Timestamp(h).tz_convert("UTC"): n for h, n in linhas}
+
+
+def pontos_na_cobertura(conexao) -> dict[pd.Timestamp, tuple]:
+    linhas = conexao.execute("SELECT hora_utc, pontos, pontos_arquivos FROM raios_glm_cobertura").fetchall()
+    conexao.rollback()
+    return {pd.Timestamp(h).tz_convert("UTC"): (n, a) for h, n, a in linhas}
+
+
+def test_os_pontos_de_dentro_do_estado_vao_com_a_contagem(glm, conexao):
+    glm.arquivo(TREZE, [CAMPO_GRANDE, CUIABA, ASSUNCAO])
+    glm.arquivo(TREZE + timedelta(seconds=20), [(*DOURADOS, 3.5)])
+    coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+    # Cuiabá (MT) e Assunção ficam só na contagem da caixa, ou nem nela
+    assert pontos(conexao) == {hora("14:00"): 2}
+    assert pontos_na_cobertura(conexao) == {hora("14:00"): (2, 2)}
+    lidos = banco.ler_pontos_de_raios(conexao, hora("14:00"))
+    assert list(lidos["hora_utc"]) == [TREZE + timedelta(seconds=5), TREZE + timedelta(seconds=23.5)]
+    assert lidos[["longitude", "latitude"]].round(2).values.tolist() == [list(CAMPO_GRANDE), list(DOURADOS)]
+    # Um arquivo novo reconta a hora e copia os pontos de novo, sem duplicar
+    glm.arquivo(TREZE + timedelta(seconds=40), [CAMPO_GRANDE])
+    coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+    assert pontos(conexao) == {hora("14:00"): 3}
+    assert pontos_na_cobertura(conexao) == {hora("14:00"): (3, 3)}
+
+
+def test_a_hora_contada_antes_dos_pontos_ganha_os_pontos_depois(nossa, conexao, capsys):
+    nossa.arquivo(TREZE, [CAMPO_GRANDE, DOURADOS])
+    nossa.arquivo(TREZE + timedelta(hours=1), [CAMPO_GRANDE])
+    # Contadas como antes de 04/12/2026, sem os pontos
+    atuais = banco.arquivos_do_glm(conexao, [hora("14:00"), hora("15:00")])
+    banco.contar_raios(conexao, TREZE, TREZE + timedelta(hours=2), atuais)
+    assert pontos_na_cobertura(conexao) == {hora("14:00"): (None, None), hora("15:00"): (None, None)}
+
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+
+    assert coleta.horas == [] and (coleta.horas_com_pontos, coleta.pontos) == (2, 3)
+    assert pontos(conexao) == {hora("14:00"): 2, hora("15:00"): 1}
+    assert pontos_na_cobertura(conexao) == {hora("14:00"): (2, 1), hora("15:00"): (1, 1)}
+    assert "Pontos de MS: 2 horas copiadas (3 flashes)" in capsys.readouterr().out
+    assert coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1)).horas_com_pontos == 0
+
+
+def test_os_pontos_que_faltam_saem_aos_poucos(nossa, conexao, monkeypatch, capsys):
+    monkeypatch.setattr(coletor_raios, "HORAS_DE_PONTOS_POR_EXECUCAO", 2)
+    for horas in range(3):
+        nossa.arquivo(TREZE + timedelta(hours=horas), [CAMPO_GRANDE])
+    atuais = banco.arquivos_do_glm(conexao, [TREZE + timedelta(hours=h) for h in range(1, 4)])
+    banco.contar_raios(conexao, TREZE, TREZE + timedelta(hours=3), atuais)
+
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+    # As mais novas primeiro
+    assert (coleta.horas_com_pontos, coleta.horas_sem_pontos) == (2, 1)
+    assert sorted(pontos(conexao)) == [hora("15:00"), hora("16:00")]
+    assert "1 ficam para as próximas execuções" in capsys.readouterr().out
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+    assert (coleta.horas_com_pontos, coleta.horas_sem_pontos) == (1, 0) and len(pontos(conexao)) == 3
+
+
+def test_os_pontos_do_dia_pedido_vao_na_frente(nossa, conexao, monkeypatch):
+    monkeypatch.setattr(coletor_raios, "HORAS_DE_PONTOS_POR_EXECUCAO", 1)
+    for horas in range(3):
+        nossa.arquivo(TREZE + timedelta(hours=horas), [CAMPO_GRANDE])
+    atuais = banco.arquivos_do_glm(conexao, [TREZE + timedelta(hours=h) for h in range(1, 4)])
+    banco.contar_raios(conexao, TREZE, TREZE + timedelta(hours=3), atuais)
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1), primeiro=[hora("14:00")])
+    assert coleta.horas_com_pontos == 1 and list(pontos(conexao)) == [hora("14:00")]
+
+
+def test_a_hora_sem_arquivo_nenhum_ganha_zero_pontos(nossa, conexao):
+    nossa.arquivo(TREZE, status=banco.SEM_CENA)
+    atuais = banco.arquivos_do_glm(conexao, [hora("14:00")])
+    banco.contar_raios(conexao, TREZE, TREZE + timedelta(hours=1), atuais)
+    coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
+    assert pontos_na_cobertura(conexao) == {hora("14:00"): (0, 0)}
+
+
+def test_a_limpeza_espera_os_pontos(nossa, conexao, monkeypatch, capsys):
+    nossa.arquivo(TREZE, [CAMPO_GRANDE])
+    atuais = banco.arquivos_do_glm(conexao, [hora("14:00")])
+    banco.contar_raios(conexao, TREZE, TREZE + timedelta(hours=1), atuais)
+    monkeypatch.setattr(coletor_raios, "copiar_pontos", lambda *argumentos: None)
+
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=40))
+
+    assert coleta.horas_apagadas == 0 and coleta.nao_contadas == 1
+    assert flashes_na_glm_rt(conexao) == 1
+    assert "ainda não estão todos na contagem ou nos pontos de MS" in capsys.readouterr().out
+
+
+def test_a_hora_chegando_so_ganha_os_pontos_quando_assenta(nossa, conexao):
+    # Um dia velho sendo buscado agora: a hora com 1 dos 180 arquivos não ganha os pontos pela metade
+    agora = TREZE + timedelta(days=40)
+    nossa.arquivo(TREZE, [CAMPO_GRANDE])
+    conexao.execute("UPDATE controle_glm_rt SET concluido_em = %s", (agora - timedelta(minutes=10),))
+    conexao.commit()
+    atuais = banco.arquivos_do_glm(conexao, [hora("14:00")])
+    banco.contar_raios(conexao, TREZE, TREZE + timedelta(hours=1), atuais)
+    assert banco.horas_sem_pontos(conexao, agora - timedelta(hours=1)) == []
+    # Com os 180 (os outros 179 que a NOAA não publicou), ela está completa e já ganha
+    for segundos in range(20, 3600, 20):
+        nossa.arquivo(TREZE + timedelta(seconds=segundos), status=banco.SEM_CENA)
+    assert banco.horas_sem_pontos(conexao, agora - timedelta(hours=1)) == [hora("14:00")]
+    # E a de um arquivo só, uma hora depois do último que entrou
+    conexao.execute("DELETE FROM controle_glm_rt WHERE status = %s", (banco.SEM_CENA,))
+    conexao.commit()
+    assert banco.horas_sem_pontos(conexao, agora) == [hora("14:00")]
+
+
+def test_o_dia_velho_buscado_de_novo_volta_para_os_pontos(nossa, conexao):
+    # A hora contada antes dos pontos existirem, cujos flashes já saíram da glm_rt
+    nossa.arquivo(TREZE, [CAMPO_GRANDE])
+    nossa.arquivo(TREZE + timedelta(seconds=20), [DOURADOS])
+    atuais = banco.arquivos_do_glm(conexao, [hora("14:00")])
+    banco.contar_raios(conexao, TREZE, TREZE + timedelta(hours=1), atuais)
+    conexao.execute("DELETE FROM glm_rt")
+    conexao.execute("DELETE FROM controle_glm_rt")
+    conexao.commit()
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=40))
+    assert coleta.horas_com_pontos == 0 and pontos_na_cobertura(conexao) == {hora("14:00"): (None, None)}
+
+    # O painel pede o dia e ele volta inteiro: a contagem fica, e os pontos chegam
+    nossa.arquivo(TREZE, [CAMPO_GRANDE], id_=500)
+    nossa.arquivo(TREZE + timedelta(seconds=20), [DOURADOS], id_=501)
+    coleta = coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=40))
+    assert coleta.horas == [] and coleta.horas_com_pontos == 1
+    assert pontos_na_cobertura(conexao) == {hora("14:00"): (2, 2)}
+    # A limpeza seguinte apaga os flashes de novo, e os pontos ficam
+    coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=40, hours=2))
+    assert flashes_na_glm_rt(conexao) == 0 and pontos(conexao) == {hora("14:00"): 2}
 
 
 # =====================================================

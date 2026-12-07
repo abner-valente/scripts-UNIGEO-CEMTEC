@@ -10,7 +10,7 @@ Produtos meteorológicos gerados a partir dos dados horários das **estações a
 Ao lado dos produtos ficam:
 
 - **o painel** ([Explorador (Streamlit)](#explorador-streamlit)), para olhar o observado e a previsão em mapas navegáveis ou no formato do boletim;
-- **os coletores** ([Banco e coletores](#banco-e-coletores-servidor)), que guardam no banco da UNIGEO as leituras do INMET, a previsão do Open-Meteo, os pluviômetros do CEMADEN e a contagem dos raios do GOES.
+- **os coletores** ([Banco e coletores](#banco-e-coletores-servidor)), que guardam no banco da UNIGEO as leituras do INMET, a previsão do Open-Meteo, os pluviômetros do CEMADEN, as telemétricas da ANA (chuva, cota e vazão) e os raios do GOES.
 
 Desenvolvido pela equipe de meteorologia do **CEMTEC** — Centro de Monitoramento do Tempo e do Clima de Mato Grosso do Sul (SEMADESC).
 
@@ -548,6 +548,17 @@ CEMADEN_SENHA=senha_da_conta
 
 A PED aceita **12 consultas por minuto por conta**, e o coletor faz no máximo 10, uma a cada 6 segundos. O painel e o `main.py` não consultam a PED: o painel do servidor lê os pluviômetros do banco.
 
+### Conta do HidroWebService da ANA (só no servidor)
+
+O coletor das telemétricas da ANA (`python coletar.py ana`) entra no HidroWebService, o serviço de dados hidrológicos da ANA, com a conta da equipe, pedida à ANA. Ela vai no `.env` só da máquina do coletor:
+
+```
+ANA_IDENTIFICADOR=identificador_da_conta
+ANA_SENHA=senha_da_conta
+```
+
+Sem ela, o coletor da ANA não roda, e o painel segue sem a ANA. O painel e o `main.py` não consultam a ANA: o painel do servidor lê as telemétricas do banco.
+
 ### De onde vêm os dados (`FONTE_DADOS`) e o banco
 
 O painel e os produtos pedem as estações, as leituras e a previsão ao [`modulos/fonte.py`](modulos/fonte.py), que busca onde a configuração mandar:
@@ -559,7 +570,7 @@ O painel e os produtos pedem as estações, as leituras e a previsão ao [`modul
 
 As contas, os mapas e as planilhas saem iguais nas duas. O que muda:
 
-- **Só o banco tem** os pluviômetros do CEMADEN e os raios do GOES. Com `apis`, a página Raios não aparece e os mapas de chuva ficam só com o INMET.
+- **Só o banco tem** os pluviômetros do CEMADEN, as telemétricas da ANA e os raios do GOES. Com `apis`, as páginas Raios e Rios não aparecem e os mapas de chuva ficam só com o INMET.
 - **A grade da previsão** é de 0,25° no banco (a do coletor) e de 0,5° na busca direta.
 
 As conexões do banco vão no `.env`, entre aspas, no formato de palavras-chave do PostgreSQL. Cada máquina põe só as que usa:
@@ -628,9 +639,13 @@ No servidor da unidade, os coletores guardam os dados no banco da UNIGEO (Postgr
 | `python coletar.py previsao` | As rodadas das 00Z e das 12Z do ECMWF, do GFS e do ICON (grade de 0,25° e pontos das estações) e o EC46. A conferência que não acha rodada nova não gasta cota | De hora em hora |
 | `python coletar.py cemaden` | O cadastro e a chuva dos pluviômetros do CEMADEN em MS, dos últimos 3 dias (veja [Conta da PED do CEMADEN](#conta-da-ped-do-cemaden-só-no-servidor)) | De hora em hora, aos 5 minutos |
 | `python coletar.py cemaden --historico 2015-03-01` | A carga do histórico do CEMADEN, em umas 8 horas, retomável | Uma vez só |
+| `python coletar.py ana` | As leituras das telemétricas da ANA (chuva, cota e vazão) de MS e dos vizinhos a até 100 km da divisa: o que a ANA gravou ou corrigiu desde a última leitura do banco, com duas horas de folga (veja [Conta do HidroWebService da ANA](#conta-do-hidrowebservice-da-ana-só-no-servidor)). Com a última leitura de mais de 22 horas atrás, busca os dias desde ela, até 30 | De hora em hora, aos 35 minutos |
+| `python coletar.py ana --cadastro` | O cadastro das telemétricas: o inventário de MS e dos cinco vizinhos (~45 MB), com as de MS e as dos vizinhos a até 100 km da divisa (510 em 02/12/2026) | Todo dia, às 04:10 |
+| `python coletar.py ana --historico 2015-01-01` | A carga do histórico da ANA, do dia mais novo para o mais antigo, em janelas de até 30 dias: umas 4 horas desde 2015, mais com a ANA instável. Com `--ate DATA`, só até ali (as duas datas valem em qualquer ordem). Retomável: busca só os dias que faltam | Uma vez só |
 | `python coletar.py glm` | Os flashes do GLM (GOES-19) da hora corrente e da anterior, do bucket público da NOAA para a `glm_rt`, a até 1.500 km de Campo Grande | A cada minuto |
-| `python coletar.py glm --dia 2026-11-26` | Um dia inteiro que ficou para trás (a máquina ou a rede fora por mais de uma hora), só o que falta, em uns 10 minutos. Pode repetir o `--dia` | Quando precisar |
-| `python coletar.py raios` | Conta os flashes do GLM do estado por hora e por célula de 0,1°, a partir da `glm_rt` (ou das tabelas que o script de um colega grava no mesmo banco, com `FONTE_GLM=colega`). A primeira execução conta o que já está lá e leva uns 20 minutos | De 10 em 10 minutos |
+| `python coletar.py glm --dia 2026-11-26` | Um dia inteiro que ficou para trás (a máquina ou a rede fora por mais de uma hora), só o que falta, em uns 3 minutos. Pode repetir o `--dia` | Quando precisar |
+| `python coletar.py glm --pedidos` | Os dias pedidos pelo botão "Buscar na NOAA" da página Raios, um por vez, do mais novo para o mais velho, como o `--dia` | A cada minuto |
+| `python coletar.py raios` | Conta os flashes do GLM do estado por hora e por célula de 0,1°, a partir da `glm_rt` (ou das tabelas que o script de um colega grava no mesmo banco, com `FONTE_GLM=colega`). A primeira execução conta o que já está lá e leva uns 20 minutos. Também copia os flashes de dentro de MS para a `raios_glm_pontos`, que os guarda para sempre, e apaga da `glm_rt` os de mais de 30 dias, até um dia por execução e só das horas já contadas (`DIAS_DOS_FLASHES_GLM = 0`, em `modulos/config.py`, desliga a limpeza) | De 10 em 10 minutos |
 
 **A trava da gravação dos raios.** O script do colega grava o disco inteiro do GOES-19 na tabela dele (`relampagos_glm_rt`), uns 7 GB por dia com a carga do histórico. Até a tabela ser recortada a 2.500 km de Campo Grande, o [`ferramentas/trava_glm.py`](ferramentas/trava_glm.py) liga e desliga um gatilho que recusa essa gravação, sem renomear a tabela: o painel e o `coletar.py raios` continuam lendo. Roda com a conexão de gravação:
 
@@ -656,7 +671,7 @@ O corte não diminui o arquivo da tabela: o espaço apagado fica para ela reapro
 
 Com `--teste`, qualquer um deles grava no `climageo_teste`, com a conexão `BANCO_TESTE`, e não no banco de verdade. O coletor sai com código 1 quando o banco ou alguma consulta falham, para o Agendador marcar a falha.
 
-**No Windows, quem chama os coletores é o Agendador de Tarefas.** O [`servidor\criar_tarefas.ps1`](servidor/criar_tarefas.ps1) cria (ou recria) as sete tarefas, com os horários da tabela acima. Elas rodam com o usuário conectado ou não, por isso o script pede a senha do Windows, que vai direto para o Agendador:
+**No Windows, quem chama os coletores é o Agendador de Tarefas.** O [`servidor\criar_tarefas.ps1`](servidor/criar_tarefas.ps1) cria (ou recria) as dez tarefas, com os horários da tabela acima. Elas rodam com o usuário conectado ou não, por isso o script pede a senha do Windows, que vai direto para o Agendador:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File servidor\criar_tarefas.ps1
@@ -690,7 +705,7 @@ O navegador abre em `http://localhost:8501`, na página **Observado › Mapas**.
 
 | Grupo | Páginas |
 |---|---|
-| **Observado** | [Mapas](#observado--mapas) (com a localização das estações, as séries e a qualidade dos dados), [Chuva](#observado--chuva), [Risco de Fogo](#observado--risco-de-fogo) e, só no painel que lê do banco, [Raios](#observado--raios-goes-19) |
+| **Observado** | [Mapas](#observado--mapas) (com a localização das estações, as séries e a qualidade dos dados), [Chuva](#observado--chuva), [Risco de Fogo](#observado--risco-de-fogo) e, só no painel que lê do banco, [Raios](#observado--raios-goes-19) e [Rios](#observado--rios-ana) |
 | **Previsão (MS)** | [Mapas, Chuva, Risco de Fogo e Semanas](#previsão-ms) |
 | **CICOE (em desenvolvimento)** | [Mapa de camadas](#cicoe--mapa-de-camadas): os produtos empilhados como camadas de um SIG, com os relatos do CICOE |
 
@@ -703,7 +718,7 @@ Toda página segue o mesmo desenho:
 No observado, a barra lateral tem:
 
 - o **estado** e o período, que valem para a página inteira;
-- a caixa **"Mapa de fundo"** e o **imóvel do CAR**, que valem para o mapa navegável;
+- a caixa **"Mapa de fundo"** e a **geolocalização** (um ponto ou o imóvel do CAR), que valem para o mapa navegável;
 - o **cache** local.
 
 O seletor de estado só oferece as UFs que têm shapefile em `shp/` — hoje **os 25 que têm estação automática operante**, ou seja, todos menos RR e SE, cujas estações estão todas em pane. Para acrescentar uma delas quando voltarem, rode `python ferramentas/simplificar_municipios.py --uf SIGLA` (veja [Shapefiles](#shapefiles)). Trocar de estado troca junto o fuso (é ele que decide onde o dia começa), as estações e os shapefiles, e cada estado tem o seu lugar no cache: duas pessoas no mesmo painel, em estados diferentes, não veem o mapa uma da outra. Nos gráficos das estações (a seção **Séries temporais**, embaixo da página Mapas), cada grandeza ganha o seu gráfico — escalas diferentes nunca se misturam num eixo só —, com as séries que a equipe de meteorologia definiu: no gráfico horário, a máxima, a mínima e a média da hora; no diário, as do dia mais a compensada. **Cor separa a estação, traço separa a série**, e clicar numa série da legenda deixa só ela no gráfico **e no balão** — Shift+clique na série destacada traz todas de volta. Zoom com Shift + roda, e tudo baixável em CSV. O cursor em **qualquer ponto** do gráfico marca a hora mais próxima com uma régua vertical e abre um balão só com **todas as estações daquele instante** — antes era preciso acertar o mouse em cima de um ponto, e o balão trazia uma linha de cada vez, que é justamente a comparação que não se queria fazer.
@@ -734,15 +749,16 @@ O mesmo assunto, na mesma escolha, em dois desenhos. A vista nasce em **Navegáv
 | **Relevo 3D** | Nas páginas de Chuva e de Risco de Fogo, a caixa "Relevo 3D" levanta cada célula da grade: na chuva, a altura é o valor; no risco, um degrau por nível, com o nível 0 no chão. Segure o botão direito (ou Ctrl) e arraste para inclinar |
 | **Boletim** | O mapa do relatório, o mesmo do `main.py`: a superfície recortada pelo contorno do estado, as estações como pontos, a escala de cores fixa. Um por vez, no meio da tela |
 
-### Imóvel do CAR
+### Geolocalização
 
-Para responder "quanto choveu (ou qual o risco) na minha propriedade". Na barra lateral, **"Imóvel do CAR"**:
+Para responder "quanto choveu (ou qual o risco) na minha propriedade". Na barra lateral, **"Geolocalização"**:
 
 | | |
 |---|---|
 | **Coordenadas** | Um ponto, por latitude e longitude |
-| **Arquivos** | O imóvel em shapefile (as partes `.shp`, `.shx`, `.dbf`, `.prj`, soltas ou num `.zip`), GeoJSON, GeoPackage, KML ou KMZ. O tipo sai do conteúdo, não da extensão. O arquivo fica na memória do painel e não é gravado em disco |
-| **No mapa navegável** | O mapa se centra no imóvel e destaca em magenta as células da grade que ele toca. Um quadro dá a média e a faixa dessas células (ou o pior nível, no risco), e o clique no imóvel abre a série dele |
+| **Arquivos** | O imóvel do CAR em shapefile (as partes `.shp`, `.shx`, `.dbf`, `.prj`, soltas ou num `.zip`), GeoJSON, GeoPackage, KML ou KMZ. O tipo sai do conteúdo, não da extensão. O arquivo fica na memória do painel e não é gravado em disco. Num arquivo com vários imóveis, a lista aceita **um ou mais** (digite parte do código do CAR para procurar) |
+| **No mapa navegável** | O mapa se centra no imóvel e mostra **só o contorno** dele (ou o ponto), por cima das camadas; no 3D, por cima dos blocos. Embaixo do mapa, um quadro dá a média e a faixa das células da grade que o imóvel toca (ou o pior nível, no risco), e o clique no imóvel abre a série dele. As células entram na conta, mas não são desenhadas: confundiam quem não é da área (pedido da equipe, 02/12/2026) |
+| **Vários imóveis** | O mapa mostra o contorno de todos e se enquadra neles. Embaixo, uma tabela com o município, a área e o valor de cada um no mapa (a média e a faixa; no risco, o pior nível), e o gráfico do imóvel escolhido na lista logo abaixo dela |
 
 ### O menu "Baixar"
 
@@ -814,24 +830,42 @@ A página tem, de cima para baixo: o mapa (agregação **Acumulado**, **Hora a h
 | **Cascata do estado** | A mesma forma, mas **sem depender de escolha nenhuma na barra lateral**: uma barra por passo com a **soma de todas as estações do estado**, presa ao deslizante de referência. No diário vai do começo da carga até o instante escolhido; no horário, as últimas 24 h. Sai do dado que os acumulados já baixaram, então não custa consulta nova |
 | **A soma não é a chuva de um lugar** | O número da cascata do estado é milímetro de estações diferentes somado. No MT, numa semana em que a estação mais molhada recebeu 74,8 mm, a soma das 51 deu **742,8**. Serve para ler o **ritmo** — quando choveu, e quanto do total veio de cada dia. Para quanto caiu **onde**, são os acumulados e o mapa. A legenda na tela diz isso; a equipe escolheu a soma sabendo disso, em vez da média das estações (14,6 mm) ou da média da área interpolada (14,1 mm) |
 | **Acumulados** | Uma janela por vez: 3, 6, 12, 24, 48, 72, 96 h, o **mensal**, que começa no dia 1º, e o do **período**, que começa no primeiro dia da barra lateral. Com o "Acumulado até" no fim do período (o padrão), ele é a chuva do período inteiro: de 17/10 a 03/11, por exemplo, que nenhuma janela fixa alcança |
+| **A escala de cores** | Do creme ao azul-marinho quase preto, passando pelo verde e pelo verde-azulado (desde a 0.5.2, no lugar da Blues), com as mesmas classes. O seco, abaixo da primeira classe, fica branco. Vale também para os produtos de chuva da página Mapas e para a chuva prevista; os mapas do `python main.py` continuam na Blues |
 | **As barras por estação** | Embaixo do mapa: **quanto** choveu em cada estação na janela, ordenado — é o número que vai para o texto do boletim. A lista traz as 15 que mais choveram; a caixa "Listar as N estações" traz todas. Ali entram também as estações retiradas do mapa |
 | **No navegável** | Onde não choveu fica branco, e não transparente. O clique num ponto ou numa estação abre a chuva dele por hora ou por dia. Com o estado inteiro à vista, as estações a até 15 km umas das outras mostram só o maior valor (veja abaixo); aproximando, cada uma mostra o seu |
 | **A carga é maior** | Por isso a página tem o seu próprio botão: a consulta vai até o começo do mês (ou 96 h atrás, o que for mais antigo). Se o período da barra lateral começa antes disso e o acumulado do período é escolhido, a aba busca as horas que faltam; o cache de cada estação guarda o resto |
 | **Quando não fecha** | Se o dado carregado não alcança o começo de uma janela, a tela avisa e não desenha aquele mapa — um acumulado de 96 h feito com 48 h de dado mostraria metade da chuva como se fosse o total |
 | **Hora a hora e por dia** | Também estão aqui, e esses respeitam o período escolhido, como as outras páginas |
 | **Os pluviômetros do CEMADEN** | No painel que lê do banco (o do servidor), todo pluviômetro do CEMADEN com dado entra nas barras, nos mapas e no ranking do boletim como uma estação do INMET, com o nome "CEMADEN · Município (Nome)" (no ranking do PNG do boletim, sem o "CEMADEN · ", que alargava o quadro por cima do mapa). Cada leitura entra na hora que termina na hora cheia seguinte (a das 13:40 na das 14:00), e a hora sem leitura fica sem dado. Com pluviômetro do CEMADEN no mapa, o crédito do rodapé passa a "Dados: INMET/SEMADESC/CEMADEN". No Streamlit Cloud não há CEMADEN |
+| **As telemétricas da ANA** | No mesmo painel, as telemétricas da ANA com pluviômetro entram do mesmo jeito, em roxo no navegável, com o nome "ANA · Município (Nome)": as de MS como as estações do estado, e as dos vizinhos a até 100 km da divisa segurando a borda, com as vizinhas do INMET. Só entra a leitura que a ANA dá como boa. A telemétrica ao lado de uma estação do INMET ou do CEMADEN entra também: em Porto Murtinho, a do INMET está parada, e a da ANA, a 0,8 km, mede. Ficam de fora as réguas sem pluviômetro, que nunca passaram de 0,0 mm em 30 dias ou mais de leitura, quase sempre no barramento de uma usina; a gaveta das retiradas diz quais são. Com estação da ANA no mapa, o crédito ganha o "/ANA" ("Dados: INMET/SEMADESC/CEMADEN/ANA") |
 | **Estações perto umas das outras** | Nos mapas de chuva em PNG (o da tela e o do boletim), as estações a até 15 km umas das outras mostram só o maior valor: o ponto, o número e o ranking. No navegável, o mesmo vale enquanto o estado inteiro está à vista. A superfície continua com todas, e o rodapé do boletim avisa. Na prática, junta as estações de uma mesma cidade (Campo Grande tem a do INMET e quatro do CEMADEN). O raio fica em `config.AGRUPAR_CHUVA_KM` |
 
 ### Observado › Raios (GOES-19)
 
-Só no painel que lê do banco (`FONTE_DADOS=banco`): com a fonte `apis`, a página não aparece. Os flashes vêm do **GLM**, o sensor de raios do satélite GOES-19. Ele vê os raios dentro da nuvem e os que chegam ao solo, sem separar uns dos outros, com resolução de ~8 a 10 km, e não pega todos: o flash marca onde houve atividade elétrica, não o ponto exato de uma descarga. Os flashes vêm das tabelas que o script de um colega da unidade grava no mesmo banco; a contagem por hora é do `coletar.py raios`.
+Só no painel que lê do banco (`FONTE_DADOS=banco`): com a fonte `apis`, a página não aparece. Os flashes vêm do **GLM**, o sensor de raios do satélite GOES-19. Ele vê os raios dentro da nuvem e os que chegam ao solo, sem separar uns dos outros, com resolução de ~8 a 10 km, e não pega todos: o flash marca onde houve atividade elétrica, não o ponto exato de uma descarga. Os flashes vêm do bucket público da NOAA, pelo `coletar.py glm`, a cada minuto; a contagem por hora e os pontos de MS são do `coletar.py raios`. A página é só de MS, em dois modos: **Agora** e **Período**.
 
 | | |
 |---|---|
-| **Agora** | Os flashes dos últimos 15, 30 ou 60 minutos, cada um na cor do tempo que passou (até 5, 15, 30 e 60 minutos). A página se atualiza sozinha a cada minuto, e as barras contam os flashes em MS de 5 em 5 minutos |
+| **Agora** | As 24 horas até o último arquivo do GLM no banco, numa linha do tempo com um quadro a cada 5, 15, 30 ou 60 minutos (o **Passo**), pelo relógio. O último quadro é o dos últimos tantos minutos: no fim, a linha do tempo acompanha o tempo real, e a página se atualiza sozinha a cada minuto; arrastada para trás, ela fica onde está. Cada flash tem a cor da idade até o fim do quadro (até 5, 15, 30 e 60 minutos), e as barras contam os flashes em MS de 5 em 5 minutos, nas mesmas 24 horas |
+| **O play** | No mapa navegável, o ▶ anda a linha do tempo sozinho, com a **Velocidade**: nos passos de 5 e 15 minutos, de 1 s a 0,6 s por quadro; nos de 30 e 60, de 3 s a 1 s. O boletim tem só a linha do tempo de arrastar |
 | **O alcance** | Até 1.500 km de Campo Grande, com os anéis de distância e os municípios de MS, que podem ser desligados, ou só MS. No círculo, os flashes de MS vão um a um e os de fora, em quadradinhos de 0,1°: um ponto por flash pesaria de 10 a 25 MB por minuto no navegador. No alcance MS, todos os flashes do mapa vão um a um. Nos dois, até 50 mil na janela (a hora mais ativa em MS teve ~48 mil); acima disso, os mais velhos vão em quadradinhos, e a frase embaixo do mapa diz quantos. O PNG do boletim sai nos dois alcances |
-| **Densidade** | Os flashes de um período por km², em células de 0,1° (~10 km), de MS e de até ~1° em volta, no mapa navegável (o balão traz quantos flashes a célula teve) ou no do boletim, com o PNG e o GeoTIFF. O período é o da barra lateral, ou as últimas horas |
-| **O histórico** | Chega aos poucos, de trás para frente, até 2018. A página avisa quando faltam horas no período, ou quando faltam muitos dos arquivos de 20 s do GLM, e soma só o que está no banco |
+| **Período** | O período fica dentro do modo, e não na barra lateral, com três mapas: **Pontos**, **Densidade** e **Boletim** |
+| **Pontos** | Os flashes de dentro de MS, um a um, numa linha do tempo hora a hora, com a cor do quarto da hora em que caíram: amarelo de hh:00 a hh:15, laranja até hh:30, vermelho até hh:45 e roxo até o fim da hora. O play anda de 1 hora (de 3 s a 1 s por quadro) ou de 10 minutos (de 1 s a 0,6 s, só com os flashes daqueles 10 minutos) |
+| **Densidade e Boletim** | Os flashes do período por km², em células de 0,1° (~10 km), de MS e de até ~1° em volta, no mapa navegável (o balão traz quantos flashes a célula teve) ou na moldura do relatório, com o PNG e o GeoTIFF |
+| **Buscar na NOAA** | Os dias do período com hora fora da contagem, ou sem os 180 arquivos de 20 s do GLM, ganham o botão "Buscar na NOAA", que põe até 7 dias na fila, do mais novo para o mais velho. A tarefa `coletar.py glm --pedidos` busca um dia por vez, em uns 3 minutos. Uma caixa mostra o andamento, com uma barra do dia e outra do pedido inteiro, e se atualiza sozinha; quando um dia fica pronto, um aviso aparece em qualquer página e o mapa recarrega. Só desde 15/01/2025, quando o GOES-19 começa no bucket da NOAA. O pedido é gravado com a conexão de gravação (`BANCO_GRAVACAO`) |
+| **O histórico** | A contagem por hora e por célula e os flashes de dentro de MS ficam para sempre; os flashes brutos da `glm_rt`, 30 dias (veja [Banco e coletores](#banco-e-coletores-servidor)). A página avisa quando faltam horas no período, ou muitos dos arquivos de 20 s do GLM, e soma só o que está no banco |
+
+### Observado › Rios (ANA)
+
+Só no painel que lê do banco (`…/rios`), e só para MS: a **cota** e a **vazão** das estações fluviométricas telemétricas da ANA, em MS e a até 100 km da divisa, para ver onde o rio está subindo ou descendo, e quanto. O período é o da barra lateral.
+
+| | |
+|---|---|
+| **O mapa** | Cada estação na cor da tendência da cota em 24 horas: subindo (vermelho), estável (variação de até 2 cm, cinza), descendo (verde-azulado), sem a leitura de 24 h antes (cinza claro) ou sem leitura recente, de mais de 6 horas (branco). Ao lado de cada estação vai a variação, a cota ou a vazão, à escolha, e tudo vai no balão |
+| **A situação** | A de **agora** ou a do **fim do período**: a última leitura, a cota, a variação em 24 h, a vazão e a tendência de cada estação, na tabela embaixo do mapa, com o CSV no formato da equipe |
+| **Os gráficos** | A cota e a vazão das estações clicadas no mapa ou escolhidas na lista (até 8 juntas), hora a hora ou por dia, com as leituras para baixar. Nem toda estação mede a vazão |
+| **As usinas** | Quatro de cada cinco estações são de usinas (PCH, UHE e CGH): ali o rio sobe e desce com a operação da usina, e a régua do barramento mede o reservatório. A caixa "Estações das usinas", na barra lateral, vem ligada; desligada, elas saem do mapa |
+| **A cota** | É a da régua de cada estação, em centímetros: não é profundidade nem altitude, e a de uma estação não se compara com a de outra. O que se compara é quanto ela mudou. Só entram as leituras que a ANA dá como boas, e os piezômetros, cuja cota é a da água no subsolo, ficam de fora |
 
 ### Botão "Estações retiradas"
 
@@ -843,10 +877,10 @@ A mesma retirada do `main.py` (veja [Estações retiradas dos mapas](#estações
 | **O que sai** | O ponto, o ranking e a interpolação dos mapas da variável, inclusive no PNG do boletim, no GIF, no GeoTIFF e no balão do navegável, sem nota sobre a retirada no PNG (decisão da equipe). Os gráficos e as tabelas continuam com todas as estações, que é onde se vê o erro; a série da estação clicada também |
 | **Por variável** | Quem falha é um sensor: um pluviômetro entupido não estraga a temperatura da mesma estação. A lista de uma variável, escolhida numa página, vale nos mapas dela em todas as páginas |
 | **As vizinhas** | As estações de fora do estado que seguram a borda da interpolação também podem sair, no fim da lista, marcadas como "(vizinha)" |
-| **O CEMADEN** | Nos mapas de chuva do painel que lê do banco, os pluviômetros do CEMADEN vêm depois das vizinhas e saem do mesmo jeito |
+| **O CEMADEN e a ANA** | Nos mapas de chuva do painel que lê do banco, os pluviômetros do CEMADEN e as telemétricas da ANA vêm depois das vizinhas e saem do mesmo jeito. A gaveta lista também as telemétricas da ANA sem pluviômetro, que nunca entram na chuva (veja [Observado › Chuva](#observado--chuva)) |
 | **No risco de fogo** | A estação sai das três medidas da regra, e o risco dos mapas é avaliado de novo sem ela. A tabela por estação e os gráficos continuam com todas |
 | **Até quando vale** | Enquanto a página estiver aberta: recarregar a página, ou abrir em outra máquina, começa sem retirada nenhuma. Cada pessoa tem a sua lista |
-| **A regra da chuva (⚠️)** | Nas janelas de **96 h e mensal** da página Chuva, e de **96 h e 30 dias** do Mapa de camadas, o painel tira sozinho do mapa e da interpolação a estação (do estado, vizinha ou do CEMADEN) que mandou leitura em menos de 90% das horas (o zero conta como leitura; só contam as horas que pelo menos metade da rede já mandou), ou que somou 0,0 mm enquanto pelo menos 2/3 das vizinhas a até 100 km (com pelo menos duas) mediram 1 mm ou mais. O botão ganha o ⚠️ e uma seção "Pela regra da chuva", com o motivo de cada uma, separadas por estado (MS primeiro) e, dentro de cada estado, por rede (INMET e CEMADEN), e a nota embaixo do mapa as lista. Na página Chuva elas continuam nas barras e nos gráficos; no Mapa de camadas, a chuva da ficha dos relatos também as pula. Pedido da equipe, para o CICOE, que é para o público |
+| **A regra da chuva (⚠️)** | Nas janelas de **96 h, mensal e do período** da página Chuva, e de **96 h e 30 dias** do Mapa de camadas, o painel tira sozinho do mapa e da interpolação a estação (do estado, vizinha, do CEMADEN ou da ANA) que mandou leitura em menos de 90% das horas (o zero conta como leitura; só contam as horas que pelo menos metade da rede já mandou), ou que somou 0,0 mm enquanto pelo menos 2/3 das vizinhas a até 100 km (com pelo menos duas) mediram 1 mm ou mais. O botão ganha o ⚠️ e uma seção "Pela regra da chuva", com o motivo de cada uma, separadas por estado (MS primeiro) e, dentro de cada estado, por rede (INMET, CEMADEN e ANA), e a nota embaixo do mapa as lista. Nas outras janelas, a gaveta avisa que a regra não roda. Na página Chuva elas continuam nas barras e nos gráficos; no Mapa de camadas, a chuva da ficha dos relatos também as pula. Pedido da equipe, para o CICOE, que é para o público |
 
 ### Séries temporais
 
@@ -884,7 +918,7 @@ A última opção de "Variável" na página **Mapas**. Onde fica cada estação 
 
 ### Previsão (MS)
 
-A previsão do tempo para Mato Grosso do Sul, do [Open-Meteo](https://open-meteo.com/), com três modelos: **ECMWF**, **GFS** e **ICON**. O ECMWF e o GFS vão até o dia 14; o ICON, até o dia 7. São páginas à parte porque não usam nenhum filtro do observado. Na barra lateral ficam o **modelo** do mapa (um por vez), a caixa "Mapa de fundo" e o imóvel do CAR.
+A previsão do tempo para Mato Grosso do Sul, do [Open-Meteo](https://open-meteo.com/), com três modelos: **ECMWF**, **GFS** e **ICON**. O ECMWF e o GFS vão até o dia 14; o ICON, até o dia 7. São páginas à parte porque não usam nenhum filtro do observado. Na barra lateral ficam o **modelo** do mapa (um por vez), a caixa "Mapa de fundo" e a geolocalização.
 
 | | |
 |---|---|
@@ -916,14 +950,15 @@ Um pedido do CICOE, num grupo do menu só dele, **CICOE (em desenvolvimento)**, 
 | **As variáveis e o risco de fogo** | A **temperatura máxima**, a **umidade mínima** e a **rajada máxima** da janela, com a regra "do período" da página [Mapas](#observado--mapas) (a maior das máximas horárias, a menor das mínimas, a maior rajada), e o **risco de fogo**, com a regra 30-30-30 hora a hora da página [Risco de Fogo](#observado--risco-de-fogo) e o pior nível da janela em cada célula e em cada estação. Abrem desligadas, acima da chuva. As variáveis vêm com a superfície (com as vizinhas na borda), na escala fixa das outras páginas; as estações com o valor estão em Referência. Em 30 dias, o risco avalia 720 horas: leva perto de um minuto, e se refaz a cada hora cheia |
 | **Acima do mapa** | Numa linha só, a **data e hora**, a **janela de tempo**, os **raios** (15, 30 ou 60 minutos), a caixa "Mapa de fundo" e o botão **Camadas**, que diz quantas estão ligadas e abre a lista com uma chave por camada, em três grupos: ocorrências e raios, referência (as estações e o valor no ponto) e variáveis. Os relatos, os raios e as estações ficam por cima das variáveis; entre as variáveis, a de cima na lista fica por cima no mapa. Abrem ligados os relatos do CICOE, os raios da última hora, as estações da chuva, o valor no ponto e a chuva acumulada. Uma camada desligada nem é carregada |
 | **A janela de tempo** | De 3 a 96 horas e os **últimos 30 dias** (720 horas para trás, e não o mês do calendário, como o "Mensal" da página Chuva). A chuva e a densidade de raios terminam na última hora que o INMET mandou; os relatos contam a partir de agora, pela data e horário da observação (sem ela, pela data do registro). Em 30 dias, a densidade de raios fica quase toda nas classes mais altas: a escala é a da página Raios |
+| **A linha do tempo** | Logo acima do mapa, os 30 dias até a data e hora escolhidas, ou até agora. Cada quadro mostra a **janela de tempo inteira terminando nele**: a chuva, as variáveis, o risco de fogo, a densidade, os raios e os relatos (com a janela de 24 h e o passo de 6 h, as 24 h até as 00:00, até as 06:00, até as 12:00...). O **passo** é de 1, 3, 6 ou 24 horas, pelo relógio de MS, e o último quadro é o agora, que acompanha o tempo real, ou o da data e hora escolhidas. O **play** tem 3, 2 ou 1,5 s por quadro: as leituras dos 30 dias vêm de uma vez, e cada quadro só recorta, interpola e desenha. O play para quando se sai da página |
 | **A data e hora** | Para pesquisar um evento: com elas escolhidas, a janela de tempo, os relatos e os raios terminam nelas, e não agora (20/11 15:00 com 6 h mostra de 09:00 a 15:00). Vazio, o campo mostra a data de hoje em cinza e é o agora, que se atualiza sozinho; o "x" dele volta ao agora. Uma data antes do começo dos raios no banco avisa que as camadas deles saem vazias |
 | **Os raios** | Os flashes dos 15, 30 ou 60 minutos até agora ou até a data e hora escolhidas, **um a um**, na cor do tempo desde o flash, como no Agora da página Raios: até 50 mil na janela; acima disso, os mais velhos vão em quadradinhos, e a frase embaixo do mapa diz quantos |
 | **O mapa** | 82% da largura e 1.008 px de altura. Embaixo, as legendas das camadas ligadas, lado a lado, e o que cada camada mostra: quantos relatos entraram (e quantos o serviço tem), a janela da chuva e de quantas estações ela veio. A página se atualiza sozinha a cada minuto, sem perder as camadas ligadas nem a posição do mapa |
-| **A chuva** | A da página Chuva: as mesmas estações, as vizinhas na borda, os pluviômetros do CEMADEN e o agrupamento de 15 km dos números. Aqui, o número só aparece onde choveu. O botão [Estações retiradas](#botão-estações-retiradas) é o mesmo das outras páginas, com uma lista para a chuva, a temperatura, a umidade, o vento e o risco de fogo |
-| **O imóvel do CAR** | O mesmo das outras páginas (veja [Imóvel do CAR](#imóvel-do-car)), na barra lateral: o mapa abre no imóvel, com o contorno e as células que ele toca, em magenta, por cima de todas as camadas, e embaixo do mapa vai a chuva da janela no imóvel: a média e a faixa das células, pelo IDW da superfície |
+| **A chuva** | A da página Chuva: as mesmas estações, as vizinhas na borda, os pluviômetros do CEMADEN, as telemétricas da ANA (em roxo) e o agrupamento de 15 km dos números. Aqui, o número só aparece onde choveu. O botão [Estações retiradas](#botão-estações-retiradas) é o mesmo das outras páginas, com uma lista para a chuva, a temperatura, a umidade, o vento e o risco de fogo |
+| **A geolocalização** | A mesma das outras páginas (veja [Geolocalização](#geolocalização)), na barra lateral: o mapa abre no ponto ou no imóvel do CAR, com o contorno por cima de todas as camadas, e embaixo do mapa vai a chuva da janela no imóvel: a média e a faixa das células que ele toca, pelo IDW da superfície. Com vários imóveis, a tabela com a chuva de cada um e, embaixo, o quadro do escolhido |
 | **Os relatos do CICOE** | Os do formulário do CICOE (Survey123), lidos do PIN MS, o portal de mapas do estado, no máximo a cada 10 minutos. Um ícone por tipo de ocorrência: alagamento ou inundação, ponte danificada, rodovia interditada, queda de árvores, vendaval ou granizo, deslizamento de terra, incêndio e outra. Sem acesso ao PIN MS, o mapa sai sem eles, com um aviso |
 | **A ficha** | O clique num ícone abre, ao lado do mapa, a foto anexada, reduzida e sem os dados da câmera (como a posição de GPS), e embaixo dela o tipo, a descrição, a data e horário da observação e a última atualização no serviço. Fica aberta até outro clique num ícone ou o botão "Fechar a ficha" |
-| **O tempo na hora da observação** | Na ficha: as medidas **no local do relato**, interpoladas pelo mesmo IDW do mapa: a temperatura, a umidade e a rajada da leitura mais recente até a hora da observação que já chegou da maioria das estações (as do INMET e as vizinhas), e a chuva na hora e nas 24 horas antes (com os pluviômetros do CEMADEN), cada medida sem as estações da lista dela na gaveta; a leitura do INMET que cobre aquele horário, na estação mais próxima (temperatura, umidade, rajada, chuva na hora e nas 24 horas antes); o pluviômetro do CEMADEN mais próximo com leitura, a até 50 km; e os flashes do GLM a até 20 km nas 3 horas antes. As estações retiradas ficam de fora: a ficha vai à seguinte |
+| **O tempo na hora da observação** | Na ficha: as medidas **no local do relato**, interpoladas pelo mesmo IDW do mapa: a temperatura, a umidade e a rajada da leitura mais recente até a hora da observação que já chegou da maioria das estações (as do INMET e as vizinhas), e a chuva na hora e nas 24 horas antes (com os pluviômetros do CEMADEN e as telemétricas da ANA), cada medida sem as estações da lista dela na gaveta; a leitura do INMET que cobre aquele horário, na estação mais próxima (temperatura, umidade, rajada, chuva na hora e nas 24 horas antes); o pluviômetro do CEMADEN mais próximo com leitura, a até 50 km; e os flashes do GLM a até 20 km nas 3 horas antes. As estações retiradas ficam de fora: a ficha vai à seguinte |
 | **Dado pessoal** | O contato de quem respondeu o formulário e quem criou ou editou o registro nunca são pedidos ao servidor, nem aparecem no painel |
 | **A seleção** | Com um relato escolhido, o Streamlit apaga para no máximo 40% os pontos e as células das outras camadas; a superfície da chuva não muda. A seleção continua depois de fechar a ficha |
 
@@ -951,12 +986,15 @@ Cada produto ganha a sua seção em [Como usar](#como-usar), sempre com as mesma
 │   ├── coletor_inmet.py  # O coletor do INMET: as horas de todas as estações, do INMET para o banco
 │   ├── cemaden.py        # Acesso à PED do CEMADEN (os pluviômetros): cadastro e chuva de um dia do estado
 │   ├── coletor_cemaden.py # O coletor do CEMADEN: o cadastro e as leituras de chuva, da PED para o banco
+│   ├── ana.py            # Acesso ao HidroWebService da ANA (as telemétricas): o inventário e as leituras de chuva, cota e vazão
+│   ├── coletor_ana.py    # O coletor da ANA: o cadastro e as leituras das telemétricas, da ANA para o banco
 │   ├── coletor_previsao.py # O coletor da previsão: as rodadas das 00Z e 12Z e o EC46, do Open-Meteo para o banco
 │   ├── glm.py            # Os arquivos do GLM (GOES-19) no bucket público da NOAA: a lista de uma hora e a leitura do netCDF
-│   ├── coletor_glm.py    # O coletor do GLM: os flashes a até 1.500 km de Campo Grande, do bucket para a glm_rt
-│   ├── coletor_raios.py  # O coletor dos raios: a contagem dos flashes do GLM por hora e por célula de 0,1°
+│   ├── coletor_glm.py    # O coletor do GLM: os flashes a até 1.500 km de Campo Grande, do bucket para a glm_rt, e os dias pedidos na página Raios
+│   ├── coletor_raios.py  # O coletor dos raios: a contagem dos flashes do GLM por hora e por célula de 0,1°, e os flashes de MS
 │   ├── calculos.py       # Recorte no tempo, extremos, acumulados e interpolação IDW
 │   ├── mapas.py          # Mapas pontuais, interpolados e de classes (níveis de risco)
+│   ├── paletas.py        # As paletas próprias do painel (a da chuva), registradas no matplotlib pelo nome
 │   ├── geotiff.py        # O GeoTIFF dos mapas (EPSG:4674, pixel de 0,01°), para o SIG
 │   ├── gpkg.py           # O GeoPackage das estações dos mapas, com o estilo do QGIS dentro
 │   ├── graficos.py       # Gráficos de barras e calendário, com o estilo comum aos produtos
@@ -971,8 +1009,9 @@ Cada produto ganha a sua seção em [Como usar](#como-usar), sempre com as mesma
 │   ├── camadas.py        # As peças de pydeck que os mapas navegáveis dividem, e o quadro do mapa de camadas
 │   ├── servicos.py       # Os serviços de fora no mapa de camadas (os relatos do CICOE): ícones, ficha e o tempo na hora
 │   ├── previsao.py       # Previsão na tela: a rodada guardada de cada modelo, as séries e os mapas dos dias e das horas
-│   ├── raios.py          # Os raios do GOES-19 na tela: o Agora e a densidade por km²
-│   ├── car.py            # O imóvel do CAR: a leitura do arquivo (ou das coordenadas) e as células que ele toca
+│   ├── raios.py          # Os raios do GOES-19 na tela: o Agora, os pontos de MS e a densidade por km² do Período
+│   ├── rios.py           # Os rios na tela: a situação, a tendência e as séries da cota e da vazão das telemétricas da ANA
+│   ├── car.py            # A geolocalização: a leitura do arquivo do CAR (ou das coordenadas) e as células que o imóvel toca
 │   ├── referencia.py     # A localização das estações: o município de cada uma e o mapa de referência
 │   ├── dados.py          # Coleta com cache, usada só pelo explorador
 │   ├── variaveis.py      # Catálogo do que se pode mapear e traçar, com a regra de cada um

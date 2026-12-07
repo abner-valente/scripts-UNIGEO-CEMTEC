@@ -28,6 +28,14 @@ def test_tabela_vai_do_maior_ao_menor_com_a_rede_e_o_rotulo_da_tela():
     assert (tabela.geometry.x.iloc[0], tabela.geometry.y.iloc[0]) == (-54.61, -20.46)
 
 
+def test_a_telemetrica_da_ana_vai_com_a_rede_e_sem_a_sigla_no_nome():
+    ana = PONTOS.iloc[[0]].assign(**{"Estação": f"{config.PREFIXO_ANA}Aquidauana", "CD_ESTACAO": "66945000",
+                                    "Chuva": 50.0})
+    tabela = gpkg.tabela_das_estacoes(pd.concat([PONTOS, ana], ignore_index=True), "Chuva", 1, "mm")
+    assert tabela["estacao"].tolist()[0] == "Aquidauana"
+    assert tabela["rede"].tolist() == ["ANA", "CEMADEN", "INMET", "INMET", "INMET"]
+
+
 def test_rotulo_segue_as_casas_do_produto():
     tabela = gpkg.tabela_das_estacoes(PONTOS.assign(Chuva=[-1.26, 2.0, 3.5, 4.44]), "Chuva", 0, "°C")
     assert tabela["rotulo"].tolist() == ["4", "4", "2", "-1"]

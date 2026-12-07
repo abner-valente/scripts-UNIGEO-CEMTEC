@@ -39,6 +39,8 @@ class Imovel:
     titulo: str
     detalhe: str
     forma: shapely.Geometry   # em graus (EPSG:4326)
+    municipio: str = ""
+    partes: tuple["Imovel", ...] = ()   # os imóveis escolhidos juntos (veja juntos)
 
     @property
     def chave(self) -> str:
@@ -140,7 +142,9 @@ def fontes(arquivos: list[tuple[str, bytes]]) -> tuple[dict[str, Fonte], list[st
                 return
             for camada in nomes:
                 rotulo = f"{base} ({formato})" if len(nomes) == 1 else f"{base} ({formato}: {camada})"
-                achadas[rotulo] = Fonte(rotulo, formato, (("", conteudo),), camada)
+                # O GeoJSON tem uma camada só, e o nome dela é o "name" do arquivo; sem ele, é o do
+                # arquivo temporário da leitura, que muda a cada vez, e a leitura seguinte não o acharia
+                achadas[rotulo] = Fonte(rotulo, formato, (("", conteudo),), None if tipo == "geojson" else camada)
         else:
             de_fora.append(f"{caminho.name}: não é um formato de mapa")
 
@@ -234,11 +238,22 @@ def rotulos(tabela: gpd.GeoDataFrame) -> list[str]:
 
 
 def imovel_da_linha(tabela: gpd.GeoDataFrame, posicao: int) -> Imovel:
-    codigo = _coluna(tabela, COLUNAS_DO_CODIGO)
+    codigo, municipio = _coluna(tabela, COLUNAS_DO_CODIGO), _coluna(tabela, COLUNAS_DO_MUNICIPIO)
     linha = tabela.iloc[posicao]
     titulo = str(linha[codigo]) if codigo and pd.notna(linha[codigo]) else f"Imóvel {posicao + 1}"
     area = areas_em_ha(tabela.iloc[[posicao]]).iloc[0]
-    return Imovel(titulo=titulo, detalhe=f"{_numero(area)} ha", forma=linha.geometry)
+    return Imovel(titulo=titulo, detalhe=f"{_numero(area)} ha", forma=linha.geometry,
+                  municipio=str(linha[municipio]) if municipio and pd.notna(linha[municipio]) else "")
+
+
+def juntos(imoveis: list[Imovel]) -> Imovel | None:
+    # Vários imóveis do mesmo arquivo de uma vez (pedido de 02/12/2026): para o mapa, um imóvel só,
+    # com a coleção das formas (sem fundir as divisas de dois vizinhos), e cada um nas `partes`, para
+    # o painel embaixo do mapa dar o valor de cada
+    if len(imoveis) <= 1:
+        return imoveis[0] if imoveis else None
+    return Imovel(titulo=f"{len(imoveis)} imóveis", detalhe="",
+                  forma=shapely.GeometryCollection([imovel.forma for imovel in imoveis]), partes=tuple(imoveis))
 
 
 # =====================================================
@@ -317,3 +332,11 @@ def resumo(valores: pd.Series, casas: int, unidade: str) -> str:
         return f"{media} {unidade}"
     return (f"{media} {unidade} em média (de {_numero(valores.min(), casas)} a {_numero(valores.max(), casas)} "
             f"nas {len(valores)} células)")
+
+
+def resumo_curto(valores: pd.Series, casas: int, unidade: str) -> str:
+    # O mesmo, para a tabela dos imóveis: a média e, entre parênteses, a faixa das células
+    media = f"{_numero(valores.mean(), casas)} {unidade}"
+    if len(valores) == 1:
+        return media
+    return f"{media} ({_numero(valores.min(), casas)} a {_numero(valores.max(), casas)})"

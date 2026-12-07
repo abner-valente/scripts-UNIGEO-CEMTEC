@@ -1,4 +1,5 @@
 import io
+import json
 import zipfile
 from types import SimpleNamespace
 
@@ -81,6 +82,17 @@ def test_o_tipo_de_cada_arquivo_sai_do_conteudo(tmp_path):
                                                    "MS-5002704-BBB · Corumbá · 3.400,0 ha"], nome
 
 
+def test_o_geojson_sem_o_name_tambem_se_le():
+    # O do geojson.io e de outros programas não traz o "name", que o GDAL grava
+    poligono = [[[-54.6, -20.5], [-54.5, -20.5], [-54.5, -20.4], [-54.6, -20.5]]]
+    conteudo = json.dumps({"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {"cod_imovel": "MS-1"}, "geometry": {"type": "Polygon", "coordinates": poligono}}]})
+
+    fontes, de_fora = car.fontes([("desenhado.geojson", conteudo.encode())])
+
+    assert de_fora == [] and lida(fontes, "desenhado (GeoJSON)")["cod_imovel"].tolist() == ["MS-1"]
+
+
 def test_sem_o_cpg_o_acento_sai_certo_em_utf8_e_em_latin1(tmp_path):
     for codificacao in ("UTF-8", "latin1"):
         pasta = tmp_path / codificacao
@@ -144,9 +156,23 @@ def test_o_rotulo_traz_o_codigo_o_municipio_e_a_area_declarada(tmp_path):
     assert car.rotulos(tabela) == ["MS-5002704-AAA · Campo Grande · 120,5 ha",
                                    "MS-5002704-BBB · Corumbá · 3.400,0 ha"]
     imovel = car.imovel_da_linha(tabela, 1)
-    assert imovel.titulo == "MS-5002704-BBB" and imovel.detalhe == "3.400,0 ha"
+    assert imovel.titulo == "MS-5002704-BBB" and imovel.detalhe == "3.400,0 ha" and imovel.municipio == "Corumbá"
     assert imovel.centro == pytest.approx((-54.9, -20.9), abs=0.01)
     assert imovel.chave != car.imovel_da_linha(tabela, 0).chave
+
+
+def test_varios_imoveis_juntos_viram_um_para_o_mapa_com_cada_um_nas_partes():
+    tabela = imoveis_do_teste().to_crs("EPSG:4326")
+    um, outro = car.imovel_da_linha(tabela, 0), car.imovel_da_linha(tabela, 1)
+
+    juntos = car.juntos([um, outro])
+
+    assert juntos.partes == (um, outro) and juntos.titulo == "2 imóveis"
+    # As duas formas, sem fundir: o mapa desenha uma a uma, e se enquadra nas duas
+    assert juntos.forma.geom_type == "GeometryCollection" and len(juntos.forma.geoms) == 2
+    assert juntos.forma.bounds == pytest.approx((-55.0, -21.0, -54.65, -20.45))
+    assert juntos.chave not in (um.chave, outro.chave) and not juntos.ponto
+    assert car.juntos([um]) is um and car.juntos([]) is None
 
 
 def test_sem_codigo_nem_area_o_imovel_leva_o_numero_e_a_area_do_desenho():
@@ -211,3 +237,5 @@ def test_o_ponto_fica_na_celula_dele_e_fora_do_estado_nao_ha_celula():
 def test_o_resumo_traz_a_media_e_a_faixa_das_celulas():
     assert car.resumo(pd.Series([10.0, 20.0, 30.0]), 1, "mm") == "20,0 mm em média (de 10,0 a 30,0 nas 3 células)"
     assert car.resumo(pd.Series([31.24]), 1, "°C") == "31,2 °C"
+    assert car.resumo_curto(pd.Series([10.0, 20.0, 30.0]), 1, "mm") == "20,0 mm (10,0 a 30,0)"
+    assert car.resumo_curto(pd.Series([1234.5]), 1, "mm") == "1.234,5 mm"

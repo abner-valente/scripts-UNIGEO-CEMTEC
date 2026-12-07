@@ -9,9 +9,10 @@ from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
+import psycopg
 import pytest
 
-from modulos import banco, openmeteo
+from modulos import ana, banco, openmeteo
 
 SCHEMA = "climageo_teste"   # o da fixture `conexao`, no conftest.py
 
@@ -80,7 +81,9 @@ def test_o_esquema_pode_rodar_de_novo_sem_erro(conexao):
                        "previsao_semanal": "BASE TABLE", "previsao_horaria": "VIEW",
                        "cemaden_estacao": "BASE TABLE", "cemaden_chuva": "BASE TABLE",
                        "raios_glm_hora": "BASE TABLE", "raios_glm_cobertura": "BASE TABLE",
-                       "raios_glm_coleta": "BASE TABLE", "controle_glm_rt": "BASE TABLE", "glm_rt": "BASE TABLE"}
+                       "raios_glm_coleta": "BASE TABLE", "controle_glm_rt": "BASE TABLE", "glm_rt": "BASE TABLE",
+                       "pedidos_glm": "BASE TABLE", "raios_glm_pontos": "BASE TABLE",
+                       "ana_estacao": "BASE TABLE", "ana_telemetria": "BASE TABLE"}
 
 
 def test_o_esquema_roda_de_novo_com_uma_coluna_a_mais_numa_tabela(conexao):
@@ -401,3 +404,98 @@ def test_a_chuva_do_cemaden_e_lida_de_inicio_a_fim_sem_a_leitura_do_inicio(limpa
     assert lida["leitura_utc"].dt.strftime("%H:%M").tolist() == ["00:10", "00:20"]
     assert banco.ler_cemaden_chuva(limpa, pd.Timestamp("2026-10-31", tz="UTC"), pd.Timestamp("2026-11-02", tz="UTC"),
                                    estacoes=["500830502A"]).empty
+
+
+# =====================================================
+# AS TELEMÉTRICAS DA ANA
+# =====================================================
+def cadastro_ana() -> pd.DataFrame:
+    # Como ana.cadastro devolve, em ordem de código: uma pluviométrica do Paraná, perto da divisa, e uma
+    # fluviométrica de MS
+    return pd.DataFrame({
+        "codigo": [2353004, 66825000], "nome": ["PORTO SÃO JOSÉ", "LADÁRIO (BASE NAVAL)"],
+        "tipo": ["Pluviometrica", "Fluviometrica"], "uf": ["PR", "MS"], "municipio": ["SÃO PEDRO DO PARANÁ", "LADÁRIO"],
+        "rio": [None, "RIO PARAGUAI"], "bacia": ["RIO PARANÁ", "RIO PARANÁ"],
+        "sub_bacia": ["RIO PARANÁ,IVAÍ", "RIOS PARAGUAI,SÃO LOURENÇO E ."], "latitude": [-22.7108, -19.0019],
+        "longitude": [-53.1817, -57.5953], "altitude": [np.nan, 82.0], "area_drenagem": [np.nan, 478000.0],
+        "operadora": ["ITAIPU", "SGB-CPRM"], "responsavel": ["ITAIPU", "ANA"], "operando": [True, True],
+        "telemetrica_desde": pd.to_datetime(["2013-08-21 10:00", "1996-04-01 00:00"]),
+        "atualizada_na_ana": pd.to_datetime(["2025-11-12 15:31:22.47", "2026-04-07"], format="ISO8601"),
+    })
+
+
+def leituras_ana(chuva=(0.0, 0.0, 0.2), cota=(395.0, 395.0), situacao=(0, 0, 0)) -> pd.DataFrame:
+    # O pluviômetro do Paraná, sem cota nem vazão, e duas leituras de Ladário na virada do mês (a vazão
+    # dele é de dezenas de milhares de m³/s, com duas casas)
+    return pd.DataFrame({
+        "codigo": [2353004, 66825000, 66825000],
+        "leitura_utc": pd.to_datetime(["2026-11-01 00:00", "2026-10-31 23:45", "2026-11-01 00:00"], utc=True),
+        "chuva": list(chuva), "cota": [np.nan, *cota], "vazao": [np.nan, 13225.42, 45678.91],
+        "chuva_situacao": pd.array(list(situacao), dtype="Int16"),
+        "cota_situacao": pd.array([None, situacao[1], situacao[2]], dtype="Int16"),
+        "vazao_situacao": pd.array([None, 0, 1], dtype="Int16"),
+    })
+
+
+def test_o_cadastro_da_ana_volta_como_entrou_e_so_reescreve_a_estacao_que_mudou(limpa):
+    assert banco.gravar_ana_estacoes(limpa, cadastro_ana()) == 2
+    assert banco.gravar_ana_estacoes(limpa, cadastro_ana()) == 0
+
+    pd.testing.assert_frame_equal(banco.ler_ana_estacoes(limpa), cadastro_ana(), check_dtype=False)
+    assert banco.ler_ana_estacoes(limpa, "PR")["codigo"].tolist() == [2353004]
+
+    mudou = cadastro_ana()
+    mudou.loc[1, "atualizada_na_ana"] = pd.Timestamp("2026-12-01")
+    assert banco.gravar_ana_estacoes(limpa, mudou) == 1
+
+
+def test_as_leituras_da_ana_tem_uma_particao_por_mes_e_voltam_como_entraram(limpa):
+    banco.gravar_ana_estacoes(limpa, cadastro_ana())
+
+    assert banco.gravar_ana_leituras(limpa, leituras_ana()) == 3
+
+    assert list(banco.particoes(limpa, "ana_telemetria")) == ["ana_telemetria_202610", "ana_telemetria_202611"]
+    lidas = banco.ler_ana_leituras(limpa, pd.Timestamp("2026-10-31", tz="UTC"), pd.Timestamp("2026-11-02", tz="UTC"))
+    pd.testing.assert_frame_equal(lidas, leituras_ana(), check_exact=True)
+
+
+def test_a_leitura_corrigida_pela_ana_e_reescrita_e_a_igual_nao(limpa):
+    banco.gravar_ana_estacoes(limpa, cadastro_ana())
+    banco.gravar_ana_leituras(limpa, leituras_ana())
+
+    assert banco.gravar_ana_leituras(limpa, leituras_ana()) == 0
+    # Uma cota corrigida, e uma chuva que passou a suspeita: duas linhas
+    assert banco.gravar_ana_leituras(limpa, leituras_ana(cota=(395.0, 394.0), situacao=(1, 0, 0))) == 2
+
+    lidas = banco.ler_ana_leituras(limpa, pd.Timestamp("2026-10-31", tz="UTC"), pd.Timestamp("2026-11-02", tz="UTC"))
+    assert lidas.loc[2, "cota"] == 394.0 and lidas.loc[0, "chuva_situacao"] == 1
+
+
+def test_as_leituras_da_ana_sao_lidas_de_inicio_a_fim_sem_a_do_inicio_e_por_estacao(limpa):
+    banco.gravar_ana_estacoes(limpa, cadastro_ana())
+    banco.gravar_ana_leituras(limpa, leituras_ana())
+
+    lidas = banco.ler_ana_leituras(limpa, pd.Timestamp("2026-10-31 23:45", tz="UTC"), pd.Timestamp("2026-11-01", tz="UTC"))
+    assert lidas["leitura_utc"].dt.strftime("%H:%M").tolist() == ["00:00", "00:00"]
+    so_uma = banco.ler_ana_leituras(limpa, pd.Timestamp("2026-10-31", tz="UTC"), pd.Timestamp("2026-11-02", tz="UTC"),
+                                    codigos=[2353004])
+    assert so_uma["codigo"].tolist() == [2353004]
+    vazia = banco.ler_ana_leituras(limpa, pd.Timestamp("2026-12-01", tz="UTC"), pd.Timestamp("2026-12-02", tz="UTC"))
+    assert vazia.empty and list(vazia.columns) == ana.COLUNAS_DAS_LEITURAS
+
+
+def test_a_leitura_que_veio_em_dois_lotes_e_gravada_uma_vez(limpa):
+    # A telemétrica de dois códigos volta nos dois lotes que os pedem: fica a do último
+    banco.gravar_ana_estacoes(limpa, cadastro_ana())
+    repetida = pd.concat([leituras_ana(), leituras_ana(chuva=(0.4, 0.0, 0.2))], ignore_index=True)
+
+    assert banco.gravar_ana_leituras(limpa, repetida) == 3
+
+    lidas = banco.ler_ana_leituras(limpa, pd.Timestamp("2026-10-31", tz="UTC"), pd.Timestamp("2026-11-02", tz="UTC"))
+    assert lidas["chuva"].tolist() == [0.4, 0.0, 0.2]
+
+
+def test_a_leitura_de_estacao_fora_do_cadastro_da_ana_e_recusada(limpa):
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        banco.gravar_ana_leituras(limpa, leituras_ana())
+    limpa.rollback()

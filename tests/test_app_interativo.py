@@ -76,6 +76,27 @@ def test_os_municipios_vao_com_o_nome_no_balao():
     assert feicao["properties"] == {"titulo": "Campo Grande", "detalhe": "Município"}
 
 
+def test_os_contornos_vao_ao_navegador_sem_altitude_com_4_casas_e_o_estado_simplificado():
+    # Mil pontos na divisa sul, num zigue-zague de ~11 m, abaixo da tolerância do estado
+    sul = [(-55 + i / 1000, -21.000012345678 + i % 2 * 0.0001, 0.0) for i in range(1001)]
+    forma = shapely.Polygon([*sul, (-54, -20, 0.0), (-55, -20, 0.0)])
+    base = SimpleNamespace(
+        uf=gpd.GeoDataFrame({"NM_UF": ["Mato Grosso do Sul"]}, geometry=[forma], crs="EPSG:4326"),
+        municipios=gpd.GeoDataFrame({interativo.COLUNA_DO_MUNICIPIO: ["Campo Grande"]}, geometry=[forma],
+                                    crs="EPSG:4326"))
+
+    estado, = interativo.estado(base)["features"]
+    municipio, = interativo.municipios(base)["features"]
+
+    anel_do_estado, anel_do_municipio = estado["geometry"]["coordinates"][0], municipio["geometry"]["coordinates"][0]
+    assert all(len(ponto) == 2 and all(round(valor, 4) == valor for valor in ponto)
+               for ponto in [*anel_do_estado, *anel_do_municipio])
+    assert len(anel_do_municipio) == 1004            # os municípios já vêm simplificados de shp/
+    assert len(anel_do_estado) < 10
+    assert shapely.Polygon(anel_do_estado).hausdorff_distance(shapely.force_2d(forma)) < 0.0004
+    assert estado["properties"] == {}
+
+
 def test_a_serie_da_estacao_marca_as_horas_em_que_cada_condicao_valeu():
     horas = pd.date_range("2026-10-12 17:00", periods=2, freq="h", tz="UTC")
     leituras = pd.DataFrame({"dt_utc": horas, "TEM_MAX": [31.0, 29.0], "UMD_MIN": [28.0, 35.0],
@@ -128,6 +149,18 @@ def test_sem_pluviometro_com_dado_a_camada_do_cemaden_sai_vazia():
                           "Chuva acumulada": [np.nan]})
 
     assert interativo.pontos_do_cemaden(vazio, "Chuva acumulada", "Chuva 24 h", "mm", 1).empty
+
+
+def test_as_telemetricas_da_ana_vao_ao_mapa_em_roxo():
+    acumulado = pd.DataFrame({"Estação": ["ANA · Aquidauana", "ANA · Miranda (Fazenda Caiman)"],
+                              "Latitude": [-20.5, -19.9], "Longitude": [-55.8, -56.3], "Chuva acumulada": [8.04, np.nan]})
+
+    pontos = interativo.pontos_da_ana(acumulado, "Chuva acumulada", "Chuva 24 h", "mm", 1)
+
+    assert pontos["Estação"].tolist() == ["ANA · Aquidauana"]
+    assert pontos["cor"].tolist() == [[*interativo.COR_DA_ANA, 235]]
+    assert pontos["detalhe"].tolist() == ["Chuva 24 h: 8,0 mm\nTelemétrica da ANA"]
+    assert interativo.COR_DA_ANA != interativo.COR_DO_CEMADEN
 
 
 def leituras_de_chuva() -> pd.DataFrame:

@@ -36,6 +36,11 @@ COLUNAS = ["flash_id", "flash_time_offset_of_first_event", "flash_time_offset_of
 INTEIRAS = ("flash_id", "flash_quality_flag")
 
 _LOCAL = threading.local()
+# O netCDF-C (e o HDF5 por baixo dele) não é seguro entre threads, e o netCDF4 solta o GIL nas chamadas
+# a ele: o coletor lê os arquivos nas threads dos downloads, e duas leituras juntas derrubavam o Python
+# (segmentation fault na CI, no Linux, com 179 arquivos em 8 threads, de 27/11 a 07/12/2026). A leitura
+# vai uma por vez, em poucos milissegundos; o download, que é a parte demorada, continua em paralelo
+_LEITURA = threading.Lock()
 
 
 class ErroGLM(Exception):
@@ -113,7 +118,7 @@ def ler(conteudo: bytes) -> tuple[datetime, pd.DataFrame]:
     # O começo do arquivo e os flashes, com o horário de cada um: o começo mais o tempo do primeiro
     # evento. A soma é a do datetime, que arredonda ao microssegundo como a tabela do colega
     try:
-        with netCDF4.Dataset("glm", memory=conteudo) as dados:
+        with _LEITURA, netCDF4.Dataset("glm", memory=conteudo) as dados:
             comeco = EPOCA + timedelta(seconds=float(dados.variables["product_time"][:]))
             flashes = pd.DataFrame({coluna: np.ma.filled(dados.variables[coluna][:].astype("float64"), np.nan)
                                     for coluna in COLUNAS})

@@ -546,3 +546,10 @@ def test_no_mapa_do_circulo_os_logos_vao_embaixo_e_a_legenda_acima_deles(base):
     boletim.png(estado)
     quadro = estado.axes[0].get_window_extent()
     assert all(filho.get_window_extent().y0 > quadro.y0 + 0.6 * quadro.height for filho in estado.axes[0].child_axes)
+
+
+def test_a_rede_da_estacao_sai_do_comeco_do_nome():
+    nomes = ["CAMPO GRANDE", f"{config.PREFIXO_CEMADEN}Bonito (Centro)", f"{config.PREFIXO_ANA}Miranda (Fazenda Caiman)"]
+    assert [mapas.rede(nome) for nome in nomes] == ["INMET", "CEMADEN", "ANA"]
+    assert [mapas.sem_a_rede(nome) for nome in nomes] == ["CAMPO GRANDE", "Bonito (Centro)", "Miranda (Fazenda Caiman)"]
+    assert mapas.sem_a_rede("ANALÂNDIA") == "ANALÂNDIA"      # a sigla só conta com o " · " depois

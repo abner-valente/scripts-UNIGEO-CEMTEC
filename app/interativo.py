@@ -10,6 +10,7 @@ import json
 from dataclasses import dataclass
 from urllib.parse import quote
 
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 import shapely
@@ -28,6 +29,8 @@ COR_DO_PONTO_ESCOLHIDO_NO_RISCO = [0, 229, 255]
 # Os pluviômetros do CEMADEN no mapa da chuva: laranja, que não se confunde com o azul da chuva nem com
 # o ponto escuro do INMET
 COR_DO_CEMADEN = [245, 124, 0]
+# As telemétricas da ANA: roxo, pelo mesmo motivo, e longe do laranja do CEMADEN
+COR_DA_ANA = [123, 31, 162]
 # O que toda camada de estações leva: posição, cor, o texto sobre o ponto e o balão
 COLUNAS_DOS_PONTOS = ["Estação", "Longitude", "Latitude", "cor", "rotulo", "titulo", "detalhe"]
 # Um estilo de mapa sem fonte nenhuma, só a cor de fundo, num endereço "data:" que o navegador lê sem
@@ -136,18 +139,48 @@ def pontos_de_valores(pontos: pd.DataFrame, coluna: str, legenda: str, unidade: 
 def pontos_do_cemaden(pontos: pd.DataFrame, coluna: str, legenda: str, unidade: str, casas: int) -> pd.DataFrame:
     # Os pluviômetros do CEMADEN no mapa da chuva: entram na superfície como as estações do INMET, e
     # o ponto é laranja para se ver de que rede cada um é
+    return _pontos_da_rede(pontos, coluna, legenda, unidade, casas, COR_DO_CEMADEN, "Pluviômetro do CEMADEN")
+
+
+def pontos_da_ana(pontos: pd.DataFrame, coluna: str, legenda: str, unidade: str, casas: int) -> pd.DataFrame:
+    # As telemétricas da ANA no mapa da chuva, como as do CEMADEN, em roxo
+    return _pontos_da_rede(pontos, coluna, legenda, unidade, casas, COR_DA_ANA, "Telemétrica da ANA")
+
+
+def _pontos_da_rede(pontos: pd.DataFrame, coluna: str, legenda: str, unidade: str, casas: int, cor: list[int],
+                    rede: str) -> pd.DataFrame:
     tabela = pontos_de_valores(pontos, coluna, legenda, unidade, casas)
     if tabela.empty:
         return tabela
-    tabela["cor"] = [[*COR_DO_CEMADEN, 235]] * len(tabela)
-    tabela["detalhe"] = tabela["detalhe"] + QUEBRA + "Pluviômetro do CEMADEN"
+    tabela["cor"] = [[*cor, 235]] * len(tabela)
+    tabela["detalhe"] = tabela["detalhe"] + QUEBRA + rede
     return tabela
+
+
+# Os contornos vão inteiros ao navegador a cada quadro, e no play do mapa de camadas eram ~10 dos ~12 MB
+# do deck (04/12/2026). Com 4 casas decimais (~11 m), sem a altitude zero que o shapefile dos
+# municípios traz e com o estado simplificado a ~30 m (de 18,9 mil para 8 mil vértices; os municípios
+# já vêm simplificados a ~100 m de shp/), e o JSON compacto de camadas.Deck, ficam em ~1,1 MB
+CASAS_DOS_CONTORNOS = 4
+TOLERANCIA_DO_ESTADO = 0.0003
+
+
+def leve(contornos: gpd.GeoSeries, tolerancia: float = 0.0) -> gpd.GeoSeries:
+    geometrias = shapely.force_2d(np.asarray(contornos))
+    if tolerancia:
+        geometrias = shapely.simplify(geometrias, tolerancia, preserve_topology=True)
+    return gpd.GeoSeries(shapely.transform(geometrias, lambda xy: np.round(xy, CASAS_DOS_CONTORNOS)),
+                         index=contornos.index, crs=contornos.crs)
+
+
+def estado(base) -> dict:
+    return gpd.GeoDataFrame(geometry=leve(base.uf.geometry, TOLERANCIA_DO_ESTADO)).__geo_interface__
 
 
 def municipios(base) -> dict:
     # Os limites, com o nome no balão (os mesmos campos do balão das estações)
-    tabela = base.municipios[[COLUNA_DO_MUNICIPIO, "geometry"]].rename(columns={COLUNA_DO_MUNICIPIO: "titulo"})
-    return tabela.assign(detalhe="Município").__geo_interface__
+    return gpd.GeoDataFrame({"titulo": base.municipios[COLUNA_DO_MUNICIPIO], "detalhe": "Município"},
+                            geometry=leve(base.municipios.geometry)).__geo_interface__
 
 
 RUMOS = ["N", "NE", "L", "SE", "S", "SO", "O", "NO"]

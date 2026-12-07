@@ -10,6 +10,7 @@ import base64
 import io
 import math
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -22,6 +23,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import pydeck as pdk
+import shapely
 import streamlit as st
 from streamlit.delta_generator import DeltaGenerator
 from matplotlib import colormaps
@@ -39,12 +41,13 @@ from app import interativo
 from app import previsao
 from app import qualidade
 from app import raios
+from app import rios
 from app import referencia
 from app import risco
 from app import servicos
 from app import superficie
 from app import variaveis
-from modulos import arcgis, calculos, config, fonte, geotiff, gpkg, mapas, openmeteo, retiradas
+from modulos import arcgis, calculos, config, fonte, geotiff, gpkg, mapas, openmeteo, paletas, retiradas
 from modulos.produtos import risco_fogo
 
 # A API manda o vento em m/s; os produtos trabalham em km/h, e aqui seguimos a mesma unidade
@@ -113,7 +116,7 @@ PONTOS_NO_RELEVO = "pontos_no_relevo"     # a grade que responde ao mouse no 3D 
 # O imóvel do CAR: magenta não se confunde com o azul da chuva, com as cores do risco nem com o
 # vermelho e o ciano da célula clicada
 COR_DO_IMOVEL = [255, 0, 255]
-ACIMA_DO_BLOCO = 1500           # metros: no 3D, o topo das células do imóvel fica à vista
+ACIMA_DO_BLOCO = 1500           # metros: no 3D, o contorno do imóvel fica acima dos blocos
 LADO_MINIMO_DO_IMOVEL = 0.15    # graus: um imóvel pequeno (ou um ponto) abre com as células em volta
 FOLGA_DO_IMOVEL = 2.5
 ZOOM_DO_IMOVEL_EM_3D = 7.0
@@ -241,7 +244,71 @@ def carregar_chuva_cemaden(inicio: datetime, fim: datetime, uf: str) -> pd.DataF
         coletados = fonte.chuva_cemaden(estacoes_do_cemaden(uf), inicio, fim, fuso)
     except fonte.ErroFonte:
         coletados = []
-    return coleta.juntar_cemaden(coletados, inicio, fim, fuso)
+    return coleta.juntar_pluviometros(coletados, inicio, fim, fuso)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _cadastro_ana() -> pd.DataFrame:
+    return fonte.estacoes_ana()
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _ana_sem_pluviometro() -> set[str]:
+    return fonte.ana_sem_pluviometro()
+
+
+def _cadastro_da_chuva_ana(uf: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    # O cadastro da ANA para a chuva, e à parte as réguas sem pluviômetro (config.ANA_SEM_PLUVIOMETRO_DIAS)
+    vazio = pd.DataFrame(columns=fonte.COLUNAS_ESTACOES_ANA)
+    if uf != config.UF:
+        return vazio, vazio
+    try:
+        cadastro, sem = _cadastro_ana(), _ana_sem_pluviometro()
+    except fonte.ErroFonte:
+        return vazio, vazio
+    sem_pluviometro = cadastro["CD_ESTACAO"].isin(sem)
+    return cadastro[~sem_pluviometro].reset_index(drop=True), cadastro[sem_pluviometro].reset_index(drop=True)
+
+
+def estacoes_da_ana(uf: str) -> pd.DataFrame:
+    # As telemétricas da ANA dos mapas de chuva: as de MS e as dos vizinhos a até 100 km da divisa, que
+    # seguram a borda como as vizinhas do INMET. Só MS tem a faixa (o coletor é dele). Sem as réguas que
+    # nunca mediram chuva (ana_sem_pluviometro). A que fica junto de uma estação do INMET ou do CEMADEN
+    # entra também (pedido da equipe, 02/12/2026: em Porto Murtinho a do INMET está parada desde
+    # 09/10, e a da ANA era tirada por estar a 0,8 km dela): com o estado inteiro na tela, o agrupamento
+    # de 15 km mostra o maior valor, e aproximando aparece o de cada uma. Vazio com a fonte "apis" e
+    # com o banco fora do ar, como o CEMADEN
+    return _cadastro_da_chuva_ana(uf)[0]
+
+
+def ana_sem_pluviometro(uf: str) -> list[str]:
+    # Os nomes das réguas da ANA que ficam sempre fora dos mapas da chuva, para a gaveta das retiradas
+    return list(_cadastro_da_chuva_ana(uf)[1]["Estação"])
+
+
+# Como a do CEMADEN: o coletor da ANA grava a cada hora, aos 35 minutos
+@st.cache_data(ttl=600, show_spinner=False)
+def carregar_chuva_ana(inicio: datetime, fim: datetime, uf: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    # A chuva das telemétricas da ANA como a do CEMADEN, em duas tabelas: a das estações do estado,
+    # que entram no mapa como as do INMET, e a das vizinhas, que só seguram a borda
+    fuso = config.recorte_de(uf).fuso
+    try:
+        coletados = fonte.chuva_ana(estacoes_da_ana(uf), inicio, fim, fuso)
+    except fonte.ErroFonte:
+        coletados = []
+    do_estado = [(estacao, dados) for estacao, dados in coletados if estacao["SG_ESTADO"] == uf]
+    de_fora = [(estacao, dados) for estacao, dados in coletados if estacao["SG_ESTADO"] != uf]
+    return (coleta.juntar_pluviometros(do_estado, inicio, fim, fuso),
+            coleta.juntar_pluviometros(de_fora, inicio, fim, fuso))
+
+
+def juntas(*tabelas: pd.DataFrame) -> pd.DataFrame:
+    # As leituras de várias redes numa tabela só, pela coluna "Estação" (a coluna que uma rede não tem
+    # fica vazia nas linhas dela: o CEMADEN e a ANA só têm a chuva)
+    cheias = [tabela for tabela in tabelas if not tabela.empty]
+    if len(cheias) > 1:
+        return pd.concat(cheias, ignore_index=True)
+    return cheias[0] if cheias else tabelas[0]
 
 
 def grafico(dados) -> alt.Chart:
@@ -551,7 +618,9 @@ def retiradas_da_variavel(grandeza: str) -> set[str]:
 
 def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame,
                          vizinhas: pd.DataFrame, cadastro_cemaden: pd.DataFrame | None = None,
-                         automaticas: dict[str, str] | None = None, regra: str | None = None) -> None:
+                         automaticas: dict[str, str] | None = None, regra: str | None = None,
+                         cadastro_ana: pd.DataFrame | None = None, sem_pluviometro: list[str] | None = None,
+                         aviso: str | None = None) -> None:
     # A gaveta à direita dos mapas: uma lista de estações a retirar para cada variável na tela.
     # Flutua por cima da aba (ESTILO_DA_GAVETA) e abre e fecha sem refazer os mapas; fechada, mostra
     # quantas estações estão fora, para ninguém esquecer delas. `onde` separa as gavetas das abas,
@@ -560,12 +629,19 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
     # Nos mapas de chuva, os pluviômetros do CEMADEN (`cadastro_cemaden`) entram como as estações do
     # INMET e saem por esta mesma lista, depois das vizinhas. As que a regra da chuva tirou
     # (`automaticas`, com o motivo) vêm numa seção à parte, e a gaveta ganha o ⚠️ (pedido da equipe,
-    # 27/11/2026)
+    # 27/11/2026). As telemétricas da ANA (`cadastro_ana`) vêm por último, as do estado e depois as
+    # vizinhas, marcadas como as do INMET; as réguas sem pluviômetro (`sem_pluviometro`), fora sempre,
+    # só são citadas. `aviso` vem no alto, sem o ⚠️ (a janela em que a regra não roda)
     automaticas = automaticas or {}
     guardadas = st.session_state.setdefault("retiradas", {})
     de_fora = set(vizinhas["Estação"]) - set(estacoes["Estação"])
     do_cemaden = list(cadastro_cemaden["Estação"]) if cadastro_cemaden is not None else []
-    opcoes_de = {grandeza: list(estacoes["Estação"]) + sorted(de_fora) + (do_cemaden if grandeza == "Chuva" else [])
+    ana = cadastro_ana if cadastro_ana is not None else pd.DataFrame(columns=["Estação", "SG_ESTADO"])
+    da_ana_no_estado = ana["SG_ESTADO"] == _uf_das(estacoes)
+    da_ana = list(ana.loc[da_ana_no_estado, "Estação"]) + list(ana.loc[~da_ana_no_estado, "Estação"])
+    de_fora |= set(ana.loc[~da_ana_no_estado, "Estação"])
+    opcoes_de = {grandeza: list(estacoes["Estação"]) + sorted(set(vizinhas["Estação"]) - set(estacoes["Estação"]))
+                 + (do_cemaden + da_ana if grandeza == "Chuva" else [])
                  for grandeza in grandezas}
     fora = sum(nome in opcoes_de[grandeza] for grandeza in grandezas for nome in guardadas.get(grandeza, []))
     fora += len(set(automaticas) - set(guardadas.get("Chuva", [])))
@@ -574,9 +650,11 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
         st.html(ESTILO_DA_GAVETA)
         with st.expander(f"⚠️ {titulo}" if automaticas else titulo,
                          icon=":material/location_off:", key=f"expansor_retiradas_{onde}"):
+            if aviso:
+                st.caption(aviso)
             if automaticas:
                 st.markdown("**⚠️ Pela regra da chuva**")
-                st.markdown(lista_da_regra(automaticas, estacoes, vizinhas, cadastro_cemaden))
+                st.markdown(lista_da_regra(automaticas, estacoes, vizinhas, cadastro_cemaden, cadastro_ana))
                 st.caption(regra or REGRA_DA_CHUVA)
             for grandeza in grandezas:
                 opcoes = opcoes_de[grandeza]
@@ -592,34 +670,49 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
                        "ela sai do mapa, do ranking e da interpolação da variável, e continua nos gráficos "
                        "e nas tabelas. A lista vale para os mapas da variável em todas as abas e nos Mapas "
                        "interativos, enquanto o painel estiver aberto."
-                       + (" Os pluviômetros do CEMADEN entram nos mapas de chuva como as estações do INMET, e "
-                          "saem por esta mesma lista." if do_cemaden and "Chuva" in grandezas else ""))
+                       + (" Os pluviômetros do CEMADEN e as telemétricas da ANA entram nos mapas de chuva como as "
+                          "estações do INMET, e saem por esta mesma lista."
+                          if (do_cemaden or da_ana) and "Chuva" in grandezas else ""))
+            if sem_pluviometro and "Chuva" in grandezas:
+                st.caption(f"Fora sempre dos mapas de chuva, {len(sem_pluviometro)} réguas da ANA que nunca passaram de "
+                           f"0,0 mm em {config.ANA_SEM_PLUVIOMETRO_DIAS} dias ou mais de leitura (não têm pluviômetro): "
+                           + ", ".join(mapas.sem_a_rede(nome) for nome in sem_pluviometro) + ".")
+
+
+def _uf_das(estacoes: pd.DataFrame) -> str:
+    # O estado do painel, pelas estações dele
+    return estacoes["SG_ESTADO"].mode().iat[0] if not estacoes.empty else config.UF
 
 
 def lista_da_regra(automaticas: dict[str, str], estacoes: pd.DataFrame, vizinhas: pd.DataFrame,
-                   cadastro_cemaden: pd.DataFrame | None) -> str:
+                   cadastro_cemaden: pd.DataFrame | None, cadastro_ana: pd.DataFrame | None = None) -> str:
     # As que a regra da chuva tirou, por estado (o do painel primeiro) e, em cada um, por rede (pedido
-    # de 30/11/2026). No grupo do CEMADEN, o nome sai sem o "CEMADEN · " da frente
+    # de 30/11/2026). Nos grupos do CEMADEN e da ANA, o nome sai sem a sigla da frente
     cemaden = cadastro_cemaden if cadastro_cemaden is not None else estacoes.iloc[0:0]
-    cadastro = pd.concat([estacoes.assign(rede="INMET"), vizinhas.assign(rede="INMET"), cemaden.assign(rede="CEMADEN")],
-                         ignore_index=True)
-    uf = estacoes["SG_ESTADO"].mode().iat[0] if not estacoes.empty else config.UF
+    ana = cadastro_ana if cadastro_ana is not None else estacoes.iloc[0:0]
+    cadastro = pd.concat([estacoes.assign(rede="INMET"), vizinhas.assign(rede="INMET"), cemaden.assign(rede="CEMADEN"),
+                          ana.assign(rede="ANA")], ignore_index=True)
     blocos = []
-    for estado, redes in chuva_calc.por_estado_e_rede(automaticas, cadastro, uf):
+    for estado, redes in chuva_calc.por_estado_e_rede(automaticas, cadastro, _uf_das(estacoes)):
         nome = f"{config.ESTADOS[estado][0]} ({estado})" if estado in config.ESTADOS else "Outras"
         linhas = [f"**{nome}** · {sum(len(lista) for _, lista in redes)}", ""]
         for rede, lista in redes:
             linhas.append(f"- {rede}")
-            linhas += [f"  - {estacao.removeprefix(fonte.PREFIXO_CEMADEN)}: {motivo}" for estacao, motivo in lista]
+            linhas += [f"  - {mapas.sem_a_rede(estacao)}: {motivo}" for estacao, motivo in lista]
         blocos.append("\n".join(linhas))
     return "\n\n".join(blocos)
 
 
-REGRA_DA_CHUVA = (f"Nas janelas de 96 h e mensal, sai sozinha do mapa e da interpolação da chuva a estação que "
+REGRA_DA_CHUVA = (f"Nas janelas de 96 h, mensal e do período, sai sozinha do mapa e da interpolação da chuva a "
+                  f"estação que "
                   f"mandou leitura em menos de {chuva_calc.FRACAO_MINIMA:.0%} das horas (o zero conta como leitura), "
                   f"ou que somou 0,0 mm enquanto pelo menos {'/'.join(map(str, chuva_calc.VIZINHAS_COM_CHUVA))} das "
                   f"vizinhas a até {chuva_calc.RAIO_DAS_VIZINHAS_KM:.0f} km mediram "
                   f"{chuva_calc.CHUVA_DAS_VIZINHAS_MM:.0f} mm ou mais. Ela continua nas barras e nos gráficos.")
+# Na gaveta da página Chuva, nas outras janelas, para ninguém procurar a seção da regra (pedido da
+# equipe, 02/12/2026)
+SEM_A_REGRA_DA_CHUVA = ("A regra da chuva, que tira sozinha a estação com falha, só roda nas janelas de 96 h, "
+                        "mensal e do período.")
 
 
 REGRA_DA_CHUVA_NO_CICOE = (f"Nas janelas de 96 h e 30 dias, sai sozinha da chuva do mapa e da ficha dos relatos a "
@@ -638,11 +731,16 @@ def nota_das_retiradas(fora: set[str], automaticas: dict[str, str] | None = None
             + (f" ⚠️ Fora pela regra da chuva: {', '.join(sorted(automaticas))}." if automaticas else ""))
 
 
-def coordenadas_da_chuva(uf: str) -> pd.DataFrame:
-    # Onde fica cada estação dos mapas de chuva (as do estado, as vizinhas e o CEMADEN), para a regra
-    cadastro = pd.concat([carregar_estacoes(uf), estacoes_vizinhas(uf, avisar=False), estacoes_do_cemaden(uf)],
-                         ignore_index=True)
-    return (cadastro.rename(columns={"VL_LATITUDE": "Latitude", "VL_LONGITUDE": "Longitude"})
+def cadastro_dos_mapas(uf: str) -> pd.DataFrame:
+    # Todas as estações que um mapa pode ter, nas colunas do INMET: as do estado, as vizinhas, o CEMADEN
+    # e a ANA (os nomes das duas redes começam pela sigla, e não se confundem com os do INMET)
+    return pd.concat([carregar_estacoes(uf), estacoes_vizinhas(uf, avisar=False), estacoes_do_cemaden(uf),
+                      estacoes_da_ana(uf)], ignore_index=True)
+
+
+def coordenadas_dos_mapas(uf: str) -> pd.DataFrame:
+    # Onde fica cada estação dos mapas, para a regra da chuva e para a série do ponto clicado
+    return (cadastro_dos_mapas(uf).rename(columns={"VL_LATITUDE": "Latitude", "VL_LONGITUDE": "Longitude"})
             [["Estação", "Longitude", "Latitude"]])
 
 
@@ -655,9 +753,7 @@ def sem_lista_de_estacoes(onde, uf: str) -> None:
 
 def _com_coordenadas(valores: pd.Series, nome_variavel: str, uf: str, extras: tuple[str, ...] = ()) -> pd.DataFrame:
     # `extras`: outras colunas do cadastro que vão junto (o código e o estado, para o GeoPackage)
-    cadastro = pd.concat([carregar_estacoes(uf), estacoes_vizinhas(uf, avisar=False), estacoes_do_cemaden(uf)],
-                         ignore_index=True)
-    coordenadas = (cadastro.set_index("Estação")[["VL_LATITUDE", "VL_LONGITUDE", *extras]]
+    coordenadas = (cadastro_dos_mapas(uf).set_index("Estação")[["VL_LATITUDE", "VL_LONGITUDE", *extras]]
                    .rename(columns={"VL_LATITUDE": "Latitude", "VL_LONGITUDE": "Longitude"}))
     return (coordenadas.join(valores.rename(nome_variavel), how="inner").reset_index()
             .dropna(subset=["Latitude", "Longitude", nome_variavel]))
@@ -861,10 +957,11 @@ def niveis_das_horas(grade):
 
 
 def estacoes_no_mapa(valores: pd.Series) -> str:
-    # Sob o mapa da tela: "23 estações", e quantas delas são do CEMADEN, com a citação que ele pede
+    # Sob o mapa da tela: "23 estações", e quantas delas são do CEMADEN e da ANA
     medidas = valores.dropna()
-    do_cemaden = len(fonte.do_cemaden(medidas.index))
-    return f"{len(medidas)} estações" + (f" ({do_cemaden} do CEMADEN)" if do_cemaden else "")
+    partes = [f"{quantas} {'da' if rede == 'ANA' else 'do'} {rede}" for rede in config.REDES_POR_PREFIXO.values()
+              if (quantas := sum(mapas.rede(nome) == rede for nome in medidas.index))]
+    return f"{len(medidas)} estações" + (f" ({' e '.join(partes)})" if partes else "")
 
 
 def nota_do_grupo(valores: pd.Series, nome: str, uf: str) -> str:
@@ -876,9 +973,10 @@ def nota_do_grupo(valores: pd.Series, nome: str, uf: str) -> str:
             f"({sem_ponto} ficaram sem ponto)." if sem_ponto else "")
 
 
-def credito_do_cemaden(valores: pd.Series) -> str:
-    # Sob o mapa da tela, quando ele tem estação do CEMADEN: o crédito com as três instituições
-    return f" Dados: {mapas.CREDITO_COM_CEMADEN}." if fonte.do_cemaden(valores.dropna().index) else ""
+def credito_das_redes(valores: pd.Series) -> str:
+    # Sob o mapa da tela, quando ele tem estação do CEMADEN ou da ANA: o crédito com as redes dele
+    credito = mapas.credito(valores.dropna().index)
+    return f" Dados: {credito}." if credito != mapas.CREDITO else ""
 
 
 def painel_do_mapa(produto: variaveis.Produto, valores: pd.Series, rotulo: str, subtitulo: str,
@@ -905,7 +1003,7 @@ def painel_do_mapa(produto: variaveis.Produto, valores: pd.Series, rotulo: str, 
     # A regra do produto vai junto, para ninguém precisar adivinhar que conta é aquela
     casas = produto.decimais
     st.caption(f"{valores.min():.{casas}f} a {valores.max():.{casas}f} {produto.unidade} · "
-               f"{estacoes_no_mapa(valores)} · {produto.regra}.{credito_do_cemaden(valores)}"
+               f"{estacoes_no_mapa(valores)} · {produto.regra}.{credito_das_redes(valores)}"
                + (nota_do_grupo(valores, produto.nome, uf) if chuva else ""))
     arquivo = produto.nome.lower().replace("/", "").replace(" ", "_")
     menu = menu_de_baixar(f"mapa_{produto.nome}")
@@ -1003,7 +1101,7 @@ def painel_da_chuva(rotulo: str, valores: pd.Series, janela: str, subtitulo: str
         st.info(f"Nenhuma estação mediu chuva em {janela}.")
         return
 
-    png = mapa_do_instante(valores, legenda, "mm", "Blues", 1, janela, rotulos, uf,
+    png = mapa_do_instante(valores, legenda, "mm", paletas.CHUVA, 1, janela, rotulos, uf,
                            niveis, apoio=apoio, agrupar=True)
     if png is None:
         st.warning(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram chuva em {janela}.")
@@ -1011,9 +1109,9 @@ def painel_da_chuva(rotulo: str, valores: pd.Series, janela: str, subtitulo: str
 
     st.image(png, width="stretch")
     if niveis is not None:
-        st.image(barra_de_escala("Blues", tuple(niveis), "mm"), width="stretch")
+        st.image(barra_de_escala(paletas.CHUVA, tuple(niveis), "mm"), width="stretch")
     st.caption(f"{valores.min():.1f} a {valores.max():.1f} mm · {estacoes_no_mapa(valores)} · "
-               f"soma das horas de {janela}.{credito_do_cemaden(valores)}"
+               f"soma das horas de {janela}.{credito_das_redes(valores)}"
                + nota_do_grupo(valores, legenda, uf))
     arquivo = carimbo if rotulo == chuva_calc.PERIODO else rotulo.replace(" ", "")
     nome = boletim.nome_da_chuva(rotulo)
@@ -1021,7 +1119,7 @@ def painel_da_chuva(rotulo: str, valores: pd.Series, janela: str, subtitulo: str
         botao_do_png(png, f"baixar_chuva_{rotulo}", f"Mapa_chuva_{arquivo}.png")
         botao_do_boletim(f"chuva_{rotulo}",
                          boletim.nome_do_arquivo(nome, uf, carimbo),
-                         desenho_do_boletim(valores, nome, "Chuva", "mm", "Blues", 1, subtitulo, uf, niveis,
+                         desenho_do_boletim(valores, nome, "Chuva", "mm", paletas.CHUVA, 1, subtitulo, uf, niveis,
                                             apoio=apoio))
         botoes_do_sig(f"chuva_{rotulo}", boletim.nome_do_arquivo(nome, uf, carimbo), valores, apoio,
                       legenda, "mm", 1, uf, subtitulo)
@@ -1666,19 +1764,12 @@ def janela_do_periodo(intervalo: tuple, recorte: config.Recorte) -> tuple[dateti
 @st.cache_resource(show_spinner=False, max_entries=ESTADOS_NA_MEMORIA)
 def contornos_interativos(uf: str) -> tuple[dict, dict]:
     base = base_cartografica(uf)
-    return base.uf.__geo_interface__, interativo.municipios(base)
+    return interativo.estado(base), interativo.municipios(base)
 
 
 @st.cache_resource(show_spinner=False, max_entries=ESTADOS_NA_MEMORIA)
 def grade_do_ponto(uf: str) -> interativo.GradeDoPonto:
     return interativo.grade_do_ponto(base_cartografica(uf))
-
-
-def coordenadas_das_estacoes(uf: str) -> pd.DataFrame:
-    cadastro = pd.concat([carregar_estacoes(uf), estacoes_vizinhas(uf, avisar=False), estacoes_do_cemaden(uf)],
-                         ignore_index=True)
-    return (cadastro.rename(columns={"VL_LATITUDE": "Latitude", "VL_LONGITUDE": "Longitude"})
-            [["Estação", "Longitude", "Latitude"]])
 
 
 @st.cache_data(show_spinner=False, max_entries=30)
@@ -1707,23 +1798,24 @@ def visao_do_imovel(imovel: car.Imovel, em_3d: bool) -> dict:
             "zoom": round(min(zoom, ZOOM_DO_IMOVEL_EM_3D) if em_3d else zoom, 1)}
 
 
-def camadas_do_imovel(imovel: car.Imovel, quadrados: pd.DataFrame, quadrado: str,
-                      em_3d: bool = False) -> list[pdk.Layer]:
-    # As células que o imóvel toca (`quadrados`, com Longitude, Latitude e a altura no 3D), em magenta
-    # translúcido, e o contorno dele com uma borda clara por baixo. Nada disso responde ao mouse
-    contorno = gpd.GeoDataFrame(geometry=[imovel.forma], crs="EPSG:4326").__geo_interface__
-    ponto = imovel.forma.geom_type == "Point"
+def camadas_do_imovel(imovel: car.Imovel, altura: float = 0.0) -> list[pdk.Layer]:
+    # O contorno do imóvel (ou o ponto) em magenta, com uma borda clara por baixo. As células da
+    # grade que ele toca fazem a conta do painel embaixo do mapa, mas não aparecem: os quadrados
+    # confundiam quem não conhece a grade (pedido de 02/12/2026). No 3D, o contorno sobe à `altura`,
+    # acima dos blocos, e fica sempre na frente. Nada disso responde ao mouse
+    # Vários imóveis juntos (car.juntos) vêm numa coleção: um desenho por imóvel
+    formas = list(imovel.forma.geoms) if imovel.forma.geom_type == "GeometryCollection" else [imovel.forma]
+    formas = [shapely.force_3d(forma, altura) for forma in formas] if altura else formas
+    contorno = gpd.GeoDataFrame(geometry=formas, crs="EPSG:4326").__geo_interface__
+    ponto = all(forma.geom_type in ("Point", "MultiPoint") for forma in formas)
+    na_frente = {"parameters": {"depthCompare": "always"}} if altura else {}
     return [
-        pdk.Layer("PolygonLayer", data=quadrados, id="celulas_do_imovel", get_polygon=quadrado, filled=True,
-                  stroked=True, extruded=em_3d, wireframe=em_3d, get_elevation="altura",
-                  get_fill_color=[*COR_DO_IMOVEL, 70], get_line_color=[*COR_DO_IMOVEL, 230], line_width_min_pixels=1.5,
-                  pickable=False),
         pdk.Layer("GeoJsonLayer", data=contorno, id="imovel_borda", stroked=True, filled=ponto,
                   get_fill_color=[*COR_DO_IMOVEL, 255], get_line_color=[255, 255, 255, 230],
-                  line_width_min_pixels=4, point_radius_min_pixels=7, pickable=False),
+                  line_width_min_pixels=4, point_radius_min_pixels=7, pickable=False, **na_frente),
         pdk.Layer("GeoJsonLayer", data=contorno, id="imovel", stroked=True, filled=False,
                   get_line_color=[*COR_DO_IMOVEL, 255], line_width_min_pixels=2, point_radius_min_pixels=7,
-                  pickable=False),
+                  pickable=False, **na_frente),
     ]
 
 
@@ -1731,11 +1823,12 @@ def mapa_interativo(imagem: str | None, pontos: pd.DataFrame, uf: str, escritos:
                     celulas: pd.DataFrame | None = None,
                     escolhido: list[int] = interativo.COR_DO_PONTO_ESCOLHIDO,
                     relevo: pd.DataFrame | None = None, imovel: car.Imovel | None = None,
-                    cemaden: pd.DataFrame | None = None) -> pdk.Deck:
+                    cemaden: pd.DataFrame | None = None, ana: pd.DataFrame | None = None) -> pdk.Deck:
     # Com o relevo (o 3D, de interativo.relevo ou relevo_de_classes), os blocos tomam o lugar da
     # imagem, e as estações sobem à altura que vem na coluna "altura" dos pontos. Com o imóvel do
     # CAR, o mapa abre nele, com o contorno e as células que ele toca. `cemaden` são os pluviômetros
-    # do CEMADEN no mapa da chuva (interativo.pontos_do_cemaden), numa camada própria
+    # do CEMADEN no mapa da chuva (interativo.pontos_do_cemaden), numa camada própria, e `ana` as
+    # telemétricas da ANA (interativo.pontos_da_ana), em outra
     recorte = config.recorte_de(uf)
     estado, municipios = contornos_interativos(uf)
     com_celulas = celulas is not None and not celulas.empty
@@ -1775,24 +1868,25 @@ def mapa_interativo(imagem: str | None, pontos: pd.DataFrame, uf: str, escritos:
             "PolygonLayer", data=celulas[interativo.COLUNAS_DA_CAMADA], id="pontos", filled=True,
             stroked=False, get_fill_color=[*escolhido, 2], opacity=0.5, pickable=True, get_polygon=quadrado))
     if imovel is not None and com_celulas:
-        # O imóvel do CAR: as células que ele toca em magenta translúcido (no 3D, um pouco acima dos
-        # blocos, para o topo delas aparecer) e o contorno dele com uma borda clara por baixo. Nada
-        # disso responde ao mouse: o balão continua sendo o da célula. Translúcidas, as células não
-        # mudam quando o Streamlit apaga as camadas no clique (ele só baixa o que passa de 40%)
-        dele = celulas["celula"].isin(celulas_do_imovel(imovel, imovel.chave, uf)).to_numpy()
-        quadrados = celulas.loc[dele, ["Longitude", "Latitude"]].assign(
-            altura=relevo["altura"].to_numpy()[dele] + ACIMA_DO_BLOCO if em_3d else 0.0)
-        pilha += camadas_do_imovel(imovel, quadrados, quadrado, em_3d)
+        # O contorno do imóvel do CAR (veja camadas_do_imovel); no 3D, acima do bloco mais alto das
+        # células que ele toca. O balão continua sendo o da célula
+        altura = 0.0
+        if em_3d:
+            dele = celulas["celula"].isin(celulas_do_imovel(imovel, imovel.chave, uf)).to_numpy()
+            altura = (float(relevo["altura"].to_numpy()[dele].max()) if dele.any() else 0.0) + ACIMA_DO_BLOCO
+        pilha += camadas_do_imovel(imovel, altura)
     # No 3D, as estações e os números ficam no alto e sempre na frente: no chão, sumiriam dentro dos blocos
     posicao, na_frente = ((["Longitude", "Latitude", "altura"], {"parameters": {"depthCompare": "always"}})
                           if em_3d and "altura" in pontos else (["Longitude", "Latitude"], {}))
     pilha.append(camadas.estacoes(pontos, posicao, **na_frente))
-    com_cemaden = cemaden is not None and not cemaden.empty
-    if com_cemaden:
-        pilha.append(camadas.pluviometros(cemaden, posicao, **na_frente))
+    redes = [(tabela, id, cor) for tabela, id, cor in ((cemaden, "cemaden", interativo.COR_DO_CEMADEN),
+                                                       (ana, "ana", interativo.COR_DA_ANA))
+             if tabela is not None and not tabela.empty]
+    for tabela, id, cor in redes:
+        pilha.append(camadas.pluviometros(tabela, posicao, id=id, cor=cor, **na_frente))
     if escritos:
         # Na chuva, com a coluna "maior_do_grupo" (veja com_o_maior_do_grupo)
-        escritas = pd.concat([pontos, cemaden], ignore_index=True) if com_cemaden else pontos
+        escritas = pd.concat([pontos, *(tabela for tabela, _, _ in redes)], ignore_index=True) if redes else pontos
         pilha += camadas.rotulos_dos_valores(escritas, posicao, **na_frente)
     if "angulo" in pontos:
         # As setas do vento, ao lado de cada estação
@@ -1989,7 +2083,9 @@ def mapa_navegavel_da_variavel(produto: variaveis.Produto, modo: str, momento, r
     # A série do ponto e a do imóvel são o IDW refeito a cada instante: sem as retiradas, como o mapa
     do_mapa = retiradas.retirar(pd.concat([leituras, apoio], ignore_index=True), fora)
     if imovel is not None:
-        painel_do_imovel(produto, celulas, imovel, do_mapa, uf, modo_serie, marca)
+        paineis_dos_imoveis(imovel, celulas, uf, produto.nome, na_tabela(produto.decimais, produto.unidade),
+                            lambda escolhido: painel_do_imovel(produto, celulas, escolhido, do_mapa, uf, modo_serie,
+                                                               marca), "imovel_do_grafico_variavel")
     objetos = evento.selection.get("objects", {}) if evento is not None else {}
     if objetos.get("estacoes"):
         st.session_state["escolha_mapa_interativo"] = ("estacao", objetos["estacoes"][0]["titulo"])
@@ -2066,7 +2162,7 @@ def painel_do_ponto(produto: variaveis.Produto, celulas: pd.DataFrame, celula: i
     if modo_serie not in produto.modos:
         st.info(f"{produto.nome} só existe para o período inteiro: não há série dia a dia.")
         return
-    serie = interativo.serie_do_ponto(produto, leituras, coordenadas_das_estacoes(uf), lon, lat, modo_serie,
+    serie = interativo.serie_do_ponto(produto, leituras, coordenadas_dos_mapas(uf), lon, lat, modo_serie,
                                       grade_do_ponto(uf).centro)
     if serie.empty:
         st.info(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram {produto.nome.lower()} no período.")
@@ -2118,7 +2214,7 @@ def painel_da_chuva_no_ponto(celulas: pd.DataFrame, celula: int, leituras: pd.Da
     ponto, lon, lat = clicado
     valor = f"{ponto['valor']:.1f}".replace(".", ",")
     cabecalho_do_ponto(ponto, lon, lat, f"**{legenda} interpolada, {quando}:** {valor} mm")
-    serie = interativo.serie_da_chuva_no_ponto(leituras, coordenadas_das_estacoes(uf), lon, lat, de, ate, por_dia,
+    serie = interativo.serie_da_chuva_no_ponto(leituras, coordenadas_dos_mapas(uf), lon, lat, de, ate, por_dia,
                                                grade_do_ponto(uf).centro)
     if serie.empty:
         st.info(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram a chuva nessa janela.")
@@ -2134,6 +2230,43 @@ def painel_da_chuva_no_ponto(celulas: pd.DataFrame, celula: int, leituras: pd.Da
 # O imóvel do CAR (ou o ponto informado) na barra lateral: nos três mapas, o painel dele abre
 # embaixo do mapa, com as células que ele toca. Nas variáveis e na chuva, a média das células;
 # no risco, o pior nível delas
+def na_tabela(decimais: int, unidade: str) -> Callable[[pd.DataFrame], str]:
+    return lambda dele: car.resumo_curto(dele["valor"], decimais, unidade)
+
+
+def risco_na_tabela(dele: pd.DataFrame) -> str:
+    pior = int(dele["nivel"].max())
+    return f"{config.ROTULOS_RISCO[pior]} ({pior} de 3)"
+
+
+def horas_na_tabela(dele: pd.DataFrame) -> str:
+    return f"{int(dele['valor'].max())} h"
+
+
+def paineis_dos_imoveis(imovel: car.Imovel, celulas: pd.DataFrame, uf: str, nome_do_valor: str,
+                        valor: Callable[[pd.DataFrame], str], painel: Callable[[car.Imovel], None], chave: str,
+                        com_grafico: bool = True) -> None:
+    # Um imóvel (ou o ponto): o painel dele. Vários (car.juntos): uma tabela com o valor de cada um no
+    # mapa e, embaixo, o painel do que for escolhido na lista (no mapa de camadas, sem gráfico)
+    if not imovel.partes:
+        painel(imovel)
+        return
+    linhas = []
+    for parte in imovel.partes:
+        dele = celulas[celulas["celula"].isin(celulas_do_imovel(parte, parte.chave, uf))]
+        linhas.append({"Imóvel": parte.titulo, "Município": parte.municipio, "Área": parte.detalhe,
+                       nome_do_valor: valor(dele) if not dele.empty else f"fora de {uf}"})
+    st.subheader(f"{len(imovel.partes)} imóveis")
+    st.dataframe(pd.DataFrame(linhas), hide_index=True, width="stretch")
+    st.caption("O valor de cada imóvel no mapa: nas células da grade que ele toca, a média e, entre parênteses, a "
+               "faixa (no risco, o pior nível)." + (" O gráfico vai embaixo, do imóvel escolhido na lista." if com_grafico
+                                                  else ""))
+    posicao = st.selectbox("Gráfico do imóvel" if com_grafico else "Imóvel em detalhe", range(len(imovel.partes)),
+                           key=f"{chave}_{imovel.chave}",
+                           format_func=lambda indice: imovel.partes[indice].titulo)
+    painel(imovel.partes[posicao])
+
+
 def celulas_dele(celulas: pd.DataFrame, imovel: car.Imovel, uf: str) -> pd.DataFrame | None:
     dele = celulas[celulas["celula"].isin(celulas_do_imovel(imovel, imovel.chave, uf))]
     if dele.empty:
@@ -2166,8 +2299,7 @@ def cabecalho_do_imovel(imovel: car.Imovel, dele: pd.DataFrame, linha_do_valor: 
     # Na previsão a célula não sai das estações, e a mais próxima não entra
     estacao = (f" Estação mais próxima {de_onde}: **{perto['mais_proxima']}**, a {perto['km']:.0f} km."
                if "mais_proxima" in perto else "")
-    st.caption(" · ".join(parte for parte in (imovel.detalhe, quantas) if parte)
-               + f", em magenta no mapa.{estacao} {conta}")
+    st.caption(" · ".join(parte for parte in (imovel.detalhe, quantas) if parte) + f".{estacao} {conta}")
 
 
 def painel_do_imovel(produto: variaveis.Produto, celulas: pd.DataFrame, imovel: car.Imovel, leituras: pd.DataFrame,
@@ -2184,7 +2316,7 @@ def painel_do_imovel(produto: variaveis.Produto, celulas: pd.DataFrame, imovel: 
         st.info(f"{produto.nome} só existe para o período inteiro: não há série dia a dia.")
         return
     lons, lats = coordenadas_das_celulas(dele, uf)
-    serie = interativo.serie_do_ponto(produto, leituras, coordenadas_das_estacoes(uf), lons, lats, modo_serie,
+    serie = interativo.serie_do_ponto(produto, leituras, coordenadas_dos_mapas(uf), lons, lats, modo_serie,
                                       grade_do_ponto(uf).centro)
     if serie.empty:
         st.info(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram {produto.nome.lower()} no período.")
@@ -2204,7 +2336,7 @@ def painel_da_chuva_no_imovel(celulas: pd.DataFrame, imovel: car.Imovel, leitura
     cabecalho_do_imovel(imovel, dele, f"**{legenda} {imovel.onde}, {quando}:** {car.resumo(dele['valor'], 1, 'mm')}",
                         uf, conta="Cada célula leva o IDW das estações, o mesmo que pinta o mapa.")
     lons, lats = coordenadas_das_celulas(dele, uf)
-    serie = interativo.serie_da_chuva_no_ponto(leituras, coordenadas_das_estacoes(uf), lons, lats, de, ate, por_dia,
+    serie = interativo.serie_da_chuva_no_ponto(leituras, coordenadas_dos_mapas(uf), lons, lats, de, ate, por_dia,
                                                grade_do_ponto(uf).centro)
     if serie.empty:
         st.info(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram a chuva nessa janela.")
@@ -2270,13 +2402,15 @@ def camadas_do_car(arquivos: tuple[tuple[str, bytes], ...]) -> tuple[dict[str, t
 
 
 def imovel_da_barra() -> car.Imovel | None:
-    # Na barra lateral: as coordenadas de um ponto ou os arquivos do imóvel (um imóvel por vez), com
-    # o tipo de cada arquivo reconhecido pelo conteúdo. O arquivo fica só na memória: não é gravado
-    entrada = st.radio("Imóvel do CAR", ["Nenhum", "Coordenadas", "Arquivos"], horizontal=True,
+    # Na barra lateral: as coordenadas de um ponto ou os arquivos do imóvel (um ou vários imóveis do
+    # mesmo arquivo, car.juntos), com o tipo de cada arquivo reconhecido pelo conteúdo. O arquivo fica
+    # só na memória: não é gravado
+    # O nome na barra é "Geolocalização" (pedido de 02/12/2026), para o ponto e para o imóvel do CAR
+    entrada = st.radio("Geolocalização", ["Nenhum", "Coordenadas", "Arquivos"], horizontal=True,
                        key="imovel_entrada",
-                       help="Para ver as condições num imóvel: nos três mapas aparecem o contorno dele e as células "
-                            "da grade que ele toca, e o painel do imóvel abre embaixo do mapa. O arquivo fica só "
-                            "na memória: não é gravado.")
+                       help="Para ver as condições num ponto ou num imóvel do CAR: nos mapas aparece o ponto ou o "
+                            "contorno do imóvel, e o painel dele abre embaixo do mapa. O arquivo fica só na "
+                            "memória: não é gravado.")
     imovel = None
     if entrada == "Arquivos":
         # Sem filtro de extensão: o tipo sai do conteúdo, e o que não for mapa fica de fora com aviso
@@ -2306,10 +2440,15 @@ def imovel_da_barra() -> car.Imovel | None:
                         help="Uma por arquivo (o GeoPackage e o KML podem ter várias), com o tipo reconhecido entre "
                              "parênteses. Do SICAR, a da área do imóvel vem primeiro.")
                 tabela, rotulos = lidas[camada]
-                posicao = 0 if len(tabela) == 1 else st.selectbox(
-                    f"Imóvel ({len(tabela)} no arquivo)", range(len(tabela)), format_func=rotulos.__getitem__,
-                    key=f"imovel_escolhido_{camada}", help="Digite parte do código do CAR para procurar.")
-                imovel = car.imovel_da_linha(tabela, posicao)
+                # Um ou vários de uma vez (pedido de 02/12/2026): o mapa mostra todos, e embaixo dele vai
+                # uma tabela com o valor de cada um e o gráfico do que for escolhido
+                posicoes = [0] if len(tabela) == 1 else st.multiselect(
+                    f"Imóveis ({len(tabela)} no arquivo)", range(len(tabela)), default=[0],
+                    format_func=rotulos.__getitem__, key=f"imoveis_escolhidos_{camada}",
+                    placeholder="Escolha um ou mais imóveis",
+                    help="Um ou mais. Digite parte do código do CAR para procurar. Com vários, o mapa mostra todos, "
+                         "e embaixo dele vai uma tabela com o valor de cada um e o gráfico do que for escolhido.")
+                imovel = car.juntos([car.imovel_da_linha(tabela, posicao) for posicao in posicoes])
     elif entrada == "Coordenadas":
         texto = st.text_input("Latitude e longitude", key="imovel_coordenadas", placeholder="-20.4697, -54.6201",
                               help="A latitude primeiro, como sai do Google Maps, com ponto ou vírgula decimal; ou "
@@ -2335,29 +2474,39 @@ def chave_do_mapa(nome: str, em_3d: bool = False, imovel: car.Imovel | None = No
     return nome + ("_3d" if em_3d else "") + (f"_{imovel.chave}" if imovel is not None else "")
 
 
-def com_o_maior_do_grupo(pontos: pd.DataFrame, do_inmet: pd.Series, pontos_cemaden: pd.DataFrame,
-                         valores_cemaden: pd.Series) -> tuple[pd.DataFrame, pd.DataFrame]:
+def com_o_maior_do_grupo(*pares: tuple[pd.DataFrame, pd.Series]) -> list[pd.DataFrame]:
     # Pedido da equipe (24/11/2026): com o estado inteiro na tela, o agrupamento de 15 km do boletim
-    # (mapas.o_maior_de_cada_grupo, as duas redes juntas); aproximando, o número de cada estação.
-    # camadas.rotulos_dos_valores escreve em metros o de quem não é o maior do grupo
+    # (mapas.o_maior_de_cada_grupo, as redes juntas); aproximando, o número de cada estação.
+    # camadas.rotulos_dos_valores escreve em metros o de quem não é o maior do grupo. `pares`: os
+    # pontos de cada rede e a série dos valores, pelo nome da estação
     juntos = pd.concat(
         [tabela[["Longitude", "Latitude"]].assign(valor=tabela["Estação"].map(serie).to_numpy(dtype=float))
-         for tabela, serie in ((pontos, do_inmet), (pontos_cemaden, valores_cemaden))], ignore_index=True)
+         for tabela, serie in pares], ignore_index=True)
     maior = juntos.index.isin(mapas.o_maior_de_cada_grupo(juntos, "valor", config.AGRUPAR_CHUVA_KM).index)
-    return (pontos.assign(maior_do_grupo=maior[:len(pontos)]),
-            pontos_cemaden.assign(maior_do_grupo=maior[len(pontos):]))
+    marcados, comeco = [], 0
+    for tabela, _ in pares:
+        marcados.append(tabela.assign(maior_do_grupo=maior[comeco:comeco + len(tabela)]))
+        comeco += len(tabela)
+    return marcados
+
+
+def da_rede(valores: pd.Series, rede: str) -> pd.Series:
+    # Só as estações de uma rede ("INMET", "CEMADEN", "ANA"), pelo começo do nome
+    return valores[[mapas.rede(nome) == rede for nome in valores.index]]
 
 
 def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_inmet: pd.Series,
-                            valores_apoio: pd.Series, valores_cemaden: pd.Series, niveis, escritos: bool,
+                            valores_apoio: pd.Series, valores_das_redes: pd.Series, niveis, escritos: bool,
                             em_3d: bool, quando: str, legenda: str, nome_do_arquivo: str, carimbo: str,
                             quando_no_arquivo: str, serie_de, serie_ate, acumulado: bool, leituras: pd.DataFrame,
-                            apoio: pd.DataFrame, do_cemaden: pd.DataFrame, cadastro_cemaden: pd.DataFrame,
+                            apoio: pd.DataFrame, das_redes: pd.DataFrame, cadastro_das_redes: pd.DataFrame,
                             estacoes: pd.DataFrame, fora: set[str], uf: str, imovel: car.Imovel | None = None,
                             automaticas: dict[str, str] | None = None) -> None:
     # A vista navegável da página Chuva: a superfície (ou o relevo) da janela escolhida, com os
-    # pluviômetros do CEMADEN em laranja. O clique abre a chuva do ponto ou da estação embaixo. `fora`
-    # já traz as que a regra da chuva tirou (`automaticas`)
+    # pluviômetros do CEMADEN em laranja e as telemétricas da ANA em roxo. O clique abre a chuva do
+    # ponto ou da estação embaixo. `fora` já traz as que a regra da chuva tirou (`automaticas`). As
+    # outras redes do estado (o CEMADEN e a ANA) vêm juntas: `valores_das_redes`, as leituras delas
+    # (`das_redes`) e o cadastro (`cadastro_das_redes`); as vizinhas da ANA vêm em `apoio`, com as do INMET
     medidas = valores.dropna()
     if len(medidas) < config.MIN_ESTACOES_INTERPOLACAO:
         st.warning(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram a chuva em {quando}.")
@@ -2365,22 +2514,28 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
     niveis = tuple(niveis) if niveis is not None else None
     pontos = interativo.pontos_de_valores(_com_coordenadas(do_inmet, produto.nome, uf), produto.nome, legenda,
                                           produto.unidade, produto.decimais)
-    pontos_cemaden = interativo.pontos_do_cemaden(_com_coordenadas(valores_cemaden, produto.nome, uf), produto.nome,
-                                                  legenda, produto.unidade, produto.decimais)
+    pontos_cemaden, pontos_ana = (
+        nos_pontos(_com_coordenadas(da_rede(valores_das_redes, rede), produto.nome, uf), produto.nome, legenda,
+                   produto.unidade, produto.decimais)
+        for nos_pontos, rede in ((interativo.pontos_do_cemaden, "CEMADEN"), (interativo.pontos_da_ana, "ANA")))
     if escritos:
-        pontos, pontos_cemaden = com_o_maior_do_grupo(pontos, do_inmet, pontos_cemaden, valores_cemaden)
+        pontos, pontos_cemaden, pontos_ana = com_o_maior_do_grupo((pontos, do_inmet), (pontos_cemaden, valores_das_redes),
+                                                                  (pontos_ana, valores_das_redes))
     celulas = celulas_do_ponto(valores, valores_apoio, produto.nome, quando, uf, nome=legenda)
     por_unidade = None
     if em_3d:
         por_unidade = interativo.metros_por_unidade(niveis, medidas)
         imagem, relevo = None, interativo.relevo(celulas, produto.paleta, niveis, medidas, por_unidade)
-        pontos, pontos_cemaden = (tabela.assign(altura=tabela["Estação"].map(serie).fillna(0).to_numpy(dtype=float)
-                                                * por_unidade)
-                                  for tabela, serie in ((pontos, do_inmet), (pontos_cemaden, valores_cemaden)))
+        pontos, pontos_cemaden, pontos_ana = (
+            tabela.assign(altura=tabela["Estação"].map(valores).fillna(0).to_numpy(dtype=float) * por_unidade)
+            for tabela in (pontos, pontos_cemaden, pontos_ana))
     else:
         imagem, relevo = camada_superficie(valores, produto.nome, quando, uf, niveis, valores_apoio), None
+    redes_na_tela = " e ".join(texto for tabela, texto in ((pontos_cemaden, "em laranja, os pluviômetros do CEMADEN"),
+                                                           (pontos_ana, "em roxo, as telemétricas da ANA"))
+                               if not tabela.empty)
     evento = st.pydeck_chart(mapa_interativo(imagem, pontos, uf, escritos, celulas, relevo=relevo, imovel=imovel,
-                                             cemaden=pontos_cemaden),
+                                             cemaden=pontos_cemaden, ana=pontos_ana),
                              on_select="rerun", selection_mode="single-object",
                              key=chave_do_mapa("mapa_chuva_interativa", em_3d, imovel), height=ALTURA_MAPA)
     if niveis is not None:
@@ -2397,15 +2552,15 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
                + (f" No relevo, {interativo.ALTURA_DO_TETO / por_unidade:g} mm sobem 100 km; **arraste com o "
                   "botão direito** para inclinar e girar." if em_3d and por_unidade else "")
                + nota_das_retiradas(fora, automaticas)
-               + (" **Em laranja, os pluviômetros do CEMADEN**, que entram na superfície como as estações do "
-                  f"INMET. Dados: {mapas.CREDITO_COM_CEMADEN}." if not pontos_cemaden.empty else ""))
+               + (f" **{redes_na_tela[:1].upper()}{redes_na_tela[1:]}**, que entram na superfície como as estações "
+                  f"do INMET.{credito_das_redes(valores)}" if redes_na_tela else ""))
     with menu_de_baixar("interativo_chuva"):
         botoes_do_sig("interativo_chuva", boletim.nome_do_arquivo(nome_do_arquivo, uf, carimbo),
                       valores, valores_apoio, legenda, produto.unidade, produto.decimais, uf, quando_no_arquivo)
 
     objetos = evento.selection.get("objects", {}) if evento is not None else {}
     celula_clicada = objetos.get("pontos") or objetos.get(PONTOS_NO_RELEVO)
-    clicada = objetos.get("estacoes") or objetos.get("cemaden")
+    clicada = objetos.get("estacoes") or objetos.get("cemaden") or objetos.get("ana")
     if clicada:
         st.session_state["escolha_chuva_interativa"] = ("estacao", clicada[0]["titulo"])
     elif celula_clicada:
@@ -2413,17 +2568,19 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
     tipo, escolhida = st.session_state.get("escolha_chuva_interativa", (None, None))
     # Hora a hora até 4 dias; mais que isso, por dia, para as barras caberem
     por_dia = (serie_ate - serie_de) > timedelta(days=4)
-    # A chuva do ponto e a do imóvel, sem as retiradas e com o CEMADEN, como o mapa
-    do_mapa = retiradas.retirar(pd.concat([leituras, apoio, do_cemaden], ignore_index=True), fora)
+    # A chuva do ponto e a do imóvel, sem as retiradas e com o CEMADEN e a ANA, como o mapa
+    do_mapa = retiradas.retirar(pd.concat([leituras, apoio, das_redes], ignore_index=True), fora)
     if imovel is not None:
-        painel_da_chuva_no_imovel(celulas, imovel, do_mapa, uf, legenda, quando, serie_de, serie_ate, por_dia,
-                                  acumulado)
+        paineis_dos_imoveis(imovel, celulas, uf, legenda, na_tabela(1, "mm"),
+                            lambda escolhido: painel_da_chuva_no_imovel(celulas, escolhido, do_mapa, uf, legenda, quando,
+                                                                        serie_de, serie_ate, por_dia, acumulado),
+                            "imovel_do_grafico_chuva")
     if tipo == "ponto":
         painel_da_chuva_no_ponto(celulas, escolhida, do_mapa, uf, legenda, quando, serie_de, serie_ate, por_dia,
                                  acumulado)
-    elif tipo == "estacao" and escolhida in set(estacoes["Estação"]) | set(cadastro_cemaden["Estação"]):
-        do_cemaden_clicada = escolhida in set(cadastro_cemaden["Estação"])
-        serie = interativo.serie_da_chuva(do_cemaden if do_cemaden_clicada else leituras, escolhida, serie_de,
+    elif tipo == "estacao" and escolhida in set(estacoes["Estação"]) | set(cadastro_das_redes["Estação"]):
+        da_rede_clicada = escolhida in set(cadastro_das_redes["Estação"])
+        serie = interativo.serie_da_chuva(das_redes if da_rede_clicada else leituras, escolhida, serie_de,
                                           serie_ate, por_dia)
         total = serie["chuva"].sum(min_count=1)
         st.subheader(f"{escolhida} — " + (f"{total:.1f} mm".replace(".", ",") if pd.notna(total) else "sem dado")
@@ -2434,7 +2591,7 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
             st.altair_chart(grafico_da_chuva_na_estacao(serie, por_dia), width="stretch")
             st.caption("As barras são a chuva de cada " + ("dia" if por_dia else "hora")
                        + "; a linha tracejada, o acumulado ao longo da janela." + NAVEGAR_NO_GRAFICO
-                       + (f" Dados: {mapas.CREDITO_COM_CEMADEN}." if do_cemaden_clicada else ""))
+                       + (f" Dados: {mapas.credito([escolhida])}." if da_rede_clicada else ""))
 
 
 def mapa_navegavel_do_risco(modo: str, hora, dia, avaliadas: dict, completas: list, do_produto: list,
@@ -2501,7 +2658,10 @@ def mapa_navegavel_do_risco(modo: str, hora, dia, avaliadas: dict, completas: li
                          AJUDA_DO_GEOTIFF_DO_RISCO)
 
     if imovel is not None:
-        painel_do_risco_no_imovel(celulas, imovel, avaliadas, uf, legenda, recorte.fuso, hora_local)
+        paineis_dos_imoveis(imovel, celulas, uf, legenda, risco_na_tabela,
+                            lambda escolhido: painel_do_risco_no_imovel(celulas, escolhido, avaliadas, uf, legenda,
+                                                                        recorte.fuso, hora_local),
+                            "imovel_do_grafico_risco")
     # O ponto ou a estação clicada fica escolhida enquanto o deslizante anda, até outro clique
     objetos = evento.selection.get("objects", {}) if evento is not None else {}
     celula_clicada = objetos.get("pontos") or objetos.get(PONTOS_NO_RELEVO)
@@ -2880,17 +3040,24 @@ def pagina_chuva() -> None:
     if leituras.empty or chuva_calc.COLUNA not in leituras:
         st.warning("Não veio chuva de nenhuma estação no período.")
         return
-    # Os pluviômetros do CEMADEN (lendo do banco) entram como as estações do INMET, e saem pela mesma gaveta
-    cadastro_cemaden = estacoes_do_cemaden(uf)
+    # Os pluviômetros do CEMADEN e as telemétricas da ANA (lendo do banco) entram como as estações do
+    # INMET, e saem pela mesma gaveta: as do estado, juntas, são "as outras redes"; as da ANA dos estados
+    # vizinhos seguram a borda com as vizinhas do INMET
+    cadastro_cemaden, cadastro_ana = estacoes_do_cemaden(uf), estacoes_da_ana(uf)
+    cadastro_das_redes = pd.concat([cadastro_cemaden, cadastro_ana[cadastro_ana["SG_ESTADO"] == uf]], ignore_index=True)
     # A gaveta sai depois da janela escolhida, com as que a regra da chuva tirar, mas no lugar de sempre
     lugar_da_gaveta = st.container()
 
-    def gaveta(automaticas: dict[str, str] | None = None) -> None:
+    def gaveta(automaticas: dict[str, str] | None = None, com_a_regra: bool = False) -> None:
         with lugar_da_gaveta:
-            gaveta_das_retiradas("chuva", ["Chuva"], estacoes, vizinhas, cadastro_cemaden, automaticas)
+            gaveta_das_retiradas("chuva", ["Chuva"], estacoes, vizinhas, cadastro_cemaden, automaticas,
+                                 cadastro_ana=cadastro_ana, sem_pluviometro=ana_sem_pluviometro(uf),
+                                 aviso=None if com_a_regra else SEM_A_REGRA_DA_CHUVA)
 
     fora = retiradas_da_variavel("Chuva")
-    do_cemaden = carregar_chuva_cemaden(desde.astimezone(config.FUSO_UTC), fim, uf)
+    ana_do_estado, ana_vizinhas = carregar_chuva_ana(desde.astimezone(config.FUSO_UTC), fim, uf)
+    das_redes = juntas(carregar_chuva_cemaden(desde.astimezone(config.FUSO_UTC), fim, uf), ana_do_estado)
+    apoio = juntas(apoio, ana_vizinhas)
     periodo_painel = config.Periodo.de_datas(*intervalo, fuso=recorte.fuso)
     if modo == MODOS_DA_CHUVA[0]:
         janela_tela, ate_tela = st.columns([1, 3])
@@ -2902,19 +3069,21 @@ def pagina_chuva() -> None:
                                      format_func=lambda marca: f"{marca:%d/%m %H:%M}", key="ate_chuva",
                                      help="A janela conta para trás a partir deste instante.")
         if not chuva_calc.cobre(leituras, ate, rotulo, inicio_local):
-            gaveta()
+            gaveta(com_a_regra=chuva_calc.validada(rotulo))
             st.warning(f"Não há dado que alcance o começo da janela de {rotulo}: o acumulado mostraria menos chuva do "
                        "que caiu.")
             return
         produto = variaveis.por_nome("Chuva acumulada")
-        valores, valores_apoio, valores_cemaden = (chuva_calc.acumulado(dados, ate, rotulo, inicio_local)
-                                                   for dados in (leituras, apoio, do_cemaden))
+        valores, valores_apoio, valores_das_redes = (chuva_calc.acumulado(dados, ate, rotulo, inicio_local)
+                                                     for dados in (leituras, apoio, das_redes))
         horas = chuva_calc.horas_da_janela(ate, rotulo, inicio_local)
         comeco, _ = chuva_calc.janela(ate, rotulo, inicio_local)
-        # A regra da chuva, nas janelas de 96 h e mensal: o INMET (o estado e as vizinhas) e o CEMADEN
-        automaticas = (chuva_calc.invalidas([pd.concat([leituras, apoio], ignore_index=True), do_cemaden], comeco, ate,
-                                            coordenadas_da_chuva(uf))
-                       if chuva_calc.validada(rotulo) else {})
+        # A regra da chuva, nas janelas de 96 h, mensal e do período: o INMET e a ANA dos vizinhos (com o
+        # estado), e as outras redes do estado
+        com_a_regra = chuva_calc.validada(rotulo)
+        automaticas = (chuva_calc.invalidas([pd.concat([leituras, apoio], ignore_index=True), das_redes], comeco, ate,
+                                            coordenadas_dos_mapas(uf))
+                       if com_a_regra else {})
         quando, legenda = f"{comeco:%d/%m %H:%M} a {ate:%d/%m %H:%M}", chuva_calc.legenda(rotulo)
         serie_de, serie_ate = comeco, ate
         carimbo, nome_do_arquivo = carimbo_da_chuva(rotulo, comeco, ate), boletim.nome_da_chuva(rotulo)
@@ -2923,8 +3092,8 @@ def pagina_chuva() -> None:
     else:
         # Hora a hora e por dia respeitam o período escolhido, como as outras páginas
         tipo = variaveis.HORA if modo == "Hora a hora" else variaveis.DIA
-        do_periodo, apoio_periodo, cemaden_periodo = (dados[dados["dt_local"] > inicio_local]
-                                                      for dados in (leituras, apoio, do_cemaden))
+        do_periodo, apoio_periodo, redes_periodo = (dados[dados["dt_local"] > inicio_local]
+                                                    for dados in (leituras, apoio, das_redes))
         paradas = variaveis.momentos(do_periodo, tipo)
         if not paradas:
             gaveta()
@@ -2935,8 +3104,9 @@ def pagina_chuva() -> None:
         momento = st.select_slider("Quando", options=paradas, value=paradas[-1], format_func=formatar,
                                    key=f"quando_chuva_{tipo}")
         produto = variaveis.por_nome("Chuva na hora" if tipo == variaveis.HORA else "Chuva acumulada")
-        valores, valores_apoio, valores_cemaden = (variaveis.por_estacao(produto, variaveis.recorte(dados, tipo, momento))
-                                                   for dados in (do_periodo, apoio_periodo, cemaden_periodo))
+        valores, valores_apoio, valores_das_redes = (
+            variaveis.por_estacao(produto, variaveis.recorte(dados, tipo, momento))
+            for dados in (do_periodo, apoio_periodo, redes_periodo))
         horas = 1.0 if tipo == variaveis.HORA else 24.0
         quando = formatar(momento)
         legenda = "Chuva na hora" if tipo == variaveis.HORA else "Chuva do dia"
@@ -2945,17 +3115,18 @@ def pagina_chuva() -> None:
         quando_no_arquivo = f"{momento:%d/%m/%Y}" if tipo == variaveis.DIA else f"{momento:%d/%m/%Y %H:%M}"
         subtitulo = boletim.subtitulo(tipo, momento, periodo_painel)
         ate = None
-        automaticas = {}
-    gaveta(automaticas)
+        automaticas, com_a_regra = {}, False
+    gaveta(automaticas, com_a_regra)
     fora = fora | set(automaticas)
     # As barras, embaixo, ficam com todas as estações (é onde o valor errado aparece); o mapa, sem as retiradas
-    todas_as_medidas = (pd.concat([valores, valores_cemaden]) if not valores_cemaden.dropna().empty else valores)
-    valores, valores_apoio, valores_cemaden = (retiradas.retirar(serie, fora)
-                                               for serie in (valores, valores_apoio, valores_cemaden))
+    todas_as_medidas = (pd.concat([valores, valores_das_redes]) if not valores_das_redes.dropna().empty else valores)
+    valores, valores_apoio, valores_das_redes = (retiradas.retirar(serie, fora)
+                                                 for serie in (valores, valores_apoio, valores_das_redes))
     do_inmet = valores
-    # Os pluviômetros do CEMADEN entram na superfície com o mesmo peso das estações do INMET
-    if not valores_cemaden.dropna().empty:
-        valores = pd.concat([valores, valores_cemaden])
+    # Os pluviômetros do CEMADEN e as telemétricas da ANA entram na superfície com o mesmo peso das
+    # estações do INMET
+    if not valores_das_redes.dropna().empty:
+        valores = pd.concat([valores, valores_das_redes])
     marcar, ajustar_tela, relevo_tela = st.columns(3)
     escritos = marcar.checkbox("Mostrar o valor de cada estação", value=True, key="valores_chuva",
                                help="O número sobre cada estação. Desligado, fica só o ponto.")
@@ -2968,9 +3139,9 @@ def pagina_chuva() -> None:
              "direito para inclinar e girar.")
     niveis = niveis_da_escala(produto, horas, ajustar)
     if vista == VISTAS_DO_MAPA[0]:
-        mapa_navegavel_da_chuva(produto, valores, do_inmet, valores_apoio, valores_cemaden, niveis, escritos, em_3d,
+        mapa_navegavel_da_chuva(produto, valores, do_inmet, valores_apoio, valores_das_redes, niveis, escritos, em_3d,
                                 quando, legenda, nome_do_arquivo, carimbo, quando_no_arquivo, serie_de, serie_ate,
-                                modo == MODOS_DA_CHUVA[0], leituras, apoio, do_cemaden, cadastro_cemaden, estacoes,
+                                modo == MODOS_DA_CHUVA[0], leituras, apoio, das_redes, cadastro_das_redes, estacoes,
                                 fora, uf, imovel, automaticas)
     else:
         _, meio, _ = st.columns([1, 3, 1])
@@ -2982,8 +3153,8 @@ def pagina_chuva() -> None:
                     painel_do_mapa(produto, valores, quando, subtitulo, carimbo, escritos, uf, niveis,
                                    apoio=valores_apoio)
     if modo == MODOS_DA_CHUVA[0]:
-        com_leitura = (do_cemaden.loc[do_cemaden["CHUVA"].notna(), "Estação"].nunique()
-                       if "CHUVA" in do_cemaden else 0)
+        com_leitura = (das_redes.loc[das_redes["CHUVA"].notna(), "Estação"].nunique()
+                       if "CHUVA" in das_redes else 0)
         barras_da_janela(rotulo, todas_as_medidas, len(estacoes) + com_leitura)
     st.divider()
     cascata_do_estado(leituras, estacoes, desde, ate if ate is not None else fim_local)
@@ -3583,7 +3754,12 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
                                                                  previsao.carimbo(modelo, rodada, mapa, dia, hoje))),
                          gravar, ajuda)
     if imovel is not None:
-        painel_previsto_no_imovel(mapa, celulas, imovel, pontos_grade, modelo, dia, hoje)
+        paineis_dos_imoveis(imovel, celulas, previsao.UF, mapa.nome,
+                            risco_na_tabela if mapa.risco == "nivel" else horas_na_tabela if mapa.risco == "horas"
+                            else na_tabela(mapa.decimais, mapa.unidade),
+                            lambda escolhido: painel_previsto_no_imovel(mapa, celulas, escolhido, pontos_grade, modelo,
+                                                                        dia, hoje),
+                            "imovel_do_grafico_previsto")
     if tipo == "ponto":
         painel_previsto_no_ponto(mapa, celulas, escolhida, pontos_grade, modelo, dia, hoje)
     elif tipo == "estacao" and escolhida in set(estacoes["Estação"]):
@@ -3815,7 +3991,11 @@ def horas_interativas(prevista: Prevista, mapa: previsao.MapaPrevisto, hora: pd.
                                                                  carimbo)),
                          gravar, ajuda)
     if imovel is not None:
-        painel_horario_no_imovel(mapa, celulas, imovel, pontos_grade, modelo, hora, desde)
+        paineis_dos_imoveis(imovel, celulas, previsao.UF, mapa.nome,
+                            risco_na_tabela if mapa.risco else na_tabela(mapa.decimais, mapa.unidade),
+                            lambda escolhido: painel_horario_no_imovel(mapa, celulas, escolhido, pontos_grade, modelo,
+                                                                       hora, desde),
+                            "imovel_do_grafico_horario")
     if tipo == "ponto":
         painel_horario_no_ponto(mapa, celulas, escolhida, pontos_grade, modelo, hora, desde)
     elif tipo == "estacao" and escolhida in set(estacoes["Estação"]):
@@ -4011,7 +4191,11 @@ def semanas_interativas(semanal: Semanal, mapa: previsao.MapaSemanal, semana: da
                                                                  previsao.carimbo_da_semana(rodada, semana))),
                          geotiff_semanal(mapa, valores, pontos_grade, semana, rodada))
     if imovel is not None:
-        painel_semanal_no_imovel(mapa, celulas, imovel, semanal_grade, pontos_grade, semana, rodada)
+        paineis_dos_imoveis(imovel, celulas, previsao.UF, mapa.nome,
+                            lambda dele: f"{numero_br(dele['valor'].mean(), mapa.decimais, True)} {mapa.unidade}",
+                            lambda escolhido: painel_semanal_no_imovel(mapa, celulas, escolhido, semanal_grade,
+                                                                       pontos_grade, semana, rodada),
+                            "imovel_do_grafico_semanal")
     if tipo == "ponto":
         painel_semanal_no_ponto(mapa, celulas, escolhida, semanal_grade, pontos_grade, semana, rodada)
     elif tipo == "estacao" and escolhida in set(estacoes["Estação"]):
@@ -4662,7 +4846,7 @@ def tabela_das_estacoes(uf: str) -> pd.DataFrame:
 def mapa_das_estacoes(tabela: pd.DataFrame, destacadas: pd.Series, uf: str) -> pdk.Deck:
     # O mapa navegável com cada estação e o nome dela ao lado; as que a busca achou, em vermelho, e
     # os pluviômetros do CEMADEN em laranja, como nos Mapas interativos
-    base = base_cartografica(uf)
+    estado, municipios = contornos_interativos(uf)
     cores = {"INMET": [31, 78, 121, 225], "CEMADEN": [*interativo.COR_DO_CEMADEN, 235]}
     pontos = pd.DataFrame({
         "nome": tabela["Estação"], "rede": tabela["Rede"], "municipio": tabela["Município"].fillna("—"),
@@ -4676,10 +4860,10 @@ def mapa_das_estacoes(tabela: pd.DataFrame, destacadas: pd.Series, uf: str) -> p
     nomes = camadas.rotulos(pontos, "nome", ["Longitude", "Latitude"], [11, 0], get_text_anchor="start",
                             get_alignment_baseline="center")
     pilha = [
-        pdk.Layer("GeoJsonLayer", data=base.municipios[[referencia.COLUNA_DO_MUNICIPIO, "geometry"]].__geo_interface__,
-                  stroked=True, filled=False, get_line_color=[110, 110, 110, 140], line_width_min_pixels=0.5),
-        pdk.Layer("GeoJsonLayer", data=base.uf.__geo_interface__, stroked=True, filled=False,
-                  get_line_color=[40, 40, 40], line_width_min_pixels=1.5),
+        pdk.Layer("GeoJsonLayer", data=municipios, stroked=True, filled=False, get_line_color=[110, 110, 110, 140],
+                  line_width_min_pixels=0.5),
+        pdk.Layer("GeoJsonLayer", data=estado, stroked=True, filled=False, get_line_color=[40, 40, 40],
+                  line_width_min_pixels=1.5),
         # O ponto fica do mesmo tamanho na tela em qualquer zoom (pedido da equipe, 24/11/2026): em metros,
         # sem teto, ele crescia ao aproximar e cobria os vizinhos, como os pluviômetros de Bonito. O nome
         # começa logo depois dele
@@ -4692,9 +4876,10 @@ def mapa_das_estacoes(tabela: pd.DataFrame, destacadas: pd.Series, uf: str) -> p
     visao = visao_inicial(config.recorte_de(uf))
     visao["zoom"] = round(visao["zoom"] - 0.7, 1)
     # O fundo claro da Carto, como era o do Mapa Navegação: os nomes escuros se leem nele em qualquer tema
-    return pdk.Deck(layers=pilha, map_style=pdk.map_styles.LIGHT, initial_view_state=pdk.ViewState(**visao),
-                    tooltip={"html": "<b>{nome}</b><br/>Rede: {rede}<br/>Município: {municipio}<br/>Código: {codigo}<br/>"
-                                     "Altitude: {altitude}<br/>Em operação desde: {desde}"})
+    balao = ("<b>{nome}</b><br/>Rede: {rede}<br/>Município: {municipio}<br/>Código: {codigo}<br/>"
+             "Altitude: {altitude}<br/>Em operação desde: {desde}")
+    return camadas.Deck(layers=pilha, map_style=pdk.map_styles.LIGHT, initial_view_state=pdk.ViewState(**visao),
+                        tooltip={"html": balao})
 
 
 def localizacao_das_estacoes(uf: str) -> None:
@@ -4761,18 +4946,34 @@ def localizacao_das_estacoes(uf: str) -> None:
 # =====================================================
 # Os flashes do GLM que o nosso coletor (`python coletar.py glm`, a cada minuto) grava na glm_rt. O
 # Agora lê direto dali (o arquivo de 20 s chega com ~1 a 1,5 min de atraso) e se atualiza sozinho a
-# cada minuto; a Densidade lê a contagem por hora do coletor dos raios (`python coletar.py raios`),
-# porque um mês de flashes levaria minutos. Prioridades da equipe (23/11/2026): o monitoramento, depois a densidade de um período,
-# com todos os flashes, de qualquer qualidade, espalhados pelo estado (sem a conta por estação)
+# cada minuto; o Período (até 04/12/2026, a Densidade) lê o que o coletor dos raios (`python
+# coletar.py raios`) guarda: os flashes de MS um a um, para sempre, e a contagem por hora e célula,
+# porque um mês de flashes do círculo levaria minutos. Prioridades da equipe (23/11/2026): o
+# monitoramento, depois a densidade de um período, com todos os flashes, de qualquer qualidade,
+# espalhados pelo estado (sem a conta por estação)
 ATUALIZACAO_DOS_RAIOS = 60     # segundos
 ATRASO_ACEITO_DOS_RAIOS = timedelta(minutes=10)
 # O tempo real do GLM perde uns 8 dos 4.320 arquivos de 20 s por dia (0,2%, visto em 24/11/2026):
 # abaixo de 1% faltando o mapa não muda, e o aviso só apareceria sempre
 FALTA_QUE_AVISA = 0.01
-VISTAS_DOS_RAIOS = ("Agora", "Densidade")
-JANELAS_DA_DENSIDADE = {"24 h": 24, "48 h": 48, "72 h": 72, "Período": None}
-VISTAS_DA_DENSIDADE = ("Navegável", "Boletim")
-VISTAS_DO_AGORA = VISTAS_DA_DENSIDADE
+# O dia que falta na contagem pode ser pedido pelo Período (pedido de 03/12/2026): o clique põe na
+# fila (fonte.pedir_raios) e o coletar.py glm --pedidos, na máquina dos coletores, busca um por vez
+# no bucket da NOAA. A caixa do andamento se atualiza sozinha
+ATUALIZACAO_DOS_PEDIDOS = 20  # segundos
+# Os dias que esta sessão pediu na NOAA, ou viu na fila: quando um termina, aparece um aviso
+# flutuante, em qualquer página (pedido de 04/12/2026). Os avisos guardados esperam a página
+# recarregar inteira (st.rerun), que apagaria o aviso dado antes dele
+PEDIDOS_DA_SESSAO = "raios_pedidos_da_sessao"
+AVISOS_DOS_RAIOS = "raios_avisos"
+# A caixa do andamento da busca: o azul do st.info, que não aceita a barra dentro dele
+ESTILO_DA_BUSCA = ("<style>.st-key-andamento_dos_raios {background-color: rgba(45, 145, 235, 0.16); "
+                   "border-radius: 0.5rem; padding: 1rem 1.1rem;}</style>")
+ARQUIVOS_GLM_POR_DIA = 24 * config.ARQUIVOS_GLM_POR_HORA
+# Agora e Período (pedido de 04/12/2026): o Agora como era; o Período, com o período dentro dele (e
+# não na barra lateral), os pontos de MS hora a hora, a densidade do período e o PNG dela
+VISTAS_DOS_RAIOS = ("Agora", "Período")
+MAPAS_DO_PERIODO = ("Pontos", "Densidade", "Boletim")
+VISTAS_DO_AGORA = ("Navegável", "Boletim")
 # O Agora mostra o círculo de config.RAIO_DOS_RAIOS_KM em volta de Campo Grande (pedido da equipe,
 # 24/11/2026) ou só MS e ~1° em volta, como era: lá, todos os flashes vão um a um
 ALCANCES_DO_AGORA = (f"Até {raios.em_km(config.RAIO_DOS_RAIOS_KM)}", config.UF)
@@ -4800,10 +5001,10 @@ def contorno_do_estado(uf: str):
 
 
 @st.cache_data(ttl=ATUALIZACAO_DOS_RAIOS, show_spinner=False, max_entries=6)
-def carregar_raios_recentes(minuto: str, ate: datetime | None = None) -> tuple[pd.DataFrame, pd.Timestamp | None, datetime]:
-    # Um cache por minuto: quem abre a página no mesmo minuto não consulta o banco de novo. `ate` é a
-    # data e hora escolhidas no Mapa de camadas, no lugar de agora
-    agora = ate or datetime.now(config.FUSO_UTC)
+def carregar_raios_recentes(minuto: str) -> tuple[pd.DataFrame, pd.Timestamp | None, datetime]:
+    # Um cache por minuto: quem abre a página no mesmo minuto não consulta o banco de novo. Um momento
+    # passado (no Mapa de camadas) lê só os minutos dele, em carregar_raios_do_quadro
+    agora = datetime.now(config.FUSO_UTC)
     flashes, ultimo = fonte.raios_recentes(agora - timedelta(hours=raios.HORAS_DO_GRAFICO), agora)
     return flashes, ultimo, agora
 
@@ -4885,16 +5086,36 @@ def mapa_do_circulo(uf: str, celulas: pdk.Layer, pontos: list[pdk.Layer], com_an
     return camadas.deck(pilha, visao, com_fundo)
 
 
-@st.cache_data(ttl=ATUALIZACAO_DOS_RAIOS, show_spinner=False, max_entries=3)
-def carregar_celulas_do_circulo(agora: datetime) -> pd.DataFrame:
-    # Pelo mesmo "agora" dos flashes da caixa (carregar_raios_recentes), um por minuto
-    return fonte.celulas_do_circulo(agora - timedelta(minutes=raios.IDADES[-1][0]), agora,
-                                    [limite for limite, _ in raios.IDADES])
+@st.cache_data(ttl=ATUALIZACAO_DOS_RAIOS, show_spinner=False, max_entries=4)
+def carregar_ultimo_do_glm(minuto: str) -> pd.Timestamp | None:
+    # O arquivo do GLM mais novo no banco, nas 24 h da linha do tempo do Agora: um por minuto
+    return fonte.ultimo_do_glm(datetime.now(config.FUSO_UTC) - timedelta(hours=raios.HORAS_DO_AGORA))
 
 
-@st.cache_data(ttl=ATUALIZACAO_DOS_RAIOS, show_spinner=False, max_entries=2)
-def carregar_raios_do_circulo(agora: datetime) -> pd.DataFrame:
-    return fonte.raios_do_circulo(agora - timedelta(minutes=raios.IDADES[-1][0]), agora)
+# Um quadro da linha do tempo do Agora quase não muda depois que passa (um arquivo atrasado entra em
+# até 5 min); o dos últimos minutos muda de chave a cada minuto. Tocando de 5 em 5 min, as 24 h são
+# 288 quadros, cada um com uma consulta pequena
+@st.cache_data(ttl=300, show_spinner=False, max_entries=64)
+def carregar_raios_do_quadro(inicio: datetime, fim: datetime) -> pd.DataFrame:
+    return fonte.raios_da_caixa(inicio, fim)
+
+
+@st.cache_data(ttl=300, show_spinner=False, max_entries=64)
+def carregar_celulas_do_quadro(inicio: datetime, fim: datetime) -> pd.DataFrame:
+    return fonte.celulas_do_circulo(inicio, fim, [limite for limite, _ in raios.IDADES])
+
+
+@st.cache_data(ttl=300, show_spinner=False, max_entries=4)
+def carregar_raios_do_circulo(inicio: datetime, fim: datetime) -> pd.DataFrame:
+    return fonte.raios_do_circulo(inicio, fim)
+
+
+@st.cache_data(ttl=600, show_spinner=False, max_entries=60)
+def carregar_momentos_da_hora(fim_da_hora: datetime, uf: str, versao: str) -> pd.Series:
+    # Os horários dos flashes de dentro do estado numa hora, para o gráfico das 24 h do Agora. A hora
+    # fechada fica guardada (`versao` vazia); a que ainda recebe arquivos muda de versão a cada minuto
+    caixa = fonte.raios_da_caixa(fim_da_hora - timedelta(hours=1), fim_da_hora)
+    return caixa.loc[raios.no_estado(caixa, contorno_do_estado(uf)), "hora_utc"].reset_index(drop=True)
 
 
 def espec_do_circulo(agora: datetime, minutos: int, fuso) -> mapas.EspecMapa:
@@ -4908,28 +5129,29 @@ def espec_do_circulo(agora: datetime, minutos: int, fuso) -> mapas.EspecMapa:
 def figura_do_circulo(flashes: pd.DataFrame, agora: datetime, minutos: int, base: mapas.BaseCartografica, regiao,
                       fuso, com_aneis: bool, com_municipios: bool, tela: mapas.Tela | None = None) -> Figure:
     aneis = raios.aneis()
-    return mapas.mapa_do_circulo(raios.flashes_da_janela(flashes, agora, minutos), raios.IDADES,
-                                 [rotulo for _, rotulo in raios.rotulos_das_idades()],
+    return mapas.mapa_do_circulo(raios.flashes_da_janela(flashes, agora, minutos), raios.idades_ate(minutos),
+                                 [rotulo for _, rotulo in raios.rotulos_das_idades(minutos)],
                                  espec_do_circulo(agora, minutos, fuso), base, regiao,
                                  aneis if com_aneis else aneis.iloc[:0], config.CENTRO_DOS_RAIOS,
                                  config.NOME_DO_CENTRO_DOS_RAIOS, raios.quadro_do_circulo(),
                                  legenda=raios.LEGENDA_DO_TEMPO, com_municipios=com_municipios, tela=tela)
 
 
-@st.cache_data(show_spinner=False, max_entries=6)
-def png_do_circulo(agora: datetime, minutos: int, uf: str, com_aneis: bool, com_municipios: bool, _fuso) -> bytes:
-    figura = figura_do_circulo(carregar_raios_do_circulo(agora), agora, minutos, base_cartografica(uf),
-                               regiao_do_boletim(), _fuso, com_aneis, com_municipios, tela=mapas.Tela())
+@st.cache_data(ttl=300, show_spinner=False, max_entries=6)
+def png_do_circulo(fim: datetime, minutos: int, uf: str, com_aneis: bool, com_municipios: bool, _fuso) -> bytes:
+    flashes = carregar_raios_do_circulo(fim - timedelta(minutes=minutos), fim)
+    figura = figura_do_circulo(flashes, fim, minutos, base_cartografica(uf), regiao_do_boletim(), _fuso, com_aneis,
+                               com_municipios, tela=mapas.Tela())
     arquivo = io.BytesIO()
     figura.savefig(arquivo, format="png", dpi=DPI_MAPA, bbox_inches="tight", facecolor="white")
     return arquivo.getvalue()
 
 
-def desenho_do_circulo(agora: datetime, minutos: int, uf: str, fuso, com_aneis: bool, com_municipios: bool):
+def desenho_do_circulo(fim: datetime, minutos: int, uf: str, fuso, com_aneis: bool, com_municipios: bool):
     # Como o da densidade: a base pronta antes, e os flashes lidos só no clique
     base, regiao = base_cartografica(uf), regiao_do_boletim()
-    inicio = agora - timedelta(minutes=raios.IDADES[-1][0])
-    return lambda: figura_do_circulo(fonte.raios_do_circulo(inicio, agora), agora, minutos, base, regiao, fuso,
+    inicio = fim - timedelta(minutes=minutos)
+    return lambda: figura_do_circulo(fonte.raios_do_circulo(inicio, fim), fim, minutos, base, regiao, fuso,
                                      com_aneis, com_municipios)
 
 
@@ -4939,15 +5161,15 @@ def figura_do_estado(flashes: pd.DataFrame, agora: datetime, minutos: int, uf: s
     inicio, fim = (agora - timedelta(minutes=minutos)).astimezone(fuso), agora.astimezone(fuso)
     espec = mapas.EspecMapa(tabela="", coluna="", arquivo="", cmap="", unidade="", ranking="", credito=raios.CREDITO,
                             titulo=f"Raios em {uf}", subtitulo=f"Flashes do GLM de {inicio:%d/%m/%Y %H:%M} a {fim:%H:%M}")
-    return mapas.mapa_de_flashes(raios.flashes_da_janela(flashes, agora, minutos), raios.IDADES,
-                                 [rotulo for _, rotulo in raios.rotulos_das_idades()], espec, base,
+    return mapas.mapa_de_flashes(raios.flashes_da_janela(flashes, agora, minutos), raios.idades_ate(minutos),
+                                 [rotulo for _, rotulo in raios.rotulos_das_idades(minutos)], espec, base,
                                  legenda=raios.LEGENDA_DO_TEMPO, tela=tela)
 
 
-@st.cache_data(show_spinner=False, max_entries=6)
-def png_do_estado(agora: datetime, minutos: int, uf: str, _flashes: pd.DataFrame, _fuso) -> bytes:
-    # Os flashes são os de carregar_raios_recentes do mesmo minuto: o "agora" já diz quais são
-    figura = figura_do_estado(_flashes, agora, minutos, uf, base_cartografica(uf), _fuso, tela=mapas.Tela())
+@st.cache_data(ttl=300, show_spinner=False, max_entries=6)
+def png_do_estado(fim: datetime, minutos: int, uf: str, _flashes: pd.DataFrame, _fuso) -> bytes:
+    # Os flashes são os do quadro (carregar_raios_do_quadro): o fim e os minutos já dizem quais são
+    figura = figura_do_estado(_flashes, fim, minutos, uf, base_cartografica(uf), _fuso, tela=mapas.Tela())
     arquivo = io.BytesIO()
     figura.savefig(arquivo, format="png", dpi=DPI_MAPA, bbox_inches="tight", facecolor="white")
     return arquivo.getvalue()
@@ -4958,42 +5180,51 @@ def desenho_do_estado(flashes: pd.DataFrame, agora: datetime, minutos: int, uf: 
     return lambda: figura_do_estado(flashes, agora, minutos, uf, base, fuso)
 
 
-def raios_no_circulo(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, dentro: np.ndarray, agora: datetime,
-                     janela: int, vista: str, com_aneis: bool, com_municipios: bool) -> None:
+def quando_do_quadro(inicio: datetime, fim: datetime, fuso, ao_vivo: bool) -> str:
+    de, ate = inicio.astimezone(fuso), fim.astimezone(fuso)
+    minutos = round((fim - inicio).total_seconds() / 60)
+    return f"nos últimos {minutos} min (até {ate:%H:%M})" if ao_vivo else f"de {de:%d/%m %H:%M} às {ate:%H:%M}"
+
+
+def raios_no_circulo(uf: str, recorte: config.Recorte, inicio: datetime, fim: datetime, navegavel: bool,
+                     ao_vivo: bool, com_aneis: bool, com_municipios: bool, rodape: str) -> None:
+    minutos = round((fim - inicio).total_seconds() / 60)
     nome = f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS}"
     try:
-        if vista == VISTAS_DO_AGORA[0]:
-            pontos, celulas, no_resto = raios.agora_no_circulo(flashes, dentro, carregar_celulas_do_circulo(agora),
-                                                               agora, janela, recorte.fuso)
+        if navegavel:
+            caixa = carregar_raios_do_quadro(inicio, fim)
+            dentro = raios.no_estado(caixa, contorno_do_estado(uf))
+            pontos, celulas, no_resto = raios.agora_no_circulo(caixa, dentro, carregar_celulas_do_quadro(inicio, fim),
+                                                               fim, minutos, recorte.fuso, ao_vivo)
         else:
-            png = png_do_circulo(agora, janela, uf, com_aneis, com_municipios, recorte.fuso)
+            png = png_do_circulo(fim, minutos, uf, com_aneis, com_municipios, recorte.fuso)
     except fonte.ErroFonte as erro:
         st.error(f"Não foi possível ler os raios do círculo no banco ({erro}). A página tenta de novo a cada minuto.")
         return
-    if vista == VISTAS_DO_AGORA[0]:
+    quando = quando_do_quadro(inicio, fim, recorte.fuso, ao_vivo)
+    if navegavel:
         st.pydeck_chart(mapa_do_circulo(uf, camadas.quadradinhos(celulas, "celulas_do_circulo"),
                                         camadas.flashes_por_tempo(pontos), com_aneis, com_municipios),
                         key="mapa_raios_circulo", height=ALTURA_MAPA)
         escala_no_mapa("escala_raios_circulo",
-                       camadas.legenda(raios.rotulos_das_idades(), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
+                       camadas.legenda(raios.rotulos_das_idades(minutos), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
         total = len(pontos) + int(celulas["flashes"].sum())
-        st.caption(f"{inteiro_br(total)} flashes nos últimos {janela} min até {nome}. Os de {uf} vão um a um "
+        st.caption(f"{inteiro_br(total)} flashes a até {nome} {quando}. Os de {uf} vão um a um "
                    f"({inteiro_br(len(pontos))})"
                    + (f", e os {inteiro_br(no_resto)} mais velhos, que passam de {inteiro_br(raios.LIMITE_DE_PONTOS)}, em "
                       "quadradinhos, para o mapa não pesar no navegador" if no_resto else "")
                    + "; os de fora, em quadradinhos de 0,1° (~10 km) na cor do flash mais novo. **Passe o mouse** "
-                     "num flash ou num quadradinho para ver a hora e quantos são. Atualiza sozinho a cada minuto.")
+                     "num flash ou num quadradinho para ver a hora e quantos são. " + rodape)
     else:
         _, meio_da_tela, _ = st.columns([1, 3, 1])
         with meio_da_tela:
             st.image(png, width="stretch")
-        st.caption(f"Os flashes dos últimos {janela} min até {nome}, um a um, na cor do tempo, como no PNG do "
-                   "boletim. Atualiza sozinho a cada minuto.")
-    fim_local = agora.astimezone(recorte.fuso)
+        st.caption(f"Os flashes a até {nome} {quando}, um a um, na cor do tempo, como no PNG do boletim. " + rodape)
+    fim_local = fim.astimezone(recorte.fuso)
     arquivo = f"Mapa_raios_{config.RAIO_DOS_RAIOS_KM}km_{fim_local:%Y%m%d_%H%M}.png"
     with menu_de_baixar("raios_circulo"):
         botao_do_boletim("raios_circulo", arquivo,
-                         desenho_do_circulo(agora, janela, uf, recorte.fuso, com_aneis, com_municipios))
+                         desenho_do_circulo(fim, minutos, uf, recorte.fuso, com_aneis, com_municipios))
 
 
 def grafico_dos_raios(barras: pd.DataFrame, uf: str) -> alt.Chart:
@@ -5008,7 +5239,8 @@ def grafico_dos_raios(barras: pd.DataFrame, uf: str) -> alt.Chart:
 
 
 @st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
-def raios_agora(uf: str, recorte: config.Recorte) -> None:
+def cartoes_do_agora(uf: str, recorte: config.Recorte) -> None:
+    # As contagens de agora, de dentro do estado, e o aviso do GLM parado: fora da linha do tempo
     try:
         flashes, ultimo, agora = carregar_raios_recentes(datetime.now(config.FUSO_UTC).strftime("%Y%m%d%H%M"))
     except fonte.ErroFonte as erro:
@@ -5027,16 +5259,21 @@ def raios_agora(uf: str, recorte: config.Recorte) -> None:
     colunas[3].metric("Dados até", f"{ultimo.tz_convert(recorte.fuso):%H:%M:%S}" if ultimo is not None else "—",
                       help="O começo do arquivo de 20 s mais novo do GLM no banco. Ele chega uns 40 s depois; a "
                            "página se atualiza sozinha a cada minuto.")
-    um, dois, tres = st.columns([1.1, 1.4, 1])
+
+
+def raios_agora(uf: str, recorte: config.Recorte) -> None:
+    # O Agora (pedido de 04/12/2026): as contagens de agora em cima; embaixo, as 24 h até o último
+    # arquivo do GLM numa linha do tempo de 5, 15, 30 ou 60 min por quadro, que acompanha o tempo real
+    # quando está no fim, com o play no mapa navegável (no boletim, a linha do tempo é só de arrastar)
+    cartoes_do_agora(uf, recorte)
+    um, dois = st.columns([1.1, 1])
     alcance = um.segmented_control("Alcance", ALCANCES_DO_AGORA, default=ALCANCES_DO_AGORA[0], key="alcance_raios_agora",
                                    help=f"Até {raios.em_km(config.RAIO_DOS_RAIOS_KM)} de "
                                         f"{config.NOME_DO_CENTRO_DOS_RAIOS}, para ver o que vem do sul, ou só {uf} e "
                                         "~1° em volta, com os flashes um a um.") or ALCANCES_DO_AGORA[0]
-    janela = dois.segmented_control("Últimos", raios.JANELAS_DO_AGORA, default=raios.JANELAS_DO_AGORA[-1],
-                                    format_func=lambda minutos: f"{minutos} min",
-                                    key="janela_raios_agora") or raios.JANELAS_DO_AGORA[-1]
-    vista = tres.segmented_control("Mapa", VISTAS_DO_AGORA, default=VISTAS_DO_AGORA[0],
+    vista = dois.segmented_control("Mapa", VISTAS_DO_AGORA, default=VISTAS_DO_AGORA[0],
                                    key="vista_raios_agora") or VISTAS_DO_AGORA[0]
+    com_aneis = com_municipios = False
     if alcance == ALCANCES_DO_AGORA[0]:
         distancias = ", ".join(raios.em_km(km) for km in config.ANEIS_DOS_RAIOS_KM)
         com_aneis = um.checkbox("Anéis de distância", value=True, key="aneis_raios_agora",
@@ -5045,50 +5282,111 @@ def raios_agora(uf: str, recorte: config.Recorte) -> None:
         com_municipios = um.checkbox(f"Municípios de {uf}", value=True, key="municipios_raios_agora",
                                      help=f"As divisas dos municípios de {uf}, no mapa navegável e no PNG do "
                                           "boletim.")
-        raios_no_circulo(uf, recorte, flashes, dentro, agora, janela, vista, com_aneis, com_municipios)
+    navegavel = vista == VISTAS_DO_AGORA[0]
+    if not navegavel:
+        st.session_state[PLAY_DO_AGORA.tocando] = False
+    passo = st.session_state.get(PLAY_DO_AGORA.passo) or PLAY_DO_AGORA.padrao
+    if passo not in PLAY_DO_AGORA.passos:
+        passo = PLAY_DO_AGORA.padrao
+    ritmo = st.session_state.get(PLAY_DO_AGORA.ritmo) or "Normal"
+    tocando = bool(st.session_state.get(PLAY_DO_AGORA.tocando))
+    quadro = st.fragment(quadro_do_agora,
+                         run_every=PLAY_DO_AGORA.ritmos[passo][ritmo] if tocando else ATUALIZACAO_DOS_RAIOS)
+    quadro(uf, recorte, alcance, navegavel, passo, tocando, ritmo, com_aneis, com_municipios)
+    grafico_do_agora(uf, recorte)
+
+
+def quadro_do_agora(uf: str, recorte: config.Recorte, alcance: str, navegavel: bool, passo: str, tocando: bool,
+                    ritmo: str, com_aneis: bool, com_municipios: bool) -> None:
+    try:
+        ultimo = carregar_ultimo_do_glm(datetime.now(config.FUSO_UTC).strftime("%Y%m%d%H%M"))
+    except fonte.ErroFonte as erro:
+        st.error(f"Não foi possível ler os raios no banco ({erro}). A página tenta de novo a cada minuto.")
+        return
+    if ultimo is None:
+        st.info(f"Nenhum arquivo do GLM chegou ao banco nas últimas {raios.HORAS_DO_AGORA} h: o coletor do GLM "
+                "(`python coletar.py glm`, de minuto em minuto) pode estar parado.")
+        return
+    minutos = PLAY_DO_AGORA.passos[passo]
+    paradas = [quadro.tz_convert(recorte.fuso) for quadro in raios.quadros_do_agora(raios.fim_do_agora(ultimo), minutos)]
+    escolhida = linha_do_tempo_com_play(paradas, passo, tocando, ritmo, PLAY_DO_AGORA, com_play=navegavel)
+    fim = escolhida.tz_convert("UTC").to_pydatetime()
+    inicio = fim - timedelta(minutes=minutos)
+    ao_vivo = escolhida == paradas[-1]
+    rodape = (f"A linha do tempo vai {raios.HORAS_DO_AGORA} h para trás e, no fim, acompanha o tempo real (atualiza "
+              f"sozinha a cada minuto); o ▶ toca de {passo} em {passo}." if navegavel else
+              f"Arraste a linha do tempo para ver as {raios.HORAS_DO_AGORA} h; no fim, ela acompanha o tempo real "
+              "(atualiza sozinha a cada minuto).")
+    if alcance == ALCANCES_DO_AGORA[0]:
+        raios_no_circulo(uf, recorte, inicio, fim, navegavel, ao_vivo, com_aneis, com_municipios, rodape)
     else:
-        raios_no_estado(uf, recorte, flashes, agora, janela, vista)
-    st.altair_chart(grafico_dos_raios(raios.por_barra(flashes[dentro], agora, recorte.fuso), uf), width="stretch")
-    st.caption(f"Os flashes dentro de {uf} a cada {raios.MINUTOS_POR_BARRA} min, nas últimas "
-               f"{raios.HORAS_DO_GRAFICO} h: mostra se a atividade cresce ou enfraquece. A última barra está em "
-               "andamento.")
+        raios_no_estado(uf, recorte, inicio, fim, navegavel, ao_vivo, rodape)
 
 
-def raios_no_estado(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, agora: datetime, janela: int,
-                    vista: str) -> None:
-    fim_local = agora.astimezone(recorte.fuso)
+@st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
+def grafico_do_agora(uf: str, recorte: config.Recorte) -> None:
+    agora = datetime.now(config.FUSO_UTC)
+    minuto = agora.strftime("%Y%m%d%H%M")
+    try:
+        ultimo = carregar_ultimo_do_glm(minuto)
+        if ultimo is None:
+            return
+        fim = raios.fim_do_agora(ultimo)
+        # As horas que ainda podem receber arquivos mudam de versão a cada minuto; as outras ficam
+        momentos = [carregar_momentos_da_hora(hora.to_pydatetime(), uf,
+                                              minuto if hora > agora - timedelta(minutes=70) else "")
+                    for hora in raios.horas_do_grafico(fim)]
+    except fonte.ErroFonte as erro:
+        st.error(f"Não foi possível ler os raios no banco ({erro}). A página tenta de novo a cada minuto.")
+        return
+    flashes = pd.DataFrame({"hora_utc": pd.to_datetime(pd.concat(momentos, ignore_index=True), utc=True)})
+    barras = raios.por_barra(flashes, fim - pd.Timedelta(seconds=1), recorte.fuso, horas=raios.HORAS_DO_AGORA)
+    st.altair_chart(grafico_dos_raios(barras, uf), width="stretch")
+    st.caption(f"Os flashes dentro de {uf} a cada {raios.MINUTOS_POR_BARRA} min, nas {raios.HORAS_DO_AGORA} h da linha "
+               "do tempo: mostra se a atividade cresce ou enfraquece. A última barra está em andamento.")
+
+
+def raios_no_estado(uf: str, recorte: config.Recorte, inicio: datetime, fim: datetime, navegavel: bool,
+                    ao_vivo: bool, rodape: str) -> None:
+    minutos = round((fim - inicio).total_seconds() / 60)
+    try:
+        flashes = carregar_raios_do_quadro(inicio, fim)
+    except fonte.ErroFonte as erro:
+        st.error(f"Não foi possível ler os raios no banco ({erro}). A página tenta de novo a cada minuto.")
+        return
+    quando = quando_do_quadro(inicio, fim, recorte.fuso, ao_vivo)
+    fim_local = fim.astimezone(recorte.fuso)
     arquivo = f"Mapa_raios_{uf}_{fim_local:%Y%m%d_%H%M}.png"
-    if vista == VISTAS_DO_AGORA[0]:
-        mapa_navegavel_do_estado(uf, recorte, flashes, agora, janela)
+    if navegavel:
+        mapa_navegavel_do_estado(uf, recorte, flashes, fim, minutos, ao_vivo, quando, rodape)
     else:
         _, meio_da_tela, _ = st.columns([1, 3, 1])
         with meio_da_tela:
-            st.image(png_do_estado(agora, janela, uf, flashes, recorte.fuso), width="stretch")
-        st.caption(f"Os flashes dos últimos {janela} min em {uf} e em volta, um a um, na cor do tempo, como no PNG do "
-                   "boletim. Atualiza sozinho a cada minuto.")
+            st.image(png_do_estado(fim, minutos, uf, flashes, recorte.fuso), width="stretch")
+        st.caption(f"Os flashes {quando} em {uf} e em volta, um a um, na cor do tempo, como no PNG do boletim. "
+                   + rodape)
     with menu_de_baixar("raios_estado"):
-        botao_do_boletim("raios_estado", arquivo,
-                         desenho_do_estado(flashes, agora, janela, uf, recorte.fuso))
+        botao_do_boletim("raios_estado", arquivo, desenho_do_estado(flashes, fim, minutos, uf, recorte.fuso))
 
 
-def mapa_navegavel_do_estado(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, agora: datetime,
-                             janela: int) -> None:
+def mapa_navegavel_do_estado(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, fim: datetime, minutos: int,
+                             ao_vivo: bool, quando: str, rodape: str) -> None:
     # Os flashes um a um, como no mapa de camadas (pedido de 30/11/2026), até raios.LIMITE_DE_PONTOS;
     # acima disso, os mais velhos vão em quadradinhos, por baixo
-    pontos, resto = raios.um_a_um_e_o_resto(flashes, agora, janela, recorte.fuso)
+    pontos, resto = raios.um_a_um_e_o_resto(flashes, fim, minutos, recorte.fuso, ao_vivo)
     pecas = camadas.flashes_por_tempo(pontos)
     if not resto.empty:
-        celulas = raios.celulas_da_janela(raios.em_celulas(resto, agora), agora, janela, recorte.fuso)
+        celulas = raios.celulas_da_janela(raios.em_celulas(resto, fim), fim, minutos, recorte.fuso, ao_vivo)
         pecas = [camadas.quadradinhos(celulas, "celulas_do_estado"), *pecas]
     st.pydeck_chart(mapa_dos_raios(uf, pecas, por_cima=True), key="mapa_raios_agora", height=ALTURA_MAPA)
     escala_no_mapa("escala_raios_agora",
-                   camadas.legenda(raios.rotulos_das_idades(), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
-    st.caption(f"{inteiro_br(len(pontos) + len(resto))} flashes nos últimos {janela} min no mapa, de {uf} e de até ~1° "
-               "em volta, um a um, com a cor do tempo: o mais novo por cima"
+                   camadas.legenda(raios.rotulos_das_idades(minutos), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
+    st.caption(f"{inteiro_br(len(pontos) + len(resto))} flashes {quando} no mapa, de {uf} e de até ~1° em volta, um a "
+               "um, com a cor do tempo: o mais novo por cima"
                + (f". Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)}, os {inteiro_br(len(resto))} mais velhos vão em "
                   "quadradinhos de 0,1° (~10 km), para o mapa não pesar no navegador" if not resto.empty else "")
                + f". **Passe o mouse** num flash para ver a hora. As contagens acima são só de dentro de {uf}. "
-                 "Atualiza sozinho a cada minuto.")
+               + rodape)
 
 
 def espec_da_densidade(quando: str, uf: str, rodape: str) -> mapas.EspecMapa:
@@ -5125,7 +5423,27 @@ def geotiff_dos_raios(por_celula: pd.DataFrame, uf: str, quando: str):
     return gravar
 
 
-def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> None:
+@st.cache_data(ttl=300, show_spinner=False, max_entries=24)
+def carregar_pontos_dos_raios(hora: datetime) -> pd.DataFrame:
+    return fonte.pontos_de_raios(hora)
+
+
+def periodo_dos_raios(uf: str, recorte: config.Recorte) -> tuple[date, date] | None:
+    # O período fica dentro do Período (pedido de 04/12/2026), e não na barra lateral: os dias de MS,
+    # desde que o GOES-19 tem GLM no bucket da NOAA
+    hoje = datetime.now(recorte.fuso).date()
+    intervalo = st.date_input("Período", min_value=config.PRIMEIRO_DIA_DO_GLM, max_value=hoje, format="DD/MM/YYYY",
+                              value=st.session_state.get("periodo_raios_guardado", (hoje - timedelta(days=1), hoje)),
+                              help=f"Os dias de {uf}, de 00:00 a 24:00 (até a última hora contada). O dia que falta "
+                                   "no banco pode ser buscado na NOAA logo abaixo.")
+    if len(intervalo) != 2:
+        st.info("Escolha a data inicial e a final.")
+        return None
+    st.session_state["periodo_raios_guardado"] = intervalo
+    return intervalo
+
+
+def periodo_de_raios(uf: str, recorte: config.Recorte) -> None:
     try:
         primeira, ultima = carregar_alcance_dos_raios()
     except fonte.ErroFonte as erro:
@@ -5135,16 +5453,14 @@ def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> No
         st.info("A contagem dos raios ainda não começou no banco. Ela vem do coletor (`python coletar.py raios`), "
                 "que roda de 10 em 10 minutos.")
         return
-    rotulo = st.segmented_control("Janela", list(JANELAS_DA_DENSIDADE), default="24 h", key="janela_raios_densidade",
-                                  help="As de 24 a 72 h terminam na última hora contada; a do período vai do primeiro "
-                                       "ao último dia da barra lateral, até a última hora contada.") or "24 h"
-    horas = JANELAS_DA_DENSIDADE[rotulo]
-    if horas is None:
-        inicio, fim = janela_do_periodo(intervalo, recorte)
-        fim = min(fim, ultima.to_pydatetime())     # as horas que ainda não passaram não faltam
-    else:
-        fim = ultima.to_pydatetime()
-        inicio = fim - timedelta(hours=horas)
+    intervalo = periodo_dos_raios(uf, recorte)
+    if intervalo is None:
+        return
+    inicio, fim = janela_do_periodo(intervalo, recorte)
+    fim = min(fim, ultima.to_pydatetime())     # as horas que ainda não passaram não faltam
+    if fim <= inicio:
+        st.info("Ainda não há hora contada nesse período.")
+        return
     try:
         por_celula, cobertura = carregar_raios_do_periodo(inicio, fim)
     except fonte.ErroFonte as erro:
@@ -5156,8 +5472,7 @@ def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> No
     if faltam["ausentes"]:
         de, ate = (primeira - pd.Timedelta(hours=1)).tz_convert(recorte.fuso), ultima.tz_convert(recorte.fuso)
         st.warning(f"{faltam['ausentes']} das {faltam['esperadas']} horas de {quando} não estão na contagem: o GLM no "
-                   f"banco vai de {de:%d/%m/%Y %H:%M} a {ate:%d/%m/%Y %H:%M}. O histórico chega aos poucos, de trás "
-                   "para frente, até 2018. O mapa soma só as horas contadas.")
+                   f"banco vai de {de:%d/%m/%Y %H:%M} a {ate:%d/%m/%Y %H:%M}. O mapa soma só as horas contadas.")
     elif faltam["previstos"] and faltam["faltando"] / faltam["previstos"] >= FALTA_QUE_AVISA:
         parte = f"{100 * faltam['faltando'] / faltam['previstos']:.1f}%".replace(".", ",")
         st.info(f"Faltam {inteiro_br(faltam['faltando'])} dos {inteiro_br(faltam['previstos'])} arquivos de 20 s do "
@@ -5165,17 +5480,35 @@ def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> No
     if faltam["ultima"] is not None:
         st.caption(f"A última hora ({fim_local - timedelta(hours=1):%H:%M} às {fim_local:%H:%M}) ainda está "
                    f"chegando: {faltam['ultima']} dos {config.ARQUIVOS_GLM_POR_HORA} arquivos de 20 s.")
+    agora = datetime.now(config.FUSO_UTC)
+    sem_pontos = raios.dias_sem_pontos(cobertura, inicio, fim, recorte.fuso, agora)
+    if sem_pontos:
+        quais = (f"de {_dias_br(sem_pontos)}" if len(sem_pontos) == 1 else
+                 f"de {len(sem_pontos)} dias do período ({_dias_br(sem_pontos)})")
+        st.caption(f"Os pontos {quais} não estão no banco: os flashes um a um ficavam só {config.DIAS_DOS_FLASHES_GLM} dias "
+                   "até 04/12/2026, e a contagem por célula ficou. Buscado de novo na NOAA, o dia volta com os "
+                   "pontos, e eles ficam.")
+    dias = raios.dias_que_faltam(cobertura, inicio, fim, recorte.fuso, agora)
+    if dias:
+        busca_de_raios(dias, sem_pontos)
     total = raios.total_no_estado(por_celula, contorno_do_estado(uf))
     rodape = f"{inteiro_br(total)} flashes no estado, contados em células de 0,1°"
     um, dois = st.columns(2)
-    um.metric(f"Flashes em {uf}", inteiro_br(total))
+    um.metric(f"Flashes em {uf}", inteiro_br(total), help=f"No período inteiro, {quando}.")
     tabela = raios.densidade(por_celula)
     maior = float(tabela["densidade"].max()) if not tabela.empty else 0.0
     dois.metric("Maior densidade", f"{maior:.2f} {raios.UNIDADE_DENSIDADE}".replace(".", ","),
-                help="A da célula de 0,1° com mais flashes por km², no mapa inteiro (o estado e ~1° em volta).")
-    vista = st.segmented_control("Mapa", VISTAS_DA_DENSIDADE, default=VISTAS_DA_DENSIDADE[0],
-                                 key="vista_raios_densidade") or VISTAS_DA_DENSIDADE[0]
-    if vista == VISTAS_DA_DENSIDADE[0]:
+                help="A da célula de 0,1° com mais flashes por km², no período inteiro e no mapa inteiro (o estado e "
+                     "~1° em volta).")
+    mapa = st.segmented_control("Mapa", MAPAS_DO_PERIODO, default=MAPAS_DO_PERIODO[0], key="mapa_raios_periodo",
+                                help="Os pontos: os flashes de dentro do estado, um a um, hora a hora. A densidade e o "
+                                     "boletim: os flashes do período inteiro por km², em células de 0,1°.") \
+        or MAPAS_DO_PERIODO[0]
+    if mapa == MAPAS_DO_PERIODO[0]:
+        pontos_do_periodo(uf, recorte, inicio, fim, cobertura, agora)
+        return
+    st.session_state[TOCANDO_OS_RAIOS] = False
+    if mapa == MAPAS_DO_PERIODO[1]:
         camada = camadas.quadradinhos(raios.celulas_do_mapa(por_celula), "celulas")
         st.pydeck_chart(mapa_dos_raios(uf, [camada], por_cima=False), key="mapa_raios_densidade", height=ALTURA_MAPA)
         classes = list(zip(raios.CORES_DENSIDADE, raios.rotulos_das_classes()))[::-1]
@@ -5195,26 +5528,486 @@ def densidade_de_raios(uf: str, recorte: config.Recorte, intervalo: tuple) -> No
                          geotiff_dos_raios(por_celula, uf, quando))
 
 
+# O play das linhas do tempo dos raios (pedido de 04/12/2026): tocando, o quadro se refaz sozinho a
+# cada tantos segundos e anda um passo. Ligar e desligar refaz a página inteira: é quando o
+# Streamlit liga ou desliga o "rodar sozinho" de um fragmento (o navegador zera os timers a cada
+# página inteira). Fora do mapa que toca (outra vista, outro mapa ou outra página), o play para.
+# Abaixo de ~0,6 s por quadro o servidor não acompanha: em 0,2 s, saía ~1 quadro por segundo, e
+# alguns fora de ordem (medido em 17/11/2026, o dia mais cheio, no painel de teste)
+RITMOS_DE_HORA = {"Lento": 3.0, "Normal": 2.0, "Rápido": 1.0}
+RITMOS_DE_MINUTOS = {"Lento": 1.0, "Normal": 0.8, "Rápido": 0.6}
+
+
+@dataclass(frozen=True)
+class Play:
+    # As chaves da Session State e as opções de uma linha do tempo com play
+    tocando: str
+    quando: str
+    mostrado: str
+    passo: str
+    ritmo: str
+    botao: str
+    passos: dict          # o rótulo do passo e os minutos dele
+    ritmos: dict          # para cada passo, a velocidade e os segundos por quadro
+    padrao: str           # o passo de quem chega
+    ajuda_do_passo: str
+    pelo_fim: bool        # as paradas são o fim de cada quadro (o Agora), e não o começo (o Período)
+
+    @property
+    def no_fim(self) -> str:
+        return f"{self.mostrado}_no_fim"
+
+
+# Os pontos do Período: de 1 h (os pontos da hora, com a cor do quarto dela) ou de 10 min (só os
+# flashes daqueles 10 minutos)
+PASSOS_DO_PLAY = {"1 h": 60, "10 min": 10}
+COR_DOS_10_MIN = "#fff200"
+TOCANDO_OS_RAIOS = "raios_tocando"
+PLAY_DOS_PONTOS = Play(
+    tocando=TOCANDO_OS_RAIOS, quando="quando_raios_periodo", mostrado="raios_hora_mostrada", passo="passo_raios",
+    ritmo="ritmo_raios", botao="play_raios", passos=PASSOS_DO_PLAY,
+    ritmos={"1 h": RITMOS_DE_HORA, "10 min": RITMOS_DE_MINUTOS}, padrao="1 h",
+    ajuda_do_passo="1 h: os flashes da hora, com a cor do quarto dela. 10 min: só os flashes daqueles 10 minutos, numa "
+                   "cor só.", pelo_fim=False)
+# O Agora: as 24 h até o último arquivo do GLM, de 5, 15, 30 ou 60 min por quadro
+PLAY_DO_AGORA = Play(
+    tocando="raios_agora_tocando", quando="quando_raios_agora", mostrado="raios_agora_mostrado",
+    passo="passo_raios_agora", ritmo="ritmo_raios_agora", botao="play_raios_agora",
+    passos={f"{minutos} min": minutos for minutos in raios.PASSOS_DO_AGORA},
+    ritmos={f"{minutos} min": RITMOS_DE_MINUTOS if minutos <= 15 else RITMOS_DE_HORA
+            for minutos in raios.PASSOS_DO_AGORA},
+    padrao=f"{raios.PASSOS_DO_AGORA[-1]} min",
+    ajuda_do_passo="Quantos minutos de flashes vão em cada quadro, com a cor do tempo até o fim dele, e de quanto a "
+                   "linha do tempo anda. O último quadro é sempre o dos últimos tantos minutos.", pelo_fim=True)
+
+
+def pontos_do_periodo(uf: str, recorte: config.Recorte, inicio: datetime, fim: datetime, cobertura: pd.DataFrame,
+                      agora: datetime) -> None:
+    # Os flashes de dentro do estado hora a hora, um a um, com a cor do quarto da hora em que caíram
+    # (pedido de 04/12/2026): a linha do tempo é a dos Mapas do observado, com o play
+    comecos = raios.horas_do_periodo(inicio, fim, recorte.fuso)
+    passo = st.session_state.get(PLAY_DOS_PONTOS.passo) or PLAY_DOS_PONTOS.padrao
+    paradas = raios.paradas_do_play(comecos, PASSOS_DO_PLAY[passo])
+    tocando = bool(st.session_state.get(PLAY_DOS_PONTOS.tocando)) and len(paradas) > 1
+    ritmo = st.session_state.get(PLAY_DOS_PONTOS.ritmo) or "Normal"
+    quadro = st.fragment(quadro_dos_pontos, run_every=PLAY_DOS_PONTOS.ritmos[passo][ritmo] if tocando else None)
+    quadro(uf, recorte, paradas, passo, cobertura, agora, tocando, ritmo)
+
+
+def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str, play: Play,
+                            com_play: bool = True, rotulo: Callable[[pd.Timestamp], str] | None = None) -> pd.Timestamp:
+    # `rotulo`: o que a linha do tempo escreve de cada parada; sem ele, o trecho do passo
+    estado = st.session_state
+    # O passo ou a velocidade mudaram: a página inteira, para refazer as paradas e o ritmo do play
+    if ((estado.get(play.passo) or play.padrao) != passo
+            or (tocando and (estado.get(play.ritmo) or "Normal") != ritmo)):
+        st.rerun()
+    # Quem estava no último quadro e não arrastou a linha do tempo acompanha o fim (o Agora)
+    arrastou = estado.get(play.quando) != estado.get(play.mostrado)
+    no_fim = play.pelo_fim and estado.get(play.no_fim, True) and not arrastou
+    # Sempre pela Session State: com as paradas novas (outro passo), o Streamlit trata a linha do tempo
+    # como outra e, sem isto, ela voltaria para o começo
+    estado[play.quando] = raios.parada_da_linha_do_tempo(paradas, estado.get(play.quando), play.pelo_fim, no_fim)
+    if len(paradas) == 1:
+        estado[play.mostrado] = paradas[0]
+        estado[play.no_fim] = True
+        return paradas[0]
+    # O quadro que veio sozinho, e não de um clique no play ou na linha do tempo, anda um passo; no
+    # fim, o play para
+    sozinho = not estado.get(play.botao) and estado[play.quando] == estado.get(play.mostrado)
+    if tocando and sozinho:
+        seguinte = paradas.index(estado[play.quando]) + 1
+        if seguinte < len(paradas):
+            estado[play.quando] = paradas[seguinte]
+        else:
+            estado[play.tocando] = False
+            st.rerun()
+    if com_play:
+        botao, deslizante, de_quanto, velocidade = st.columns([1, 10, 2.5, 2.5], vertical_alignment="bottom")
+        if botao.button("", icon=":material/pause:" if tocando else ":material/play_arrow:", key=play.botao,
+                        help="Pausar" if tocando else "Tocar, um passo atrás do outro (do começo, se estiver no fim)"):
+            if not tocando and estado[play.quando] == paradas[-1]:
+                estado[play.quando] = paradas[0]
+            estado[play.tocando] = not tocando
+            st.rerun()
+    else:
+        deslizante, de_quanto = st.columns([13.5, 2.5], vertical_alignment="bottom")
+    de_quanto.selectbox("Passo", list(play.passos), index=list(play.passos).index(play.padrao), key=play.passo,
+                        help=play.ajuda_do_passo)
+    if com_play:
+        ritmos = play.ritmos[passo]
+        velocidade.selectbox("Velocidade", list(ritmos), index=list(ritmos).index("Normal"), key=play.ritmo,
+                             help="; ".join(f"{nome}: um passo a cada {segundos:g} s".replace(".", ",")
+                                            for nome, segundos in ritmos.items()) + ".")
+    minutos = timedelta(minutes=play.passos[passo])
+
+    def do_passo(marca: pd.Timestamp) -> str:
+        comeco = marca - minutos if play.pelo_fim else marca
+        return f"{comeco:%d/%m %H:%M} às {comeco + minutos:%H:%M}"
+
+    with deslizante:
+        st.html(_estilo_da_linha_do_tempo(play.quando, variaveis.marcas_dos_dias(paradas)))
+        escolhida = st.select_slider("Quando", options=paradas, key=play.quando, format_func=rotulo or do_passo)
+    estado[play.mostrado] = escolhida
+    estado[play.no_fim] = escolhida == paradas[-1]
+    return escolhida
+
+
+def quadro_dos_pontos(uf: str, recorte: config.Recorte, paradas: list, passo: str, cobertura: pd.DataFrame,
+                      agora: datetime, tocando: bool, ritmo: str) -> None:
+    comeco = linha_do_tempo_com_play(paradas, passo, tocando, ritmo, PLAY_DOS_PONTOS)
+    minutos = PASSOS_DO_PLAY[passo]
+    inicio_da_hora = comeco.floor("h")
+    hora = (inicio_da_hora + pd.Timedelta(hours=1)).tz_convert("UTC")
+    rotulo = f"{comeco:%d/%m/%Y}, das {comeco:%H:%M} às {comeco + timedelta(minutes=minutos):%H:%M}"
+    linha = cobertura[cobertura["hora_utc"] == hora]
+    copiados = float(linha["pontos"].iloc[0]) if not linha.empty else math.nan
+    if math.isnan(copiados):
+        if linha.empty:
+            st.info(f"A hora de {rotulo}, não está na contagem: os pontos dela também não.")
+        elif hora <= pd.Timestamp(agora) - pd.Timedelta(days=config.DIAS_DOS_FLASHES_GLM):
+            st.info(f"Os pontos de {rotulo}, não estão no banco: busque o dia na NOAA, logo acima, para vê-los.")
+        else:
+            st.info(f"Os pontos de {rotulo}, ainda estão sendo copiados pelo coletor dos raios, que roda de 10 em 10 "
+                    "minutos.")
+        st.pydeck_chart(mapa_dos_raios(uf, [], por_cima=True), key="mapa_raios_pontos", height=ALTURA_MAPA)
+        return
+    try:
+        flashes = carregar_pontos_dos_raios(hora.to_pydatetime())
+    except fonte.ErroFonte as erro:
+        st.error(f"Não foi possível ler os pontos dos raios no banco ({erro}).")
+        return
+    if minutos < 60:
+        flashes = raios.flashes_do_trecho(flashes, comeco, minutos)
+    sobra = max(len(flashes) - raios.LIMITE_DE_PONTOS, 0)
+    pontos = raios.pontos_por_quarto(flashes.iloc[sobra:], hora, recorte.fuso)
+    if minutos < 60:
+        pontos["cor"] = [interativo.rgba(COR_DOS_10_MIN)] * len(pontos)
+        legenda = camadas.legenda([(COR_DOS_10_MIN, "flashes dos 10 min")], "10 min", sobre_o_mapa=True)
+    else:
+        legenda = camadas.legenda(raios.rotulos_dos_quartos(), raios.LEGENDA_DOS_QUARTOS, sobre_o_mapa=True)
+    st.pydeck_chart(mapa_dos_raios(uf, camadas.flashes_por_tempo(pontos), por_cima=True), key="mapa_raios_pontos",
+                    height=ALTURA_MAPA)
+    escala_no_mapa("escala_raios_pontos", legenda)
+    chegando = hora > pd.Timestamp(agora).floor("h")
+    cores = ("com a cor do quarto da hora em que caíram: o mais novo por cima" if minutos == 60 else
+             "o mais novo por cima")
+    st.caption(f"{inteiro_br(len(flashes))} flashes em {uf} em {rotulo} (horário de {uf}), um a um, {cores}"
+               + (f". Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)}, ficam os {inteiro_br(raios.LIMITE_DE_PONTOS)} "
+                  "mais novos" if sobra else "")
+               + (". A hora ainda está chegando" if chegando else "")
+               + f". **Passe o mouse** num flash para ver a hora; o ▶ toca de {passo} em {passo}.")
+
+
+def _dias_br(dias) -> str:
+    return ", ".join(f"{dia:%d/%m/%Y}" for dia in sorted(dias))
+
+
+def _quanto_falta(falta: timedelta) -> str:
+    minutos = math.ceil(falta.total_seconds() / 60)
+    if minutos <= 1:
+        return "menos de 1 min"
+    return f"~{minutos} min" if minutos < 60 else f"~{minutos // 60} h {minutos % 60:02d} min"
+
+
+def _avisos_dos_dias_prontos(situacao: dict) -> list[tuple[str, str]]:
+    # Os dias que esta sessão pediu ou viu na fila e que já terminaram, um aviso para cada: eles saem
+    # da lista, e o aviso não se repete (nem entre a página Raios e o vigia das outras)
+    vistos = st.session_state.get(PEDIDOS_DA_SESSAO, set())
+    prontos = sorted(dia for dia in vistos if situacao.get(dia) not in fonte.PEDIDO_PENDENTE)
+    st.session_state[PEDIDOS_DA_SESSAO] = vistos - set(prontos)
+    return [(f"Raios de {dia:%d/%m/%Y}: algum arquivo não veio do bucket da NOAA. Dá para pedir de novo na "
+             "página Raios, no Período.", ":material/warning:") if situacao.get(dia) == fonte.PEDIDO_FALHOU else
+            (f"Raios de {dia:%d/%m/%Y} buscados na NOAA: o dia já está na página Raios, no Período.",
+             ":material/check_circle:")
+            for dia in prontos]
+
+
+def andamento_da_busca_de_raios(pedidos: pd.DataFrame, arquivos: dict) -> None:
+    # A caixa azul com a barra do dia que está sendo buscado e a do pedido inteiro (pedido de 04/12/2026)
+    andamento = raios.andamento_da_busca(pedidos, arquivos, datetime.now(config.FUSO_UTC), ARQUIVOS_GLM_POR_DIA)
+    st.markdown(ESTILO_DA_BUSCA, unsafe_allow_html=True)
+    with st.container(key="andamento_dos_raios"):
+        st.markdown(":material/satellite_alt: Buscando na NOAA os dias pedidos, um por vez (~3 min cada). Pode sair "
+                    "da página: a busca continua, o mapa se atualiza sozinho e um aviso aparece quando cada dia "
+                    "ficar pronto.")
+        for dia in andamento["buscando"]:
+            texto = (f"**{dia['dia']:%d/%m/%Y}**: {inteiro_br(dia['arquivos'])} de {inteiro_br(ARQUIVOS_GLM_POR_DIA)} "
+                     f"arquivos de 20 s ({dia['fracao']:.0%})")
+            if dia["falta"] is not None:
+                texto += f", falta {_quanto_falta(dia['falta'])}"
+            st.progress(dia["fracao"], text=texto)
+        if andamento["total"] > 1 or not andamento["buscando"]:
+            texto = f"Pedido: {andamento['terminados']} de {andamento['total']} dias prontos"
+            if andamento["na_fila"]:
+                texto += " · na fila: " + ", ".join(f"{dia:%d/%m}" for dia in andamento["na_fila"])
+            if andamento["falta"] is not None:
+                texto += f" · falta {_quanto_falta(andamento['falta'])} no todo"
+            elif not andamento["buscando"]:
+                texto += " · a busca começa em até 1 minuto"
+            st.progress(andamento["fracao"], text=texto)
+
+
+@st.fragment(run_every=ATUALIZACAO_DOS_PEDIDOS)
+def busca_de_raios(dias: list[date], sem_pontos=()) -> None:
+    # Os dias que faltam no período: o botão que os pede e o andamento dos que já foram pedidos. O
+    # dia já buscado que está sem os pontos (os flashes dele saíram da glm_rt) pode ser pedido de novo
+    buscaveis = [dia for dia in dias if dia >= config.PRIMEIRO_DIA_DO_GLM]
+    if len(buscaveis) < len(dias):
+        st.caption(f"Antes de {config.PRIMEIRO_DIA_DO_GLM:%d/%m/%Y} o GOES-19 não tinha GLM no bucket da NOAA: "
+                   f"{len(dias) - len(buscaveis)} dias do período não podem ser buscados.")
+    if not buscaveis:
+        return
+    vistos = st.session_state.get(PEDIDOS_DA_SESSAO, set())
+    try:
+        pedidos, arquivos = fonte.pedidos_de_raios(sorted(set(buscaveis) | vistos))
+    except fonte.ErroFonte as erro:
+        if "pedidos_glm" in str(erro):
+            st.caption("A busca de dias na NOAA precisa da tabela dos pedidos no banco: `python coletar.py esquema`.")
+        else:
+            st.caption(f"A busca de dias na NOAA não está disponível ({erro}).")
+        return
+    situacao = dict(zip(pedidos["dia"], pedidos["situacao"]))
+    pendentes = [dia for dia in buscaveis if situacao.get(dia) in fonte.PEDIDO_PENDENTE]
+    avisos = _avisos_dos_dias_prontos(situacao)
+    st.session_state[PEDIDOS_DA_SESSAO] = st.session_state[PEDIDOS_DA_SESSAO] | set(pendentes)
+    na_pagina = st.session_state.get("raios_pedidos_pendentes", set())
+    st.session_state["raios_pedidos_pendentes"] = set(pendentes)
+    if any(dia in buscaveis and dia not in pendentes for dia in na_pagina):
+        # Um dia terminou e já está contado: o aviso e o mapa precisam da contagem nova
+        carregar_raios_do_periodo.clear()
+        carregar_pontos_dos_raios.clear()
+        carregar_alcance_dos_raios.clear()
+        st.session_state[AVISOS_DOS_RAIOS] = st.session_state.get(AVISOS_DOS_RAIOS, []) + avisos
+        st.rerun()
+    for texto, icone in avisos:
+        st.toast(texto, icon=icone, duration="long")
+    if pendentes:
+        andamento_da_busca_de_raios(pedidos, arquivos)
+    prontos = [dia for dia in buscaveis if situacao.get(dia) == fonte.PEDIDO_PRONTO and dia not in sem_pontos]
+    if prontos:
+        st.caption(f"Já buscados, mas a NOAA não tem todas as horas: {_dias_br(prontos)}.")
+    falharam = [dia for dia in buscaveis if situacao.get(dia) == fonte.PEDIDO_FALHOU]
+    if falharam:
+        st.caption(f"Na última busca, algum arquivo não veio do bucket da NOAA: {_dias_br(falharam)}. Dá para "
+                   "pedir de novo.")
+    a_pedir = [dia for dia in buscaveis if dia not in pendentes and dia not in prontos]
+    if not a_pedir:
+        return
+    pedir = a_pedir[:config.MAXIMO_DE_DIAS_POR_PEDIDO_GLM]    # os mais novos
+    rotulo = "Buscar na NOAA o dia que falta" if len(pedir) == 1 else f"Buscar na NOAA os {len(pedir)} dias que faltam"
+    if len(a_pedir) > len(pedir):
+        rotulo += f" (os mais recentes dos {len(a_pedir)})"
+    if st.button(rotulo, icon=":material/satellite_alt:", key="pedir_raios",
+                 help=f"{_dias_br(pedir)}. O coletor busca um dia por vez no bucket da NOAA (~3 min e ~1,2 GB "
+                      f"cada), até {config.MAXIMO_DE_DIAS_POR_PEDIDO_GLM} por clique, e a contagem deles fica "
+                      "guardada no banco."):
+        try:
+            fonte.pedir_raios(pedir)
+        except fonte.ErroFonte as erro:
+            st.error(f"Não foi possível gravar o pedido ({erro}).")
+            return
+        st.session_state["raios_pedidos_pendentes"] = set(pendentes) | set(pedir)
+        st.session_state[PEDIDOS_DA_SESSAO] = st.session_state[PEDIDOS_DA_SESSAO] | set(pedir)
+        st.rerun(scope="fragment")
+
+
+@st.fragment(run_every=ATUALIZACAO_DOS_PEDIDOS)
+def vigia_dos_pedidos_de_raios() -> None:
+    # Em qualquer página, o aviso flutuante de quando um dia que esta sessão pediu (ou viu na fila)
+    # termina; o cache dos raios recomeça, para o Período e o mapa de camadas lerem o dia novo
+    vistos = st.session_state.get(PEDIDOS_DA_SESSAO, set())
+    if not vistos:
+        return
+    try:
+        pedidos, _ = fonte.pedidos_de_raios(sorted(vistos))
+    except fonte.ErroFonte:
+        return
+    avisos = _avisos_dos_dias_prontos(dict(zip(pedidos["dia"], pedidos["situacao"])))
+    if avisos:
+        carregar_raios_do_periodo.clear()
+        carregar_pontos_dos_raios.clear()
+        carregar_alcance_dos_raios.clear()
+    for texto, icone in avisos:
+        st.toast(texto, icon=icone, duration="long")
+
+
 def pagina_raios() -> None:
     st.title("Raios (GOES-19)")
+    # Só MS (pedido de 04/12/2026): sem o estado na barra lateral, e o período fica dentro do Período
+    uf, recorte = config.UF, config.recorte_de(config.UF)
+    with st.sidebar:
+        st.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
+                    help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado e "
+                         "dos municípios (no círculo do Agora, os estados do Brasil e os países em volta).")
+    st.caption(SOBRE_O_GLM + f" O **Agora** mostra as últimas {raios.HORAS_DO_AGORA} h até "
+               f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS}, numa linha do tempo que "
+               "acompanha o tempo real; o "
+               f"**Período**, os flashes de {uf} hora a hora, um a um, e os do período por km².")
+    vista = st.segmented_control("Ver", VISTAS_DOS_RAIOS, default=VISTAS_DOS_RAIOS[0], key="vista_raios",
+                                 label_visibility="collapsed") or VISTAS_DOS_RAIOS[0]
+    if vista == VISTAS_DOS_RAIOS[0]:
+        st.session_state[TOCANDO_OS_RAIOS] = False
+        raios_agora(uf, recorte)
+    else:
+        st.session_state[PLAY_DO_AGORA.tocando] = False
+        periodo_de_raios(uf, recorte)
+
+
+# =====================================================
+# OS RIOS (ANA)
+# =====================================================
+# A cota e a vazão das fluviométricas telemétricas da ANA (app/rios.py), as de MS e as dos vizinhos a
+# até 100 km da divisa (pedido de 02/12/2026): o mapa com a tendência de cada estação, a tabela da
+# situação e os gráficos das escolhidas no período. Só do banco, como os raios
+SITUACOES_DOS_RIOS = ("Agora", "No fim do período")
+# O "Agora" lê para trás o bastante para a estação com a última leitura de até 6 h atrás ainda ter a
+# de 24 h antes dela: a leitura mais nova no banco tem horas (em 02/12/2026, às 15:10 de MS, era a
+# das 12:00), e com 27 h para trás 14 estações ficavam sem a variação
+AGORA_DOS_RIOS = rios.VARIACAO + rios.RECENTE + rios.FOLGA_DA_VARIACAO
+# Nos gráficos, no máximo estas estações juntas: mais que isso, as linhas viram um novelo
+ESTACOES_NOS_RIOS = 8
+SOBRE_OS_RIOS = (f"A cota (cm) e a vazão (m³/s) das estações fluviométricas telemétricas da ANA, em {config.NOME_UF} e "
+                 f"a até {config.FAIXA_ANA_KM} km da divisa, só as leituras que a ANA dá como boas. A cota é a da régua "
+                 "de cada estação: não é profundidade, e a de uma estação não se compara com a de outra. O que se "
+                 "compara é quanto ela mudou.")
+AJUDA_DAS_USINAS = ("As estações das usinas hidrelétricas (PCH, UHE e CGH), quatro de cada cinco. Ali o rio sobe "
+                    "e desce com a operação da usina, e a régua do barramento mede o reservatório.")
+
+
+def fluviometricas() -> pd.DataFrame:
+    # As fluviométricas da ANA com leitura no banco, sem o "ANA · " do nome: na página só há a ANA
+    try:
+        cadastro = _cadastro_ana()
+    except fonte.ErroFonte:
+        return pd.DataFrame(columns=fonte.COLUNAS_ESTACOES_ANA)
+    delas = cadastro[cadastro["TIPO"] == fonte.FLUVIOMETRICA]
+    return delas.assign(**{"Estação": delas["Estação"].map(mapas.sem_a_rede)}).reset_index(drop=True)
+
+
+# Como a chuva da ANA: o coletor grava a cada hora
+@st.cache_data(ttl=600, show_spinner=False)
+def carregar_rios(inicio: datetime, fim: datetime) -> pd.DataFrame:
+    try:
+        return rios.juntar(fonte.rio_ana(fluviometricas(), inicio, fim))
+    except fonte.ErroFonte:
+        return pd.DataFrame(columns=rios.COLUNAS_DAS_LEITURAS)
+
+
+def legenda_dos_rios(contagem: dict[str, int]) -> str:
+    itens = [("rgb({}, {}, {})".format(*rios.CORES[nome]), f"{nome} ({quantas})")
+             for nome, quantas in contagem.items() if quantas]
+    return camadas.legenda(itens, "A cota em 24 h", sobre_o_mapa=True)
+
+
+def mapa_dos_rios(pontos: pd.DataFrame, uf: str, recorte: config.Recorte) -> pdk.Deck:
+    pilha = [*camadas.limites(*contornos_interativos(uf)), camadas.estacoes(pontos),
+             *camadas.rotulos_dos_valores(pontos)]
+    return camadas.deck(pilha, pdk.ViewState(**visao_inicial(recorte)), st.session_state.get("fundo_interativo", True))
+
+
+def estacao_clicada_nos_rios(evento) -> None:
+    # A estação clicada no mapa entra na lista dos gráficos, uma vez por clique: a seleção do mapa fica
+    # de uma execução para a outra, e sem guardar o último clique a estação tirada da lista voltaria
+    objetos = evento.selection.get("objects", {}) if evento is not None else {}
+    clicada = objetos["estacoes"][0]["titulo"] if objetos.get("estacoes") else None
+    if clicada and clicada != st.session_state.get("rios_clique"):
+        escolhidas = [nome for nome in st.session_state.get("rios_estacoes", []) if nome != clicada]
+        st.session_state["rios_estacoes"] = [*escolhidas, clicada][-ESTACOES_NOS_RIOS:]
+    st.session_state["rios_clique"] = clicada
+
+
+def situacao_dos_rios(tabela: pd.DataFrame, uf: str, recorte: config.Recorte, ate: pd.Timestamp) -> None:
+    valor = st.segmented_control("Número no mapa", list(rios.VALORES_NO_MAPA), default=list(rios.VALORES_NO_MAPA)[0],
+                                 key="rios_valor") or list(rios.VALORES_NO_MAPA)[0]
+    evento = st.pydeck_chart(mapa_dos_rios(rios.pontos(tabela, valor), uf, recorte), on_select="rerun",
+                             selection_mode="single-object", key="mapa_rios", height=ALTURA_MAPA)
+    escala_no_mapa("escala_rios", legenda_dos_rios(rios.contagem(tabela)))
+    estacao_clicada_nos_rios(evento)
+    st.caption(f"A cor é quanto a cota mudou nas 24 h até a última leitura de cada estação: até "
+               f"{rios.ESTAVEL_CM:.0f} cm, para cima ou para baixo, é estável. Em branco, a estação sem leitura nas "
+               f"{rios.RECENTE.total_seconds() / 3600:.0f} h antes de {ate:%d/%m %H:%M}. Role para aproximar, arraste "
+               "para deslocar, passe o mouse numa estação para ver a cota e a vazão, e **clique** para ver o período "
+               "dela nos gráficos, embaixo. Dados: ANA.")
+    st.subheader("Situação das estações")
+    mostrada = tabela.assign(**{"Última leitura": tabela["Última leitura"].dt.tz_convert(recorte.fuso)
+                                .dt.tz_localize(None)})
+    st.dataframe(coleta.arredondado(mostrada.drop(columns=["CD_ESTACAO", "Latitude", "Longitude"])), width="stretch",
+                 height=400, hide_index=True,
+                 column_config={"Última leitura": st.column_config.DatetimeColumn(format="DD/MM HH:mm")})
+    st.download_button("Baixar CSV", coleta.csv(mostrada.rename(columns={"CD_ESTACAO": "Código"})),
+                       file_name=f"rios_{ate:%Y%m%d_%H%M}.csv", mime="text/csv", key="csv_rios")
+
+
+def graficos_dos_rios(leituras: pd.DataFrame, cadastro: pd.DataFrame, intervalo: tuple, uf: str) -> None:
+    st.subheader(f"Cota e vazão: {texto_do_periodo(intervalo)}")
+    modo = MODOS_GRAFICO[st.radio("Agregação", list(MODOS_GRAFICO), horizontal=True, key="rios_modo")]
+    rio_de = dict(zip(cadastro["Estação"], cadastro["RIO"]))
+    opcoes = list(cadastro["Estação"])
+    # A estação que saiu da lista (as usinas desligadas) sai também da escolha
+    st.session_state["rios_estacoes"] = [nome for nome in st.session_state.get("rios_estacoes", []) if nome in rio_de]
+    nomes = st.multiselect("Estações", opcoes, key="rios_estacoes", max_selections=ESTACOES_NOS_RIOS,
+                           format_func=lambda nome: f"{nome} · {rio_de[nome]}" if isinstance(rio_de[nome], str) else nome,
+                           placeholder="Clique numa estação no mapa, ou escolha aqui")
+    if not nomes:
+        st.caption("**Clique numa estação** no mapa, ou escolha na lista, para ver a cota e a vazão dela no período.")
+        return
+    for medida, zero_na_base, casas in ((rios.COTA, False, 0), (rios.VAZAO, True, 1)):
+        longo = rios.serie(leituras, nomes, medida, modo)
+        if longo.empty:
+            st.caption(f"Sem {rios.SERIES[medida].split(' (')[0].lower()} das estações escolhidas no período.")
+            continue
+        st.altair_chart(desenhar(longo, rios.SERIES[medida], zero_na_base, modo, casas), width="stretch")
+    st.caption(("Por dia, a média das leituras do dia" if modo == variaveis.DIA else
+                "Hora a hora, a média das leituras de cada hora (a das 13:15 à das 14:00 vão para as 14:00)")
+               + ". Nem toda estação mede a vazão." + NAVEGAR_NO_GRAFICO + " Dados: ANA.")
+    with st.expander("Ver e baixar as leituras"):
+        delas = leituras[leituras["Estação"].isin(nomes)].sort_values(["Estação", "dt_utc"])
+        planilha = (delas.assign(**{"Código": delas["Estação"].map(dict(zip(cadastro["Estação"], cadastro["CD_ESTACAO"]))),
+                                    f"{coleta.DATA_LOCAL} ({uf})": delas["dt_local"].dt.tz_localize(None)})
+                    .rename(columns=rios.SERIES)
+                    [["Estação", "Código", f"{coleta.DATA_LOCAL} ({uf})", *rios.SERIES.values()]])
+        st.dataframe(coleta.arredondado(planilha), width="stretch", height=300, hide_index=True)
+        st.download_button("Baixar CSV", coleta.csv(planilha), mime="text/csv", key="csv_leituras_rios",
+                           file_name=f"rios_leituras_{intervalo[0]:%Y%m%d}_a_{intervalo[1]:%Y%m%d}.csv")
+
+
+def pagina_rios() -> None:
+    st.title("Rios (ANA)")
     with st.sidebar:
         st.header("Filtros")
         uf, recorte, intervalo = filtros_de_estado_e_periodo()
         st.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
                     help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado e "
-                         "dos municípios (no círculo do Agora, os estados do Brasil e os países em volta).")
+                         "dos municípios.")
+        usinas = st.checkbox("Estações das usinas", value=True, key="rios_usinas", help=AJUDA_DAS_USINAS)
     if uf != config.UF:
-        st.info(f"Os raios são contados só em {config.NOME_UF} e em volta: escolha {config.UF} na barra lateral.")
+        st.info(f"Os rios vêm do coletor da ANA de {config.NOME_UF}: escolha {config.UF} na barra lateral.")
         st.stop()
-    st.caption(SOBRE_O_GLM + f" O **Agora** mostra os flashes da última hora até "
-               f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS} e se atualiza sozinho; a "
-               "**Densidade**, os de um período, por km².")
-    vista = st.segmented_control("Ver", VISTAS_DOS_RAIOS, default=VISTAS_DOS_RAIOS[0], key="vista_raios",
-                                 label_visibility="collapsed") or VISTAS_DOS_RAIOS[0]
-    if vista == VISTAS_DOS_RAIOS[0]:
-        raios_agora(uf, recorte)
+    st.caption(SOBRE_OS_RIOS)
+    cadastro = fluviometricas()
+    if not usinas:
+        cadastro = cadastro[~cadastro["Estação"].map(rios.de_usina)].reset_index(drop=True)
+    situacao = st.segmented_control("Situação", SITUACOES_DOS_RIOS, default=SITUACOES_DOS_RIOS[0],
+                                    key="rios_situacao") or SITUACOES_DOS_RIOS[0]
+    # Dez minutos na chave do cache, como o ttl
+    agora = pd.Timestamp.now(tz=config.FUSO_UTC).floor("10min")
+    inicio, fim = janela_do_periodo(intervalo, recorte)
+    with st.spinner("Consultando os rios"):
+        do_periodo = carregar_rios(inicio, fim)
+        if situacao == SITUACOES_DOS_RIOS[0]:
+            leituras = carregar_rios((agora - AGORA_DOS_RIOS).to_pydatetime(), agora.to_pydatetime())
+            ate = agora
+        else:
+            leituras, ate = do_periodo, min(pd.Timestamp(fim), agora)
+    ate = ate.tz_convert(recorte.fuso)
+    tabela = rios.situacao(leituras[leituras["Estação"].isin(cadastro["Estação"])], cadastro, ate)
+    if tabela.empty:
+        st.info("Nenhuma fluviométrica da ANA com leitura "
+                + ("nas últimas 24 h." if situacao == SITUACOES_DOS_RIOS[0] else "no período."))
     else:
-        densidade_de_raios(uf, recorte, intervalo)
+        situacao_dos_rios(tabela, uf, recorte, ate)
+    graficos_dos_rios(do_periodo[do_periodo["Estação"].isin(cadastro["Estação"])], cadastro, intervalo, uf)
 
 
 # =====================================================
@@ -5248,39 +6041,71 @@ PROPORCAO_DO_MAPA_DE_CAMADAS = [0.82, 0.18]
 PROPORCAO_DOS_CONTROLES = [1.3, 1, 1.3, 0.9, 0.9]
 ALTURA_DO_MAPA_DE_CAMADAS = 1008
 LEGENDA_DAS_ESTACOES = [("rgb({}, {}, {})".format(*interativo.COR_DA_ESTACAO[:3]), "Estação do INMET"),
-                        ("rgb({}, {}, {})".format(*interativo.COR_DO_CEMADEN), "Pluviômetro do CEMADEN")]
+                        ("rgb({}, {}, {})".format(*interativo.COR_DO_CEMADEN), "Pluviômetro do CEMADEN"),
+                        ("rgb({}, {}, {})".format(*interativo.COR_DA_ANA), "Telemétrica da ANA")]
+# A linha do tempo com play, como as da página Raios (pedido de 04/12/2026): os 30 dias até a data e
+# hora escolhidas, ou até agora (camadas.quadros_da_linha_do_tempo). Cada quadro mostra a janela de
+# tempo inteira terminando nele, e o passo é de quanto a linha anda. As leituras dos 30 dias vêm de uma
+# vez (chuva_das_camadas): um quadro novo só recorta, interpola e desenha
+RITMOS_DAS_CAMADAS = {"Lento": 3.0, "Normal": 2.0, "Rápido": 1.5}
+PLAY_DAS_CAMADAS = Play(
+    tocando="camadas_tocando", quando="quando_camadas", mostrado="camadas_mostrado", passo="passo_camadas",
+    ritmo="ritmo_camadas", botao="play_camadas",
+    passos={f"{horas} h": horas * 60 for horas in camadas.PASSOS_DA_LINHA_DO_TEMPO},
+    ritmos={f"{horas} h": RITMOS_DAS_CAMADAS for horas in camadas.PASSOS_DA_LINHA_DO_TEMPO}, padrao="24 h",
+    ajuda_do_passo="De quanto a linha do tempo anda de um quadro para o outro. Cada quadro mostra a janela de tempo "
+                   "inteira terminando nele: com a janela de 24 h e o passo de 6 h, as 24 h até as 00:00, até as "
+                   "06:00, até as 12:00... O último quadro é o da data e hora escolhidas, ou o de agora.",
+    pelo_fim=True)
 
 
 def _em_utc(momento) -> datetime:
     return pd.Timestamp(momento).tz_convert(config.FUSO_UTC).to_pydatetime()
 
 
-def chuva_das_camadas(rotulo: str, hora: pd.Timestamp) -> dict | None:
+def carga_das_camadas(fim_da_linha: pd.Timestamp, rotulo: str) -> tuple[datetime, datetime]:
+    # O trecho das leituras que vem do banco de uma vez: a janela do primeiro quadro da linha do tempo,
+    # com a folga de 3 h de chuva_das_camadas, até a hora cheia do último. Custa o mesmo que só 24 h
+    # (~1,5 s, quase tudo para abrir o cache de cada estação), e a chave muda de hora em hora
+    fim = fim_da_linha.floor("h")
+    comeco, _ = chuva_calc.janela(fim - timedelta(days=camadas.DIAS_DA_LINHA_DO_TEMPO), rotulo)
+    return _em_utc(comeco - timedelta(hours=3)), _em_utc(fim)
+
+
+def chuva_das_camadas(rotulo: str, hora: pd.Timestamp, carga: tuple[datetime, datetime]) -> dict | None:
     # A chuva da janela até a última hora com leitura do INMET (a da hora cheia de agora pode ainda
-    # não ter chegado): as estações do estado, as vizinhas e os pluviômetros do CEMADEN, sem as que a
+    # não ter chegado): as estações do estado, as vizinhas, os pluviômetros do CEMADEN e as
+    # telemétricas da ANA (pedido de 04/12/2026, como na página Chuva: as do estado, com o CEMADEN, são
+    # "as outras redes", e as dos vizinhos seguram a borda com as vizinhas do INMET), sem as que a
     # equipe retirou dos mapas de chuva e, nas janelas de 96 h e 30 dias, sem as que a regra da chuva
-    # tira (`automaticas`, com o motivo). As cargas têm cache, com a hora cheia na chave
+    # tira (`automaticas`, com o motivo). As leituras vêm da `carga` (carga_das_camadas), com cache, e
+    # a janela é recortada dela
     uf = config.UF
     comeco, _ = chuva_calc.janela(hora, rotulo)
     desde, fim = _em_utc(comeco - timedelta(hours=3)), _em_utc(hora)
     estacoes, vizinhas = carregar_estacoes(uf), estacoes_vizinhas(uf, avisar=False)
-    leituras, _ = carregar_leituras(tuple(estacoes["CD_ESTACAO"]), tuple(estacoes["Estação"]), desde, fim, uf,
+    da_carga, _ = carregar_leituras(tuple(estacoes["CD_ESTACAO"]), tuple(estacoes["Estação"]), *carga, uf,
                                     "Consultando a chuva")
+    leituras = coleta.no_trecho(da_carga, desde, fim)
     if leituras.empty or chuva_calc.COLUNA not in leituras or leituras[chuva_calc.COLUNA].isna().all():
         return None
-    apoio, _ = carregar_leituras(tuple(vizinhas["CD_ESTACAO"]), tuple(vizinhas["Estação"]), desde, fim, uf,
-                                 "Consultando a chuva das estações vizinhas")
-    do_cemaden = carregar_chuva_cemaden(desde, fim, uf)
+    apoio_da_carga, _ = carregar_leituras(tuple(vizinhas["CD_ESTACAO"]), tuple(vizinhas["Estação"]), *carga, uf,
+                                          "Consultando a chuva das estações vizinhas")
+    apoio = coleta.no_trecho(apoio_da_carga, desde, fim)
+    ana_do_estado, ana_vizinhas = (coleta.no_trecho(dados, desde, fim) for dados in carregar_chuva_ana(*carga, uf))
+    das_redes = juntas(coleta.no_trecho(carregar_chuva_cemaden(*carga, uf), desde, fim), ana_do_estado)
+    apoio_da_chuva = juntas(apoio, ana_vizinhas)
     ate = leituras.loc[leituras[chuva_calc.COLUNA].notna(), "dt_local"].max()
     comeco, _ = chuva_calc.janela(ate, rotulo)
-    automaticas = (chuva_calc.invalidas([pd.concat([leituras, apoio], ignore_index=True), do_cemaden], comeco, ate,
-                                        coordenadas_da_chuva(uf))
+    automaticas = (chuva_calc.invalidas([pd.concat([leituras, apoio_da_chuva], ignore_index=True), das_redes], comeco,
+                                        ate, coordenadas_dos_mapas(uf))
                    if chuva_calc.validada(rotulo) else {})
     fora = retiradas_da_variavel("Chuva") | set(automaticas)
-    do_inmet, do_apoio, valores_cemaden = (retiradas.retirar(chuva_calc.acumulado(dados, ate, rotulo), fora)
-                                           for dados in (leituras, apoio, do_cemaden))
-    # As leituras inteiras ficam para as outras camadas (as variáveis e o risco), na mesma janela
-    return {"do_inmet": do_inmet, "apoio": do_apoio, "cemaden": valores_cemaden, "comeco": comeco, "ate": ate,
+    do_inmet, do_apoio, valores_das_redes = (retiradas.retirar(chuva_calc.acumulado(dados, ate, rotulo), fora)
+                                             for dados in (leituras, apoio_da_chuva, das_redes))
+    # As leituras inteiras do INMET ficam para as outras camadas (as variáveis e o risco), na mesma
+    # janela: a ANA só tem a chuva
+    return {"do_inmet": do_inmet, "apoio": do_apoio, "redes": valores_das_redes, "comeco": comeco, "ate": ate,
             "horas": chuva_calc.horas_da_janela(ate, rotulo), "fora": fora, "automaticas": automaticas,
             "leituras": leituras,
             "leituras_apoio": apoio, "estacoes": estacoes, "vizinhas": vizinhas}
@@ -5367,7 +6192,7 @@ def condicoes_no_ponto(lon: float, lat: float, quando: str, fora: tuple[str, ...
             coletados = fonte.chuva_cemaden(cadastro_cemaden.loc[[pluviometro.name]], inicio, fim, fuso)
         except fonte.ErroFonte:
             break
-        do_cemaden = coleta.juntar_cemaden(coletados, inicio, fim, fuso)
+        do_cemaden = coleta.juntar_pluviometros(coletados, inicio, fim, fuso)
         if not do_cemaden.empty and do_cemaden[chuva_calc.COLUNA].notna().any():
             saida["cemaden"] = {"nome": pluviometro["Estação"], "km": km,
                                 "chuva_hora": servicos.chuva_ate(do_cemaden, hora, 1),
@@ -5392,18 +6217,19 @@ GRANDEZA_DA_MEDIDA = {"temperatura": "Temperatura", "umidade": "Umidade", "rajad
 
 def interpolado_no_ponto(lon: float, lat: float, hora: pd.Timestamp, inicio: datetime, fim: datetime,
                          estacoes: pd.DataFrame, cadastro_cemaden: pd.DataFrame, fora: dict[str, tuple]) -> dict:
-    # As estações do estado e as vizinhas (`estacoes`) e os pluviômetros do CEMADEN, com a temperatura,
-    # a umidade e a rajada da leitura mais recente até a `hora` que já chegou da maioria das estações
+    # As estações do estado e as vizinhas (`estacoes`), os pluviômetros do CEMADEN e as telemétricas da
+    # ANA (as do estado e as dos vizinhos, só com a chuva), com a temperatura, a umidade e a rajada da
+    # leitura mais recente até a `hora` que já chegou da maioria das estações
     # (servicos.hora_das_medidas) e a chuva na hora e nas 24 h até a `hora`, interpoladas no ponto
     # (servicos.no_local). Cada medida sai sem as estações da lista da grandeza dela em `fora`
     uf = config.UF
     fuso = config.recorte_de(uf).fuso
     leituras, _ = coleta.varias(tuple(estacoes["CD_ESTACAO"]), tuple(estacoes["Estação"]), inicio, fim, fuso=fuso)
-    do_cemaden = carregar_chuva_cemaden(inicio, fim, uf)
+    das_redes = juntas(carregar_chuva_cemaden(inicio, fim, uf), *carregar_chuva_ana(inicio, fim, uf))
     tabela = pd.DataFrame({"chuva_hora": pd.concat([chuva_calc.acumulado(dados, hora, "1 h")
-                                                    for dados in (leituras, do_cemaden)]),
+                                                    for dados in (leituras, das_redes)]),
                            "chuva_24h": pd.concat([chuva_calc.acumulado(dados, hora, "24 h")
-                                                   for dados in (leituras, do_cemaden)])})
+                                                   for dados in (leituras, das_redes)])})
     leitura = servicos.hora_das_medidas(leituras, hora)
     if leitura is not None:
         na_hora = leituras[leituras["dt_local"] == leitura].groupby("Estação").first()
@@ -5413,7 +6239,8 @@ def interpolado_no_ponto(lon: float, lat: float, hora: pd.Timestamp, inicio: dat
                 tabela = tabela.join((na_hora[original] * fator).rename(coluna), how="outer")
     for coluna in tabela.columns:
         tabela.loc[tabela.index.isin(fora.get(GRANDEZA_DA_MEDIDA[coluna], ())), coluna] = np.nan
-    cadastro = pd.concat([estacoes, cadastro_cemaden], ignore_index=True).drop_duplicates("Estação")
+    cadastro = (pd.concat([estacoes, cadastro_cemaden, estacoes_da_ana(uf)], ignore_index=True)
+                .drop_duplicates("Estação"))
     pontos = (cadastro.set_index("Estação")[["VL_LONGITUDE", "VL_LATITUDE"]].astype(float)
               .rename(columns={"VL_LONGITUDE": "Longitude", "VL_LATITUDE": "Latitude"}).join(tabela, how="inner"))
     oeste, leste, sul, norte = config.recorte_de(uf).limites
@@ -5439,30 +6266,26 @@ def ficha_do_ponto(servico: servicos.Servico, ponto: pd.Series, automaticas: tup
         st.rerun(scope="fragment")
 
 
-def camadas_do_imovel_nas_camadas(imovel: car.Imovel, uf: str) -> list[pdk.Layer]:
-    # As mesmas células magenta e o mesmo contorno dos outros mapas navegáveis (camadas_do_imovel)
-    grade = grade_do_ponto(uf)
-    indices = celulas_do_imovel(imovel, imovel.chave, uf)
-    quadrados = pd.DataFrame({"Longitude": np.ravel(grade.lon)[indices], "Latitude": np.ravel(grade.lat)[indices],
-                              "altura": 0.0})
-    return camadas_do_imovel(imovel, quadrados, camadas.quadrado(*grade.meio_passo))
-
-
 def quadro_do_imovel_nas_camadas(imovel: car.Imovel, chuva: dict | None, legenda: str, quando: str, uf: str) -> None:
     # Embaixo do mapa, como nas outras páginas: a chuva da janela no imóvel, a média e a faixa das
     # células que ele toca, com o IDW das mesmas estações da superfície
     if chuva is None:
         st.info(f"**{imovel.titulo}**: sem chuva do INMET na janela, não há o que somar no imóvel.")
         return
-    valores = pd.concat([chuva["do_inmet"], chuva["cemaden"]]).dropna()
+    valores = pd.concat([chuva["do_inmet"], chuva["redes"]]).dropna()
     if len(valores) < config.MIN_ESTACOES_INTERPOLACAO:
         return
     celulas = celulas_do_ponto(valores, chuva["apoio"], "Chuva acumulada", quando, uf, nome=legenda)
-    dele = celulas_dele(celulas, imovel, uf)
-    if dele is None:
-        return
-    cabecalho_do_imovel(imovel, dele, f"**{legenda} {imovel.onde}, {quando}:** {car.resumo(dele['valor'], 1, 'mm')}",
-                        uf, conta="Cada célula leva o IDW das estações, o mesmo que pinta o mapa.")
+
+    def quadro(escolhido: car.Imovel) -> None:
+        dele = celulas_dele(celulas, escolhido, uf)
+        if dele is not None:
+            cabecalho_do_imovel(escolhido, dele, f"**{legenda} {escolhido.onde}, {quando}:** "
+                                                 f"{car.resumo(dele['valor'], 1, 'mm')}",
+                                uf, conta="Cada célula leva o IDW das estações, o mesmo que pinta o mapa.")
+
+    paineis_dos_imoveis(imovel, celulas, uf, legenda, na_tabela(1, "mm"), quadro, "imovel_do_quadro_camadas",
+                        com_grafico=False)
 
 
 # No mapa de camadas, a seta ao passar o mouse e a mão só com o botão apertado, arrastando (pedido de
@@ -5485,10 +6308,11 @@ def mascara_de_hoje(hoje: pd.Timestamp) -> str:
         for pedaco, texto in (("day", f"{hoje:%d}"), ("month", f"{hoje:%m}"), ("year", f"{hoje:%Y}"))) + "</style>"
 
 
-@st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
-def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imovel: car.Imovel | None) -> None:
-    # Os filtros, as camadas, o mapa e as legendas se refazem sozinhos a cada minuto, pelos raios
-    # recentes; mexer neles refaz só este trecho. Cada camada só é carregada se estiver ligada
+def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imovel: car.Imovel | None,
+                      passo: str, tocando: bool, ritmo: str) -> None:
+    # Um fragmento feito na hora, em pagina_camadas: os filtros, a linha do tempo, as camadas, o mapa e
+    # as legendas se refazem sozinhos a cada minuto, pelos raios recentes, ou a cada passo do play;
+    # mexer neles refaz só este trecho. Cada camada só é carregada se estiver ligada
     # (camadas.montar). Pedidos de 26/11/2026: ao lado do mapa, só a ficha da ocorrência clicada;
     # embaixo, as legendas lado a lado. De 30/11/2026: os filtros numa linha só acima do mapa e, no
     # lugar do quadro de camadas, o botão "Camadas" com a lista (a alternativa C do protótipo)
@@ -5504,17 +6328,18 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     escolhido = momento_tela.datetime_input(
         "Data e hora", value=None, step=timedelta(hours=1), format="DD/MM/YYYY", key="momento_camadas",
         help="Para pesquisar um evento: a janela de tempo" + (" e os raios terminam" if com_raios else " termina")
-             + " na data e hora escolhidas. Vazio, com a data de hoje em cinza, o mapa fica no agora e se atualiza "
-               "sozinho a cada minuto.")
+             + " na data e hora escolhidas, e a linha do tempo volta 30 dias a partir delas. Vazio, com a data de "
+               "hoje em cinza, o mapa fica no agora e se atualiza sozinho a cada minuto.")
     escolha = janela_tela.selectbox(
         "Janela de tempo", list(JANELAS_DAS_CAMADAS), index=list(JANELAS_DAS_CAMADAS).index("24 h"),
         key="janela_camadas",
         help="A chuva" + (" e a densidade de raios contam" if com_raios else " conta")
              + " para trás a partir da última hora com leitura do INMET; os relatos do CICOE, a partir de agora, "
                "pela data e horário da observação. Com a data e hora escolhidas, tudo conta a partir delas. Os "
-               "30 dias são as últimas 720 h, e não o mês do calendário, como o Mensal da página Chuva.")
+               "30 dias são as últimas 720 h, e não o mês do calendário, como o Mensal da página Chuva. Na linha "
+               "do tempo, cada quadro mostra a janela inteira terminando nele.")
     rotulo = JANELAS_DAS_CAMADAS[escolha]
-    agora, tempo_real = camadas.fim_da_janela(escolhido, pd.Timestamp.now(tz=recorte.fuso))
+    fim_da_tela, tempo_real_da_tela = camadas.fim_da_janela(escolhido, pd.Timestamp.now(tz=recorte.fuso))
     janela_raios = None
     if com_raios:
         janela_raios = raios_tela.segmented_control(
@@ -5538,15 +6363,26 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             st.caption(f"**{grupo}**")
             for camada in do_grupo:
                 st.toggle(f":material/{camada.icone}: {camada.nome}", value=camada.ligada, key=f"camada_{camada.chave}")
+    # A linha do tempo: o último quadro é o da data e hora escolhidas, ou o agora, que anda a cada
+    # minuto (sem os segundos, para a linha não mudar a cada passo do play); os de antes são horas
+    # cheias, e neles tudo conta até o fim do quadro, como com uma data e hora escolhidas
+    fim_da_linha = fim_da_tela.floor("min")
+    quadros = camadas.quadros_da_linha_do_tempo(fim_da_linha, PLAY_DAS_CAMADAS.passos[passo] // 60)
+    duracao = timedelta(hours=chuva_calc.horas_da_janela(fim_da_linha, rotulo))
+    quadro = linha_do_tempo_com_play(quadros, passo, tocando, ritmo, PLAY_DAS_CAMADAS,
+                                     rotulo=lambda fim: f"{fim - duracao:%d/%m %H:%M} a {fim:%d/%m %H:%M}")
+    agora, tempo_real = (fim_da_tela, tempo_real_da_tela) if quadro == quadros[-1] else (quadro, False)
     mapa_tela, ficha_tela = st.columns(PROPORCAO_DO_MAPA_DE_CAMADAS)
     pilha = camadas.empilhadas(ligadas, catalogo)
     hora = agora.floor("h")
     # Com o imóvel do CAR, a chuva vem mesmo com as camadas dela desligadas: o resumo do imóvel a usa
-    chuva = chuva_das_camadas(rotulo, hora) if ligadas & DAS_LEITURAS or imovel is not None else None
+    chuva = (chuva_das_camadas(rotulo, hora, carga_das_camadas(fim_da_linha, rotulo))
+             if ligadas & DAS_LEITURAS or imovel is not None else None)
     automaticas = chuva["automaticas"] if chuva is not None else {}
     with lugar_da_gaveta:
         gaveta_das_retiradas("camadas", GRANDEZAS_DAS_CAMADAS, carregar_estacoes(uf), estacoes_vizinhas(uf),
-                             estacoes_do_cemaden(uf), automaticas, REGRA_DA_CHUVA_NO_CICOE)
+                             estacoes_do_cemaden(uf), automaticas, REGRA_DA_CHUVA_NO_CICOE,
+                             cadastro_ana=estacoes_da_ana(uf), sem_pluviometro=ana_sem_pluviometro(uf))
     ate = chuva["ate"] if chuva is not None else hora
     comeco, _ = chuva_calc.janela(ate, rotulo)
     quando = f"{comeco:%d/%m %H:%M} a {ate:%d/%m %H:%M}"
@@ -5570,7 +6406,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                           "e os raios ficam vazios.")
 
     def da_chuva(opacidade: float) -> list[pdk.Layer]:
-        valores = pd.concat([chuva["do_inmet"], chuva["cemaden"]]).dropna()
+        valores = pd.concat([chuva["do_inmet"], chuva["redes"]]).dropna()
         if len(valores) < config.MIN_ESTACOES_INTERPOLACAO:
             avisos.append(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram a chuva em {quando}.")
             return []
@@ -5579,23 +6415,31 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             legendas["chuva"] = camadas.legenda(camadas.itens_da_escala(niveis, produto.paleta, produto.unidade)[::-1],
                                                 f"{legenda_da_chuva} ({produto.unidade})")
         resumo.append(f"chuva de {quando} ({escolha}), de {estacoes_no_mapa(valores)}")
-        notas.append(nota_das_retiradas(chuva["fora"], automaticas) + credito_do_cemaden(valores))
+        notas.append(nota_das_retiradas(chuva["fora"], automaticas) + credito_das_redes(valores))
         imagem = camada_superficie(valores, produto.nome, quando, uf, niveis, chuva["apoio"])
         return [camadas.imagem(imagem, superficie.limites(recorte), id="chuva", opacidade=opacidade)]
 
     def das_estacoes(opacidade: float) -> list[pdk.Layer]:
-        do_inmet, do_cemaden = chuva["do_inmet"], chuva["cemaden"]
+        # As do INMET, os pluviômetros do CEMADEN em laranja e as telemétricas da ANA em roxo, como na
+        # página Chuva
+        do_inmet, das_redes = chuva["do_inmet"], chuva["redes"]
         pontos = interativo.pontos_de_valores(_com_coordenadas(do_inmet, produto.nome, uf), produto.nome,
                                               legenda_da_chuva, produto.unidade, produto.decimais)
-        pontos_cemaden = interativo.pontos_do_cemaden(_com_coordenadas(do_cemaden, produto.nome, uf), produto.nome,
-                                                      legenda_da_chuva, produto.unidade, produto.decimais)
-        pontos, pontos_cemaden = com_o_maior_do_grupo(pontos, do_inmet, pontos_cemaden, do_cemaden)
+        pontos_cemaden, pontos_ana = (
+            nos_pontos(_com_coordenadas(da_rede(das_redes, rede), produto.nome, uf), produto.nome, legenda_da_chuva,
+                       produto.unidade, produto.decimais)
+            for nos_pontos, rede in ((interativo.pontos_do_cemaden, "CEMADEN"), (interativo.pontos_da_ana, "ANA")))
+        pontos, pontos_cemaden, pontos_ana = com_o_maior_do_grupo((pontos, do_inmet), (pontos_cemaden, das_redes),
+                                                                  (pontos_ana, das_redes))
         # O número só onde choveu: com os raios por cima, os zeros encheriam o mapa (como no protótipo)
-        escritas = pd.concat([pontos, pontos_cemaden], ignore_index=True)
-        choveu = escritas["Estação"].map(pd.concat([do_inmet, do_cemaden])).fillna(0).to_numpy(dtype=float) > 0
+        escritas = pd.concat([pontos, pontos_cemaden, pontos_ana], ignore_index=True)
+        choveu = escritas["Estação"].map(pd.concat([do_inmet, das_redes])).fillna(0).to_numpy(dtype=float) > 0
         legendas["estacoes_chuva"] = camadas.legenda(LEGENDA_DAS_ESTACOES, "Estações")
-        return [camadas.estacoes(pontos, opacidade=opacidade),
-                *([camadas.pluviometros(pontos_cemaden, opacidade=opacidade)] if not pontos_cemaden.empty else []),
+        redes = [camadas.pluviometros(tabela, id=id, cor=cor, opacidade=opacidade)
+                 for tabela, id, cor in ((pontos_cemaden, "cemaden", interativo.COR_DO_CEMADEN),
+                                         (pontos_ana, "ana", interativo.COR_DA_ANA))
+                 if not tabela.empty]
+        return [camadas.estacoes(pontos, opacidade=opacidade), *redes,
                 *camadas.rotulos_dos_valores(escritas[choveu], opacidade=opacidade)]
 
     def na_janela(dados: pd.DataFrame) -> pd.DataFrame:
@@ -5659,7 +6503,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         # chuva primeiro), pela mesma conta e pelas mesmas estações da superfície dela
         tabelas = []
         if "chuva" in ligadas:
-            valores = pd.concat([chuva["do_inmet"], chuva["cemaden"]]).dropna()
+            valores = pd.concat([chuva["do_inmet"], chuva["redes"]]).dropna()
             if len(valores) >= config.MIN_ESTACOES_INTERPOLACAO:
                 tabelas.append(celulas_do_ponto(valores, chuva["apoio"], produto.nome, quando, uf,
                                                 nome=legenda_da_chuva))
@@ -5713,11 +6557,15 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
 
     def dos_raios_recentes(opacidade: float) -> list[pdk.Layer]:
         # Como o Agora da página Raios: um a um, e acima de raios.LIMITE_DE_PONTOS os mais velhos em
-        # quadradinhos. Com a data e hora escolhidas, os minutos contam até elas
-        minuto = datetime.now(config.FUSO_UTC) if tempo_real else _em_utc(agora)
+        # quadradinhos. Com a data e hora escolhidas, ou num quadro de antes na linha do tempo, os
+        # minutos contam até elas, e só eles vêm do banco, como num quadro do Agora
         try:
-            flashes, ultimo, instante = carregar_raios_recentes(minuto.strftime("%Y%m%d%H%M"),
-                                                                None if tempo_real else minuto)
+            if tempo_real:
+                minuto = datetime.now(config.FUSO_UTC)
+                flashes, ultimo, instante = carregar_raios_recentes(minuto.strftime("%Y%m%d%H%M"))
+            else:
+                instante, ultimo = _em_utc(agora), None
+                flashes = carregar_raios_do_quadro(instante - timedelta(minutes=janela_raios), instante)
         except fonte.ErroFonte as erro:
             avisos.append(f"Não foi possível ler os raios no banco ({erro}).")
             return []
@@ -5727,14 +6575,15 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             avisos.append(f"O GLM não chega ao banco {desde}: os raios mostram o que chegou até lá.")
         legendas["raios_recentes"] = camadas.legenda(raios.rotulos_das_idades(),
                                                      f"Raios: {raios.LEGENDA_DO_TEMPO.lower()} desde o flash")
-        pontos, resto = raios.um_a_um_e_o_resto(flashes, instante, janela_raios, recorte.fuso)
+        pontos, resto = raios.um_a_um_e_o_resto(flashes, instante, janela_raios, recorte.fuso, ao_vivo=tempo_real)
         dos_minutos = (f"raios dos últimos {janela_raios} min" if tempo_real
                        else f"raios dos {janela_raios} min até {agora:%d/%m %H:%M}")
         resumo.append(f"{dos_minutos}: {inteiro_br(len(pontos) + len(resto))} flashes"
                       + (f", os {inteiro_br(len(resto))} mais velhos em quadradinhos" if not resto.empty else ""))
         pecas = camadas.flashes_por_tempo(pontos, opacidade)
         if not resto.empty:
-            celulas = raios.celulas_da_janela(raios.em_celulas(resto, instante), instante, janela_raios, recorte.fuso)
+            celulas = raios.celulas_da_janela(raios.em_celulas(resto, instante), instante, janela_raios, recorte.fuso,
+                                              ao_vivo=tempo_real)
             pecas = [camadas.quadradinhos(celulas, "raios_recentes_celulas", opacidade), *pecas]
         return pecas
 
@@ -5772,7 +6621,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     if janela_raios is not None:
         construtores |= {"densidade_raios": da_densidade, "raios_recentes": dos_raios_recentes}
     # O imóvel do CAR vai por cima de todas as camadas, fora da lista, e o mapa abre nele
-    do_imovel = camadas_do_imovel_nas_camadas(imovel, uf) if imovel is not None else []
+    do_imovel = camadas_do_imovel(imovel) if imovel is not None else []
     visao = visao_inicial(recorte) if imovel is None else visao_do_imovel(imovel, False)
     deck = camadas.deck(camadas.montar(pilha, construtores) + do_imovel, pdk.ViewState(**visao),
                         st.session_state.get("fundo_interativo", True))
@@ -5817,7 +6666,8 @@ def pagina_camadas() -> None:
     com_raios = fonte.tem_raios()
     st.caption(f"Os produtos do painel como camadas de um SIG, em {config.NOME_UF}: ligue e desligue no botão "
                "**Camadas**, acima do mapa. Ele se atualiza sozinho a cada minuto; com uma data e hora escolhidas, "
-               "mostra a janela até elas."
+               "mostra a janela até elas. Na linha do tempo, logo acima do mapa, ele volta até 30 dias: cada quadro "
+               "mostra a janela de tempo inteira até ele, e o ▶ anda de passo em passo."
                + ("" if com_raios else " Os raios só vêm do banco: lendo das APIs, as camadas deles não aparecem."))
     # A mesma gaveta das outras páginas (pedido de 26/11/2026), com uma lista por grandeza das camadas:
     # a lista é da sessão e vale em todas as páginas; a ficha dos relatos pula as da lista da chuva. Ela
@@ -5826,7 +6676,14 @@ def pagina_camadas() -> None:
     # do trecho que se atualiza a cada minuto, porque o Streamlit não deixa esse trecho escrever nela
     with st.sidebar:
         imovel = imovel_da_barra()
-    corpo_das_camadas(com_raios, servicos.camadas_dos_servicos() + camadas.disponiveis(com_raios), imovel)
+    # Tocando, o corpo se refaz no ritmo do play; parado, a cada minuto (veja linha_do_tempo_com_play)
+    estado = st.session_state
+    passo = estado.get(PLAY_DAS_CAMADAS.passo) or PLAY_DAS_CAMADAS.padrao
+    tocando = bool(estado.get(PLAY_DAS_CAMADAS.tocando))
+    ritmo = estado.get(PLAY_DAS_CAMADAS.ritmo) or "Normal"
+    corpo = st.fragment(corpo_das_camadas,
+                        run_every=PLAY_DAS_CAMADAS.ritmos[passo][ritmo] if tocando else ATUALIZACAO_DOS_RAIOS)
+    corpo(com_raios, servicos.camadas_dos_servicos() + camadas.disponiveis(com_raios), imovel, passo, tocando, ritmo)
 
 
 # A previsão não usa nenhum filtro do observado (estado, período, estações), e numa aba ela ficaria
@@ -5842,6 +6699,8 @@ pagina = st.navigation({
         st.Page(pagina_risco, title="Risco de Fogo", icon=":material/local_fire_department:", url_path="risco-de-fogo"),
         # Os raios só vêm do banco: no Streamlit Cloud, que lê as APIs, a página não aparece
         *([st.Page(pagina_raios, title="Raios", icon=":material/bolt:", url_path="raios")] if fonte.tem_raios() else []),
+        # Os rios também: o coletor da ANA grava no banco
+        *([st.Page(pagina_rios, title="Rios", icon=":material/water:", url_path="rios")] if fonte.tem_ana() else []),
     ],
     "Previsão (MS)": [
         st.Page(pagina_mapas_previstos, title="Mapas", icon=":material/map:", url_path="previsao-mapas"),
@@ -5856,4 +6715,15 @@ pagina = st.navigation({
         st.Page(pagina_camadas, title="Mapa de camadas", icon=":material/layers:", url_path="cicoe-camadas"),
     ],
 })
+# Os avisos dos dias de raios que terminaram enquanto a página Raios recarregava inteira
+for _texto, _icone in st.session_state.pop(AVISOS_DOS_RAIOS, []):
+    st.toast(_texto, icon=_icone, duration="long")
+# Os plays não voltam tocando: o dos raios fora da página Raios e o do mapa de camadas fora dele
+if getattr(pagina, "url_path", "") != "raios":
+    st.session_state[TOCANDO_OS_RAIOS] = st.session_state[PLAY_DO_AGORA.tocando] = False
+if getattr(pagina, "url_path", "") != "cicoe-camadas":
+    st.session_state[PLAY_DAS_CAMADAS.tocando] = False
 pagina.run()
+# Embaixo da página, onde o trecho vazio não empurra nada; só para quem tem dia na fila
+if st.session_state.get(PEDIDOS_DA_SESSAO):
+    vigia_dos_pedidos_de_raios()

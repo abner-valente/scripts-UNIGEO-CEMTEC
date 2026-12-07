@@ -9,12 +9,14 @@ mesmas dos Mapas, da Chuva e dos Raios: uma camada desenhada num lugar sai igual
 Sem tela: o que é Streamlit fica no explorador.
 """
 import html
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 import pydeck as pdk
+from pydeck.bindings import json_tools
 
 from app import interativo, superficie
 from modulos import config
@@ -133,11 +135,12 @@ def estacoes(pontos: pd.DataFrame, posicao: list[str] | None = None, id: str = "
 
 
 def pluviometros(pontos: pd.DataFrame, posicao: list[str] | None = None, opacidade: float | None = None,
-                 **extras) -> pdk.Layer:
+                 id: str = "cemaden", cor: list[int] = interativo.COR_DO_CEMADEN, **extras) -> pdk.Layer:
     # Os do CEMADEN (interativo.pontos_do_cemaden): menores que as estações do INMET e com a borda
-    # laranja, porque Campo Grande tem quatro, a poucos km
-    return pdk.Layer("ScatterplotLayer", data=pontos, id="cemaden", get_position=posicao or ["Longitude", "Latitude"],
-                     get_fill_color="cor", get_line_color=interativo.COR_DO_CEMADEN, stroked=True,
+    # laranja, porque Campo Grande tem quatro, a poucos km. Os da ANA (interativo.pontos_da_ana) vêm
+    # do mesmo jeito, na camada "ana", em roxo
+    return pdk.Layer("ScatterplotLayer", data=pontos, id=id, get_position=posicao or ["Longitude", "Latitude"],
+                     get_fill_color="cor", get_line_color=cor, stroked=True,
                      line_width_min_pixels=2, get_radius=2000, radius_min_pixels=5, radius_max_pixels=10,
                      pickable=True, **_opacidade(opacidade), **extras)
 
@@ -190,13 +193,21 @@ def flashes_por_tempo(pontos: pd.DataFrame, opacidade: float | None = None) -> l
             for indice, (cor, dela) in enumerate(pontos.groupby(pontos["cor"].map(tuple), sort=False))]
 
 
+class Deck(pdk.Deck):
+    # O deck vai ao navegador como um texto JSON a cada vez que o mapa se refaz, e o do pydeck sai
+    # indentado: cada número numa linha, atrás de dezenas de espaços. Nos contornos, a indentação era
+    # dois terços do peso. Este é o mesmo JSON, sem os espaços
+    def to_json(self) -> str:
+        return json.dumps(self, sort_keys=True, default=json_tools.default_serialize, separators=(",", ":"))
+
+
 def deck(pilha: list[pdk.Layer], visao: pdk.ViewState, com_fundo: bool, balao: dict = interativo.BALAO) -> pdk.Deck:
     # Com o fundo, o da Carto, claro ou escuro como o tema (é o que o Streamlit põe com map_style=None):
     # países, cidades, estradas e rios, da internet. Sem ele, nada vem da rede
     if com_fundo:
-        return pdk.Deck(layers=pilha, map_style=None, initial_view_state=visao, tooltip=balao)
-    return pdk.Deck(layers=pilha, map_provider=None, map_style=interativo.ESTILO_SEM_FUNDO, initial_view_state=visao,
-                    tooltip=balao)
+        return Deck(layers=pilha, map_style=None, initial_view_state=visao, tooltip=balao)
+    return Deck(layers=pilha, map_provider=None, map_style=interativo.ESTILO_SEM_FUNDO, initial_view_state=visao,
+                tooltip=balao)
 
 
 # =====================================================
@@ -307,6 +318,29 @@ def fim_da_janela(escolhido, agora: pd.Timestamp) -> tuple[pd.Timestamp, bool]:
         return agora, True
     fixo = pd.Timestamp(escolhido).tz_localize(agora.tz, nonexistent="shift_forward", ambiguous=False)
     return (agora, True) if fixo >= agora else (fixo, False)
+
+
+# A linha do tempo do mapa (pedido de 04/12/2026): os últimos 30 dias até a data e hora escolhidas, ou
+# até agora, com a janela de tempo inteira terminando em cada quadro, andando de 1, 3, 6 ou 24 h (os de
+# 12 e 48 h da primeira versão confundiam)
+DIAS_DA_LINHA_DO_TEMPO = 30
+PASSOS_DA_LINHA_DO_TEMPO = (1, 3, 6, 24)
+
+
+def quadros_da_linha_do_tempo(fim: pd.Timestamp, horas: int,
+                              dias: int = DIAS_DA_LINHA_DO_TEMPO) -> list[pd.Timestamp]:
+    # O fim de cada quadro: as horas do relógio do estado múltiplas do passo nos últimos `dias` (de 6
+    # em 6 h, a meia-noite, as 06:00, as 12:00 e as 18:00; de 24 em 24 h, a meia-noite) e, por último,
+    # o próprio `fim`. Os quadros não mudam com o passar das horas, e a carga deles fica no cache; só o
+    # último anda com o agora. Antes de 2019, a hora que o horário de verão pulou vai para a seguinte,
+    # como em fim_da_janela
+    relogio = fim.tz_localize(None)
+    passo = f"{horas}h"
+    marcas = pd.date_range((relogio - pd.Timedelta(days=dias)).ceil(passo), relogio.floor(passo), freq=passo)
+    quadros = [marca.tz_localize(fim.tz, nonexistent="shift_forward", ambiguous=False) for marca in marcas]
+    if not quadros or quadros[-1] != fim:
+        quadros.append(fim)
+    return quadros
 
 
 def por_grupo(catalogo: tuple[Camada, ...] = CATALOGO) -> list[tuple[str, list[Camada]]]:
