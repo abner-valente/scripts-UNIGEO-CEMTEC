@@ -9,7 +9,7 @@
 
 ```mermaid
 flowchart LR
-    APIs["APIs<br/>INMET, Open-Meteo e PED do CEMADEN"] --> Coletores
+    APIs["APIs<br/>INMET, Open-Meteo, PED do CEMADEN,<br/>ANA e NOAA (GOES-19)"] --> Coletores
     subgraph IMASUL["Rede do IMASUL"]
         Coletores["Coletores<br/>agendados"] --> Banco["PostgreSQL"]
         Banco --> Painel["Painel interno"]
@@ -20,9 +20,11 @@ flowchart LR
 ```
 
 - **Os coletores** buscam no INMET (o Brasil inteiro, de hora em hora), no Open-Meteo (MS, as
-  rodadas das 00Z e das 12Z, conferidas de hora em hora) e na PED do CEMADEN (os pluviômetros de
-  MS, de hora em hora), e gravam no banco. Desde a 0.4.1, um quarto coletor conta os raios do GOES
-  que o script de um colega já grava no mesmo banco.
+  rodadas das 00Z e das 12Z, conferidas de hora em hora), na PED do CEMADEN (os pluviômetros de
+  MS, de hora em hora), no HidroWebService da ANA (as telemétricas de MS e da faixa da divisa, de
+  hora em hora, desde a 0.5.2) e no bucket público da NOAA (os flashes do GLM, a cada minuto, desde
+  a 0.5.1), e gravam no banco. Um coletor dos raios conta os flashes por hora e por célula e guarda
+  os de MS.
 - **O painel interno** lê o banco direto.
 - **A API de leitura** atende o `main.py` nas máquinas da equipe e, se a gerência e a TI aprovarem,
   o app do Streamlit Cloud. O banco nunca fica exposto.
@@ -195,6 +197,13 @@ pluviômetros de MS, de hora em hora, com o histórico desde 2015) e o dos raios
 raios`, a contagem por hora e por célula de 0,1° dos flashes do GLM que o script de um colega
 grava no mesmo banco, de 10 em 10 minutos).
 
+**Depois, na 0.5.1 e na 0.5.2:** o nosso coletor do GLM (`coletar.py glm`, a cada minuto, do
+bucket público da NOAA para a `glm_rt`, no lugar das tabelas do colega), que guarda 30 dias de
+flashes, com os de MS para sempre na `raios_glm_pontos`; os dias pedidos na página Raios
+(`coletar.py glm --pedidos`, na fila `pedidos_glm`); e o coletor da ANA (`coletar.py ana`, de hora
+em hora, com o cadastro uma vez por dia e o histórico desde 2015, nas tabelas `ana_estacao` e
+`ana_telemetria`).
+
 **6. Rodar em paralelo por alguns dias.**
 - *Como confirmar:* o banco contra as APIs, dia a dia, até baterem.
 - Desde 16/10, o painel da equipe lê do banco (passo 7), enquanto o Streamlit Cloud lê das APIs.
@@ -206,7 +215,7 @@ grava no mesmo banco, de 10 em 10 minutos).
   APIs.
 - **Feito em 14/10 (entrou na 0.4.1):** com `FONTE_DADOS=banco`, o painel e o `main.py` leem do
   `climageo` as estações, as leituras do INMET e a previsão (na grade de 0,25° do coletor). O
-  CEMADEN e os raios só vêm do banco.
+  CEMADEN, a ANA e os raios só vêm do banco.
 
 **8. A instalação na VM, direto no Windows, sem Docker** (decidido em 07/10, porque o Docker não
 está rodando na VM).
@@ -221,11 +230,12 @@ está rodando na VM).
   reinicia se cair. A tarefa chama o **`servidor\iniciar_painel.bat`** (pronto desde 07/10), que
   sobe o painel com o observador de arquivos desligado e grava a saída em `logs\painel.log`.
 - **Os coletores** também vão pelo Agendador de Tarefas, pelo `servidor\coletar.bat`, com
-  "Não iniciar uma nova instância". O `servidor\criar_tarefas.ps1` cria as sete tarefas: o
+  "Não iniciar uma nova instância". O `servidor\criar_tarefas.ps1` cria as dez tarefas: o
   INMET de hora em hora aos 50 minutos (a leitura de cada hora chega aos poucos, ao longo de uns
   40 minutos), os extras às 03:00, a revisão de 30 dias aos domingos à 01:05, a previsão de hora
-  em hora aos 15 minutos, o CEMADEN de hora em hora aos 5 minutos, o GLM a cada minuto e os raios
-  de 10 em 10 minutos.
+  em hora aos 15 minutos, o CEMADEN de hora em hora aos 5 minutos, a ANA de hora em hora aos 35
+  minutos, o cadastro da ANA às 04:10, o GLM e os pedidos do GLM a cada minuto e os raios de 10 em
+  10 minutos.
   Antes da primeira coleta, `python coletar.py esquema` cria as tabelas no `climageo`.
 - **Para atualizar**, o mesmo caminho de sempre (`git fetch`, mudar para a tag escolhida, instalar
   o que faltar) e reiniciar a tarefa do painel, porque o Streamlit não recarrega os módulos sozinho.
@@ -275,7 +285,7 @@ nuvem** elas continuam sob demanda, a 0,5°, até a publicação da API (passo 1
 |---|---|
 | **v0.3.x** | a fase 1 e a página de previsão sob demanda. A 0.3.9 é a do Streamlit Cloud, na branch `streamlit`, só com as APIs |
 | **v0.4.x** | o banco, os coletores e o servidor interno no Windows (fases 2 e 3); a página de previsão passa a ler do banco no servidor; o produto de previsão do `main.py` (decidido em 09/10/2026), lendo do banco. **A 0.4.1 trouxe** o banco, os coletores do INMET, da previsão, do CEMADEN e dos raios, e a fonte "banco"; **falta** a instalação na VM (passo 8) e o produto de previsão |
-| **v0.5.x** | o mapa de camadas do CICOE, fora das fases deste plano: os produtos do painel como camadas de um SIG, com os relatos do CICOE no PIN MS. **A 0.5.1 trouxe** a página, no grupo CICOE (em desenvolvimento) do menu |
+| **v0.5.x** | o mapa de camadas do CICOE e os pedidos da equipe, fora das fases deste plano: os produtos do painel como camadas de um SIG, com os relatos do CICOE no PIN MS. **A 0.5.1 trouxe** a página, no grupo CICOE (em desenvolvimento) do menu, e o nosso coletor do GLM; **a 0.5.2**, as telemétricas da ANA (a chuva nos mapas e a página Rios), a página Raios em Agora e Período e as linhas do tempo com play |
 | **v0.6.x** | a API de leitura e a versão externa (fase 4). Até a 0.4.1, este plano a reservava para a v0.5.x |
 
 Cada versão da linha 0.4 em diante entra na `main` por PR, como de costume, e o servidor interno

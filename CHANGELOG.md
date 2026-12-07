@@ -9,6 +9,81 @@ Cada versão separa as mudanças em até quatro grupos:
 
 Para atualizar a sua cópia, veja [Como atualizar](README.md#como-atualizar).
 
+## [0.5.2] — 07/12/2026
+
+As **telemétricas da ANA**: a chuva delas nos mapas e uma página nova, **Rios**, com a cota e a vazão. A página **Raios** passa a ter **Agora** e **Período**, com os flashes de MS guardados para sempre e os dias que faltam pedidos pela própria página. O Agora, o Período e o **Mapa de camadas** ganham a **linha do tempo com play**, e a chuva ganha uma **escala nova**. O Streamlit Cloud continua na 0.3.9.
+
+### Atenção ao atualizar
+
+- **O banco ganha quatro tabelas**: `python coletar.py esquema` cria as da ANA (`ana_estacao` e `ana_telemetria`), a dos flashes de MS (`raios_glm_pontos`) e a fila dos dias pedidos na página Raios (`pedidos_glm`). Rode antes de reiniciar o painel e os coletores.
+- **Três tarefas novas**: rode de novo o `servidor\criar_tarefas.ps1`, que agora cria dez. As novas são os pedidos do GLM (a cada minuto), a ANA (de hora em hora, aos 35 minutos) e o cadastro da ANA (todo dia, às 04:10).
+- **A conta do HidroWebService da ANA** (`ANA_IDENTIFICADOR` e `ANA_SENHA`, pedida à ANA) vai no `.env` só da máquina do coletor. Sem ela o coletor da ANA não roda, e o painel continua, sem a ANA.
+- **A `glm_rt` passa a guardar só 30 dias de flashes**: depois de contar, o `coletar.py raios` apaga os mais velhos, até um dia por execução, e só das horas já contadas. Ficam para sempre a contagem por hora e por célula (`raios_glm_hora`), que é o que o painel lê para qualquer período, e os flashes de dentro de MS (`raios_glm_pontos`). `DIAS_DOS_FLASHES_GLM = 0`, em `modulos/config.py`, desliga a limpeza.
+- **O botão "Buscar na NOAA" da página Raios grava o pedido com a conexão de gravação** (`BANCO_GRAVACAO`): o painel precisa dela no `.env`. No servidor, o painel e os coletores usam o mesmo `.env`.
+- **A escala da chuva mudou**: no lugar da Blues, uma paleta do creme ao azul-marinho, passando pelo verde e pelo verde-azulado. As classes são as mesmas, e o seco continua branco, mas um mapa novo não tem as cores de um PNG antigo. Vale para o painel; os mapas do `python main.py` continuam na Blues.
+- **Os mapas de chuva do painel que lê do banco ganham as telemétricas da ANA**: os números, o ranking e a superfície mudam onde há estação da ANA, e o crédito passa a "Dados: INMET/SEMADESC/CEMADEN/ANA".
+- **A página Raios mudou de forma**: Agora e Período, no lugar de Agora e Densidade. Ela é só de MS, e o estado e o período saem da barra lateral (o período fica dentro do Período). O seletor dos últimos 15, 30 ou 60 minutos do Agora virou o passo da linha do tempo.
+- **Quem roda o painel na própria máquina precisa reiniciá-lo** (Ctrl+C e `streamlit run app/explorador.py`): o Streamlit não carrega módulos novos sozinho.
+
+### Novo: as telemétricas da ANA
+
+- **O coletor** (`python coletar.py ana`), que lê o HidroWebService da ANA:
+  - de hora em hora, o que a ANA gravou ou corrigiu desde a última leitura do banco, com duas horas de folga;
+  - com `--cadastro`, uma vez por dia, o inventário de MS e dos cinco vizinhos (~45 MB), com as telemétricas a até 100 km da divisa (510 em 02/12/2026: 239 de MS e 271 dos vizinhos);
+  - com `--historico DATA` (e `--ate DATA`, as duas pontas em qualquer ordem), a carga do histórico, do dia mais novo para o mais antigo, em janelas de até 30 dias. Pode ser interrompida e retomada: busca só os dias que faltam.
+
+  A ANA dá a hora de Brasília, com o horário de verão de antes de 2019, e o banco guarda em UTC. O serviço oscila (503 e 504 seguidos), e cada consulta é repetida até 5 vezes, com espera crescente. A conexão com o banco só abre para ler e gravar: uma rodada longa não perde mais o que buscou.
+- **A chuva nos mapas da página Chuva**: as telemétricas de MS entram como as estações do INMET e os pluviômetros do CEMADEN, em roxo no navegável, no ranking, nas barras e na superfície, com o nome "ANA · Município (Nome)". As dos vizinhos seguram a borda, com as vizinhas do INMET. Só entra a leitura que a ANA dá como boa, na hora que termina na hora cheia seguinte.
+- **As réguas sem pluviômetro ficam fora da chuva**: a telemétrica que nunca passou de 0,0 mm, com 30 dias ou mais de leitura, quase sempre no barramento de uma usina, que manda o campo da chuva zerado. A gaveta das retiradas diz quais são (15 a 18 no começo de dezembro).
+- **A telemétrica ao lado de uma estação do INMET ou do CEMADEN entra também** (pedido da equipe, 02/12/2026): em Porto Murtinho, a do INMET está parada, e a da ANA, a 0,8 km, mede. Com o estado inteiro à vista, o agrupamento de 15 km mostra o maior valor; aproximando, cada uma mostra o seu.
+- **A regra da chuva e a gaveta das retiradas** contam com a ANA, numa rede própria em cada estado.
+- **No Mapa de camadas**, a chuva tem a ANA como na página Chuva: em roxo, na legenda e na superfície. A chuva interpolada na ficha dos relatos também a usa.
+
+### Novo: a página Rios
+
+No grupo Observado, só no painel que lê do banco (`…/rios`): a **cota** e a **vazão** das estações fluviométricas telemétricas da ANA, em MS e a até 100 km da divisa.
+
+- **O mapa**: cada estação na cor da tendência da cota em 24 horas: subindo (vermelho), estável (variação de até 2 cm), descendo (verde-azulado), sem a leitura de 24 h antes ou sem leitura recente (mais de 6 horas). Ao lado de cada estação vai a variação, a cota ou a vazão, à escolha, e tudo vai no balão. A situação é a de **agora** ou a do **fim do período** da barra lateral.
+- **A tabela da situação**, com o CSV no formato da equipe.
+- **Os gráficos de cota e vazão** das estações clicadas no mapa ou escolhidas na lista (até 8 juntas), hora a hora ou por dia, com as leituras para baixar.
+- **As estações das usinas** (PCH, UHE e CGH), quatro de cada cinco: ali o rio sobe e desce com a operação da usina, e a régua do barramento mede o reservatório. A caixa "Estações das usinas", na barra lateral, as tira.
+- **A cota é a da régua de cada estação**: não é profundidade, e a de uma estação não se compara com a de outra. O que se compara é quanto ela mudou. Os piezômetros, cuja cota é a da água no subsolo, ficam de fora.
+
+### Novo: a página Raios em Agora e Período
+
+- **O Agora numa linha do tempo de 24 horas**, até o último arquivo do GLM no banco: um quadro a cada 5, 15, 30 ou 60 minutos (o **Passo**), pelo relógio, e o último é o dos últimos tantos minutos, como antes. Cada flash tem a cor da idade até o fim do quadro. No fim, a linha do tempo acompanha o tempo real; arrastada para trás, fica onde está. O gráfico das barras cobre as mesmas 24 horas.
+- **O play** (▶), no mapa navegável, com a **Velocidade**: nos passos de 5 e 15 minutos, de 1 s a 0,6 s por quadro; nos de 30 e 60, de 3 s a 1 s. O boletim tem só a linha do tempo de arrastar.
+- **O Período**, com o período dentro dele, e três mapas:
+  - **Pontos**: os flashes de dentro de MS, um a um, numa linha do tempo hora a hora, com a cor do quarto da hora em que caíram (amarelo de hh:00 a hh:15, laranja até hh:30, vermelho até hh:45, roxo até o fim da hora). O play anda de 1 hora ou de 10 minutos por quadro (no de 10 minutos, só os flashes daqueles 10 minutos);
+  - **Densidade**: os flashes do período por km², como antes;
+  - **Boletim**: o mapa da densidade na moldura do relatório.
+- **Os flashes de MS ficam para sempre**: o coletor dos raios os copia para a `raios_glm_pontos` junto com a contagem. As horas contadas antes desta versão ganham os pontos aos poucos, 48 por execução.
+- **O dia que falta na contagem pode ser pedido pela página**: os dias do período com hora fora da contagem, ou sem os 180 arquivos de 20 s, ganham o botão **"Buscar na NOAA"**, que põe até 7 dias na fila, do mais novo para o mais velho. Uma caixa mostra o andamento, com uma barra do dia que está sendo buscado e outra do pedido inteiro, e se atualiza sozinha. Quando um dia fica pronto, um aviso aparece em qualquer página e o mapa recarrega. Cada dia leva uns 3 minutos. Só desde 15/01/2025, quando o GOES-19 começa no bucket da NOAA. Quem busca é a tarefa nova, `python coletar.py glm --pedidos`, um dia por vez.
+
+### Novo: a linha do tempo do Mapa de camadas
+
+- **Os 30 dias até a data e hora escolhidas, ou até agora**, logo acima do mapa. Cada quadro mostra a **janela de tempo inteira terminando nele**: a chuva, as variáveis, o risco de fogo, a densidade, os raios e os relatos. Com a janela de 24 h e o passo de 6 h, são as 24 h até as 00:00, até as 06:00, até as 12:00...
+- **O passo** é de 1, 3, 6 ou 24 horas, pelo relógio de MS, e o último quadro é o agora, que acompanha o tempo real, ou o da data e hora escolhidas.
+- **O play**, com 3, 2 ou 1,5 s por quadro. As leituras dos 30 dias vêm de uma vez, no mesmo tempo de antes, e cada quadro só recorta, interpola e desenha. O play para quando se sai da página.
+
+### Mudou: a geolocalização (o imóvel do CAR)
+
+Pedido da equipe (02/12/2026), em todas as páginas com mapa navegável:
+
+- **"Imóvel do CAR" virou "Geolocalização"**, na barra lateral, com as mesmas opções: nenhum, coordenadas ou arquivos.
+- **No mapa, só o contorno do imóvel** (ou o ponto). As células em magenta, que mostravam onde a interpolação é lida, saíram: confundiam quem não é da área. A conta não mudou: a média e a faixa continuam vindo das células que o imóvel toca. No 3D, o contorno fica por cima dos blocos.
+- **Vários imóveis de uma vez**: num arquivo com vários, a lista aceita mais de um. O mapa mostra todos e se enquadra neles; embaixo dele vai uma tabela com o município, a área e o valor de cada um no mapa (a média e a faixa; no risco, o pior nível), e o gráfico do imóvel escolhido na lista. Com um só, fica como era.
+
+### Mudou
+
+- **A escala da chuva**: do creme ao azul-marinho quase preto, passando pelo verde e pelo verde-azulado, com as 14 cores da legenda de referência da equipe. Vale para os mapas da página Chuva (navegável, boletim e barra de cores), os produtos de chuva do Mapas e a chuva prevista. A anomalia da chuva das Semanas continua do marrom ao verde.
+- **A regra da chuva também na janela "Período"** da página Chuva (pedido da equipe, 02/12/2026), como nas de 96 h e mensal. Nas outras janelas, a gaveta das retiradas avisa que a regra não roda.
+- **Os mapas navegáveis mais leves**: os contornos do estado e dos municípios vão com 4 casas decimais (~11 m), e o do estado simplificado a ~30 m. O mapa vai ao navegador sem os espaços que o pydeck punha no texto. Cada quadro do play do Mapa de camadas caiu de ~12 MB para 2,4 a 5,8 MB, e o navegador deixou de pular quadros. O desenho não muda.
+
+### Corrigido
+
+- **O GeoJSON sem o campo "name" não abria na geolocalização**: o painel procurava no arquivo uma camada com um nome que ele não tinha. Agora abre com ou sem o "name".
+
 ## [0.5.1] — 01/12/2026
 
 O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como num SIG, com os relatos que chegam pelo formulário do CICOE no PIN MS por cima. Fica num grupo novo do menu, **CICOE (em desenvolvimento)**, no painel da `main`: a página vai seguir mudando. O Streamlit Cloud continua na 0.3.9.
@@ -40,7 +115,7 @@ O **mapa de camadas**, um pedido do CICOE: os produtos do painel empilhados como
 - **O mapa** ocupa 82% da largura, com 1.008 px de altura. Embaixo dele ficam as legendas das camadas ligadas, lado a lado, e uma frase com o que cada camada mostra: quantos relatos entraram (e quantos o serviço tem), a janela da chuva e de quantas estações ela veio.
 - **A chuva é a da página Chuva**: as mesmas estações, as vizinhas na borda, os pluviômetros do CEMADEN e o agrupamento de 15 km dos números. Aqui, o número só aparece onde choveu.
 - **O botão "Estações retiradas"**, o mesmo das outras páginas, com uma lista para a chuva, a temperatura, a umidade, o vento e o risco de fogo, que valem também nas outras páginas.
-- **A geolocalização** (o ponto ou o imóvel do CAR), a mesma das outras páginas, na barra lateral: o mapa abre no imóvel, com o contorno por cima das camadas, e embaixo do mapa vai a chuva da janela no imóvel (a média e a faixa das células que ele toca).
+- **O imóvel do CAR**, o mesmo das outras páginas, na barra lateral: o mapa abre no imóvel, com o contorno e as células que ele toca por cima das camadas, e embaixo do mapa vai a chuva da janela no imóvel (a média e a faixa das células).
 
 ### Novo: os relatos do CICOE
 
@@ -78,14 +153,6 @@ Pedido da equipe (27/11/2026): algumas estações mandam chuva errada, como 0,0 
 
 As que saem vão para o botão **"Estações retiradas"**, numa seção "Pela regra da chuva" com o motivo de cada uma, separadas por estado (MS primeiro) e, dentro de cada estado, por rede (INMET e CEMADEN) ("leitura em 85% das horas", "0,0 mm, e 4 de 5 vizinhas a até 100 km choveram"), e o botão ganha o **⚠️**. A nota embaixo do mapa as lista. Na página Chuva elas continuam nas barras e nos gráficos, como as retiradas à mão; no Mapa de camadas, a chuva da ficha dos relatos também as pula. Com os dados de 20 a 27/11/2026, saíam ~30 estações em 96 h e 16 no mensal.
 
-### Mudou: a geolocalização (o imóvel do CAR)
-
-Pedido da equipe (02/12/2026), em todas as páginas com mapa navegável:
-
-- **"Imóvel do CAR" virou "Geolocalização"**, na barra lateral, com as mesmas opções: nenhum, coordenadas ou arquivos.
-- **No mapa, só o contorno do imóvel** (ou o ponto). As células em magenta, que mostravam onde a interpolação é lida, saíram: confundiam quem não é da área. A conta não mudou: a média e a faixa continuam vindo das células que o imóvel toca. No 3D, o contorno fica por cima dos blocos.
-- **Vários imóveis de uma vez**: num arquivo com vários, a lista aceita mais de um. O mapa mostra todos e se enquadra neles; embaixo dele vai uma tabela com o município, a área e o valor de cada um no mapa (a média e a faixa; no risco, o pior nível), e o gráfico do imóvel escolhido na lista. Com um só, fica como era.
-
 ### Mudou: os raios um a um na página Raios
 
 - **No Agora, os flashes de MS vão um a um até 50 mil na janela** (antes, 5 mil; acima disso o estado inteiro virava quadradinhos). No alcance MS, todos os flashes do mapa vão um a um. Acima do limite, só os mais velhos vão em quadradinhos, e nenhum flash some. Cada faixa de tempo vai numa camada com a sua cor, e o mapa que o navegador recebe a cada minuto pesa um terço a menos por flash.
@@ -98,7 +165,6 @@ Pedido da equipe (02/12/2026), em todas as páginas com mapa navegável:
 
 ### Corrigido
 
-- **O GeoJSON sem o campo "name" não abria na geolocalização**: o painel procurava no arquivo uma camada com um nome que ele não tinha. Agora abre com ou sem o "name".
 - **Na chuva do mapa navegável, os números escondidos do agrupamento de 15 km saíam inteiros** desde a 0.4.1, embolados atrás do maior do grupo. Com o estado inteiro à vista, eles voltam a ficar pequenos, e crescem ao aproximar o mapa.
 
 ## [0.4.1] — 25/11/2026
