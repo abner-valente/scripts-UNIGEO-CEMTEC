@@ -1,3 +1,6 @@
-# Dependências para desenvolvimento: as do projeto + ferramentas de teste
+# Dependências para desenvolvimento: as do projeto, as do painel e as ferramentas de teste.
+# As do painel entram porque parte dos testes importa os módulos de app/ que usam o pydeck (camadas e
+# servicos): sem ele, a coleta dos testes para. A CI ficou vermelha por isso de 01/12 a 07/12/2026.
 -r requirements.txt
+-r app/requirements.txt
 pytest>=8.0

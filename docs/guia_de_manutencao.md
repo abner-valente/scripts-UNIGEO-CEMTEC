@@ -64,7 +64,7 @@ Tamanho de cada parte, para ter noção do que se está mantendo:
 | `modulos/` (base, produtos e coletores) | ~6.800 | `config`, `fonte`, `inmet`, `banco`, `openmeteo`, `cemaden`, `ana`, `glm`, `arcgis`, os seis coletores, `calculos`, `mapas`, `paletas`, `geotiff`, `gpkg`, `excel`, `graficos`, `retiradas` e os dois produtos |
 | `app/explorador.py` | ~6.700 | a tela inteira do painel: as páginas do observado (com as dos raios e dos rios), da previsão e do CICOE |
 | `app/*.py` (os outros) | ~4.400 | as contas do painel, sem tela, por isso testáveis |
-| `tests/` | ~12.500 | ~1.100 testes; a suíte inteira, com os do banco, levou ~4,5 min em 07/12/2026 |
+| `tests/` | ~12.500 | ~1.100 testes, que rodam em ~1,5 min com os do banco |
 
 ---
 
@@ -273,7 +273,7 @@ A regra de organização: **conta vai para um módulo de `app/` sem Streamlit; t
 | `docs/` | este guia, o de migração, as decisões da meteorologia, o escopo da 0.2.2 e as imagens do README |
 | `tests/` | seção 7 |
 | `.github/workflows/testes.yml` | a CI: roda o pytest no Python 3.14 a cada push, em qualquer branch, e a cada PR para a `main`. Os testes do banco rodam num PostgreSQL 16 com PostGIS que sobe vazio só para eles, com uma senha que só existe ali |
-| `requirements.txt` / `requirements-dev.txt` | dependências da linha de comando / mais o pytest |
+| `requirements.txt` / `requirements-dev.txt` | dependências da linha de comando / mais as do painel (`app/requirements.txt`, porque há testes dos módulos de `app/`) e o pytest. É o que a CI instala |
 | `.env` | o token do INMET, a fonte (`FONTE_DADOS`), as conexões do banco (`BANCO_*`), a conta da PED (`CEMADEN_*`) e a do HidroWebService (`ANA_*`). **Nunca vai para o git.** O modelo é o `.env.example`. |
 
 ---
