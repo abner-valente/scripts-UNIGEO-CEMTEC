@@ -6020,6 +6020,16 @@ def carregar_rios(inicio: datetime, fim: datetime) -> pd.DataFrame:
         return pd.DataFrame(columns=rios.COLUNAS_DAS_LEITURAS)
 
 
+# A estação aberta na ficha do mapa de camadas: só ela, nos dias do gráfico
+@st.cache_data(ttl=600, show_spinner=False, max_entries=20)
+def carregar_um_rio(codigo: str, inicio: datetime, fim: datetime) -> pd.DataFrame:
+    try:
+        cadastro = fluviometricas()
+        return rios.juntar(fonte.rio_ana(cadastro[cadastro["CD_ESTACAO"] == codigo], inicio, fim))
+    except fonte.ErroFonte:
+        return pd.DataFrame(columns=rios.COLUNAS_DAS_LEITURAS)
+
+
 def legenda_dos_rios(contagem: dict[str, int], titulo: str = "A cota em 24 h", sobre_o_mapa: bool = True) -> str:
     itens = [("rgb({}, {}, {})".format(*rios.CORES[nome]), f"{nome} ({quantas})")
              for nome, quantas in contagem.items() if quantas]
@@ -6159,6 +6169,11 @@ LADO_DO_VALOR = {"temperatura_maxima": [0, 18], "umidade_minima": [-40, 0], "raj
 # A variação da cota em 24 h, embaixo da fluviométrica: em cima fica a chuva, e há fluviométrica a 1 km
 # de estação (em Aquidauana, em Porto Murtinho)
 LADO_DOS_RIOS = [0, 18]
+# A ficha da estação de rio clicada (pedido de 07/12/2026): a cota e a vazão hora a hora nos 7 dias até o
+# quadro mostrado, ou na janela de tempo, se ela for maior (os 30 dias). Gráficos baixos, que cabem na
+# coluna estreita ao lado do mapa
+DIAS_DA_FICHA_DO_RIO = 7
+ALTURA_DO_GRAFICO_DA_FICHA = 200
 # As camadas que precisam das leituras das estações na janela
 DAS_LEITURAS = {"chuva", "estacoes_chuva", "risco_de_fogo", *VARIAVEIS_DAS_CAMADAS, *ESTACOES_DAS_VARIAVEIS}
 GRANDEZAS_DAS_CAMADAS = ["Chuva", "Temperatura", "Umidade", "Vento", "Risco de Fogo"]
@@ -6398,6 +6413,36 @@ def ficha_do_ponto(servico: servicos.Servico, ponto: pd.Series, automaticas: tup
     if foto:
         st.image(foto, caption=f"Foto anexada ao registro ({servico.credito})", width="stretch")
     st.html(servicos.ficha(servico, ponto, ponto["titulo"], condicoes))
+    if st.button("Fechar a ficha", icon=":material/close:", key="fechar_ficha"):
+        st.session_state.pop("ponto_aberto", None)
+        st.rerun(scope="fragment")
+
+
+def grafico_da_ficha(longo: pd.DataFrame, rotulo_y: str, casas: int, zero_na_base: bool) -> alt.Chart:
+    # Uma linha só, sem legenda, para a coluna estreita da ficha; arrastar e Shift+roda, como nos outros
+    navegar = alt.selection_interval(bind="scales", zoom="wheel![event.shiftKey]")
+    eixo = dict(grid=True, gridOpacity=0.25, labelFontSize=12)
+    return (grafico(longo).mark_line(strokeWidth=2, color="#" + "".join(f"{cor:02x}" for cor in camadas.COR_DOS_RIOS))
+            .encode(x=alt.X("dt_local:T", title=None, axis=alt.Axis(**eixo, format="%d/%m", labelAngle=0, tickCount=4)),
+                    y=alt.Y("valor:Q", title=rotulo_y, scale=alt.Scale(zero=zero_na_base), axis=alt.Axis(**eixo)),
+                    tooltip=[alt.Tooltip("dt_local:T", title="Quando", format="%d/%m %H:%M"),
+                             alt.Tooltip("valor:Q", title=rotulo_y, format=f".{casas}f")])
+            .add_params(navegar).properties(height=ALTURA_DO_GRAFICO_DA_FICHA))
+
+
+def ficha_do_rio(linha: pd.Series, ate: pd.Timestamp, periodo: timedelta) -> None:
+    # A situação da estação, como no balão, e a cota e a vazão hora a hora no `periodo` até `ate`
+    st.html(rios.ficha(linha))
+    with st.spinner("Buscando as leituras da estação..."):
+        leituras = carregar_um_rio(str(linha["CD_ESTACAO"]), _em_utc(ate - periodo), _em_utc(ate))
+    for medida, casas, zero_na_base in ((rios.COTA, 0, False), (rios.VAZAO, 1, True)):
+        longo = rios.serie(leituras, [linha["Estação"]], medida, variaveis.HORA)
+        if longo.empty:
+            st.caption(f"Sem {rios.SERIES[medida].split(' (')[0].lower()} nesses dias.")
+            continue
+        st.altair_chart(grafico_da_ficha(longo, rios.SERIES[medida], casas, zero_na_base), width="stretch")
+    st.caption(f"Hora a hora, a média das leituras de cada hora, nos {periodo.days} dias até {ate:%d/%m %H:%M}. "
+               "Arraste para deslocar e use **Shift + roda do mouse** para aproximar. Dados: ANA.")
     if st.button("Fechar a ficha", icon=":material/close:", key="fechar_ficha"):
         st.session_state.pop("ponto_aberto", None)
         st.rerun(scope="fragment")
@@ -6724,6 +6769,9 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             pecas = [camadas.quadradinhos(celulas, "raios_recentes_celulas", opacidade), *pecas]
         return pecas
 
+    # A situação dos rios desenhada, para a ficha da estação clicada
+    rios_no_mapa: dict = {}
+
     def dos_rios(opacidade: float) -> list[pdk.Layer]:
         # As fluviométricas da ANA na cor da tendência da cota nas 24 h até a última leitura de cada uma,
         # como o "Agora" da página Rios (pedido de 07/12/2026), com a variação escrita embaixo. No tempo
@@ -6742,6 +6790,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             avisos.append(f"Nenhuma fluviométrica da ANA mandou leitura nas {horas:.0f} h até "
                           f"{ate_dos_rios:%d/%m %H:%M}: o mapa sai sem os rios.")
             return []
+        rios_no_mapa.update(tabela=tabela, ate=ate_dos_rios)
         legendas["rios"] = legenda_dos_rios(rios.contagem(tabela), "Rios: a cota em 24 h", sobre_o_mapa=False)
         resumo.append(f"rios: a cota de {inteiro_br(len(tabela))} fluviométricas da ANA nas 24 h até a última "
                       f"leitura antes de {ate_dos_rios:%d/%m %H:%M}")
@@ -6791,6 +6840,9 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     visao = visao_inicial(recorte) if imovel is None else visao_do_imovel(imovel, False)
     deck = camadas.deck(camadas.montar(pilha, construtores) + do_imovel, pdk.ViewState(**visao),
                         st.session_state.get("fundo_interativo", True))
+    # O que abre a ficha ao lado do mapa: os relatos e, com a camada dos rios, as estações dela
+    o_que_clicar = " ou ".join(texto for texto, tem in (("num ícone de ocorrência", pontos_dos_servicos),
+                                                        ("numa estação de rio", rios_no_mapa)) if tem)
     with mapa_tela:
         st.html(CURSOR_DO_MAPA_DE_CAMADAS)
         evento = st.pydeck_chart(deck, key=chave_do_mapa("mapa_de_camadas", imovel=imovel),
@@ -6802,7 +6854,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                                                          if camada.chave in legendas) + "</div>")
         st.caption((("No mapa: " + "; ".join(reversed(resumo)) + ".") if resumo else "Nenhuma camada ligada.")
                    + "".join(notas) + " **Passe o mouse** num ponto ou numa célula para ver o que ela tem"
-                   + ("; **clique num ícone** para abrir a ficha." if pontos_dos_servicos else "."))
+                   + ((f"; **clique {o_que_clicar}** para abrir a ficha.") if o_que_clicar else "."))
         for aviso in avisos:
             st.warning(aviso)
         if imovel is not None:
@@ -6813,18 +6865,29 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     objetos = evento.selection.get("objects", {}) if evento is not None else {}
     clicado = next(((servico.chave, int(objetos[servico.chave][0]["objectid"])) for servico in servicos.SERVICOS
                     if objetos.get(servico.chave)), None)
+    if clicado is None and objetos.get("rios"):
+        clicado = ("rios", str(objetos["rios"][0]["Estação"]))
     if clicado != st.session_state.get("ponto_visto"):
         st.session_state["ponto_visto"] = clicado
         if clicado is not None:
             st.session_state["ponto_aberto"] = clicado
     with ficha_tela:
         aberto = st.session_state.get("ponto_aberto")
-        pontos = pontos_dos_servicos.get(aberto[0]) if aberto else None
-        escolhido = pontos[pontos["objectid"] == aberto[1]] if pontos is not None else None
-        if escolhido is not None and not escolhido.empty:
-            ficha_do_ponto(servicos.por_chave(aberto[0]), escolhido.iloc[0], tuple(sorted(automaticas)))
-        elif pontos_dos_servicos:
-            st.caption("**Clique num ícone** de ocorrência no mapa para ver a ficha dela aqui.")
+        if aberto and aberto[0] == "rios":
+            # A estação some da ficha com a camada desligada, como o relato
+            tabela = rios_no_mapa.get("tabela")
+            escolhido = tabela[tabela["Estação"] == aberto[1]] if tabela is not None else None
+            if escolhido is not None and not escolhido.empty:
+                ficha_do_rio(escolhido.iloc[0], rios_no_mapa["ate"], max(timedelta(days=DIAS_DA_FICHA_DO_RIO), duracao))
+                return
+        else:
+            pontos = pontos_dos_servicos.get(aberto[0]) if aberto else None
+            escolhido = pontos[pontos["objectid"] == aberto[1]] if pontos is not None else None
+            if escolhido is not None and not escolhido.empty:
+                ficha_do_ponto(servicos.por_chave(aberto[0]), escolhido.iloc[0], tuple(sorted(automaticas)))
+                return
+        if o_que_clicar:
+            st.caption(f"**Clique {o_que_clicar}** no mapa para ver a ficha aqui.")
 
 
 def pagina_camadas() -> None:

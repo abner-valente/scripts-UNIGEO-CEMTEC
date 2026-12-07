@@ -148,6 +148,36 @@ def test_sem_estacoes_os_pontos_vem_vazios_com_as_colunas():
 # =====================================================
 # AS SÉRIES E O RESTO
 # =====================================================
+# =====================================================
+# A FICHA DO MAPA DE CAMADAS
+# =====================================================
+def test_a_ficha_tem_a_estacao_a_tendencia_na_cor_do_ponto_e_os_numeros():
+    dados = leituras("Miranda", "2026-12-01 11:00", [300.0 + hora for hora in range(26)], [450.0] * 26, passo="h")
+    linha = rios.situacao(dados, cadastro(MIRANDA), FIM).iloc[0]
+
+    ficha = rios.ficha(linha)
+
+    assert "Miranda" in ficha and "Rio Miranda · Miranda/MS" in ficha
+    assert "background:rgb(229, 57, 53); color:white\">Subindo" in ficha
+    assert "<b>325 cm</b>" in ficha and "<b>+24 cm</b>" in ficha and "<b>450,0 m³/s</b>" in ficha
+    assert "<b>02/12 12:00</b>" in ficha and "Código na ANA: 66945000" in ficha
+    assert "Estação de usina" not in ficha
+
+
+def test_a_ficha_avisa_da_usina_escapa_o_nome_e_poe_traco_no_que_falta():
+    usina = ("64000000", "PCH <Ponte> Alta", None, None, "PR")
+    dados = leituras("PCH <Ponte> Alta", "2026-12-02 11:00", [900.0, 901.0])
+    linha = rios.situacao(dados, cadastro(usina), FIM).iloc[0]
+
+    ficha = rios.ficha(linha)
+
+    assert "PCH &lt;Ponte&gt; Alta" in ficha and "<Ponte>" not in ficha
+    assert "Estação de usina" in ficha
+    # Sem a leitura de 24 h antes: a etiqueta cinza-clara leva a letra escura, e a variação, o traço
+    assert "color:#1a1a1a\">Sem a leitura de 24 h antes" in ficha
+    assert "<b>—</b>" in ficha and "<b>901 cm</b>" in ficha
+
+
 def test_hora_a_hora_a_media_vai_para_a_hora_cheia_do_fim_e_por_dia_a_do_dia():
     dados = pd.concat([leituras("Miranda", "2026-12-01 13:15", [100.0, 102.0, 104.0, 106.0, 108.0]),
                        leituras("Coxim", "2026-12-01 13:15", [50.0] * 5)])

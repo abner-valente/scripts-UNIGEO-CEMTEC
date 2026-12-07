@@ -9,12 +9,13 @@ com a de outra), e a vazão em m³/s.
 
 Só cálculo, sem tela, para poder ser testado.
 """
+import html
 import re
 
 import numpy as np
 import pandas as pd
 
-from app import interativo, variaveis
+from app import interativo, servicos, variaveis
 from modulos import retiradas
 
 # A cota de 24 h antes é a leitura mais perto desse instante, a até 2 h dele (a estação de hora em hora
@@ -136,6 +137,12 @@ def _numero(valor: float, casas: int, com_sinal: bool = False) -> str:
     return "—" if pd.isna(valor) else interativo._numero(valor, casas, com_sinal)
 
 
+def _onde(rio, municipio, uf) -> str:
+    # "Rio Taquari · Coxim/MS", sem o que faltar
+    return " · ".join(str(parte) for parte in (rio, f"{municipio}/{uf}" if isinstance(municipio, str) else uf)
+                      if isinstance(parte, str) and parte)
+
+
 def pontos(tabela: pd.DataFrame, valor: str) -> pd.DataFrame:
     # Os pontos do mapa, na cor da tendência, com o valor escolhido escrito ao lado (VALORES_NO_MAPA) e
     # tudo no balão
@@ -146,9 +153,7 @@ def pontos(tabela: pd.DataFrame, valor: str) -> pd.DataFrame:
     pontos["cor"] = [[*CORES[nome], 235] for nome in pontos["Tendência"]]
     pontos["rotulo"] = [_numero(numero, casas, com_sinal) for numero in pontos[coluna]]
     pontos["titulo"] = pontos["Estação"]
-    onde = [" · ".join(str(parte) for parte in (rio, f"{municipio}/{uf}" if isinstance(municipio, str) else uf)
-                       if isinstance(parte, str) and parte)
-            for rio, municipio, uf in zip(pontos["Rio"], pontos["Município"], pontos["UF"])]
+    onde = [_onde(rio, municipio, uf) for rio, municipio, uf in zip(pontos["Rio"], pontos["Município"], pontos["UF"])]
     variacao = [f" ({_numero(numero, 0, True)} cm em 24 h)" if pd.notna(numero) else ""
                 for numero in pontos["Variação 24 h (cm)"]]
     pontos["detalhe"] = [
@@ -158,6 +163,41 @@ def pontos(tabela: pd.DataFrame, valor: str) -> pd.DataFrame:
         for lugar, nome, cota, mudou, vazao, ultima in zip(onde, pontos["Tendência"], pontos["Cota (cm)"], variacao,
                                                           pontos["Vazão (m³/s)"], pontos["Última leitura"])]
     return pontos[interativo.COLUNAS_DOS_PONTOS].reset_index(drop=True)
+
+
+def _com_unidade(valor: float, casas: int, unidade: str, com_sinal: bool = False) -> str:
+    return "—" if pd.isna(valor) else f"{interativo._numero(valor, casas, com_sinal)} {unidade}"
+
+
+def ficha(linha: pd.Series) -> str:
+    # O HTML da ficha da estação clicada no mapa de camadas (pedido de 07/12/2026), no estilo da ficha
+    # dos relatos: onde ela fica, a tendência na cor do ponto e os números do balão. `linha` é uma linha
+    # de situacao(). O gráfico vem embaixo, na tela
+    nome, tendencia = str(linha["Estação"]), linha["Tendência"]
+    cor = "rgb({}, {}, {})".format(*CORES[tendencia])
+    # Sobre o cinza claro e o branco das estações sem dado, a letra escura
+    letra = "white" if tendencia in (SUBINDO, ESTAVEL, DESCENDO) else "#1a1a1a"
+    ultima = linha["Última leitura"]
+    numeros = [("Cota", _com_unidade(linha["Cota (cm)"], 0, "cm")),
+               ("Em 24 h", _com_unidade(linha["Variação 24 h (cm)"], 0, "cm", com_sinal=True)),
+               ("Vazão", _com_unidade(linha["Vazão (m³/s)"], 1, "m³/s")),
+               ("Última leitura", f"{ultima:%d/%m %H:%M}" if pd.notna(ultima) else "—")]
+    partes = [
+        servicos.ESTILO_DA_FICHA, '<div class="ficha">',
+        '<div class="topo"><div class="rotulo">Estação fluviométrica · ANA</div>'
+        f'<div class="titulo">{html.escape(nome)}</div>'
+        f'<div class="miudo">{html.escape(_onde(linha["Rio"], linha["Município"], linha["UF"]))}</div></div>',
+        f'<div class="bloco"><div class="rotulo">A cota nas 24 h até a última leitura</div>'
+        f'<span class="etiqueta" style="background:{cor}; color:{letra}">{html.escape(tendencia)}</span>'
+        '<div class="tempo">' + "".join(f'<div style="--cor:{cor}"><span>{rotulo}</span><b>{valor}</b></div>'
+                                        for rotulo, valor in numeros) + "</div></div>",
+    ]
+    if de_usina(nome):
+        partes.append('<div class="bloco miudo">Estação de usina: o rio sobe e desce com a operação dela, e a régua '
+                      "do barramento mede o reservatório.</div>")
+    partes += [f'<div class="bloco miudo">Código na ANA: {html.escape(str(linha["CD_ESTACAO"]))} · A cota é a da '
+               "régua da estação, e não se compara com a de outra · Dados: ANA</div>", "</div>"]
+    return "".join(partes)
 
 
 def serie(leituras: pd.DataFrame, nomes: list[str], medida: str, modo: str) -> pd.DataFrame:
