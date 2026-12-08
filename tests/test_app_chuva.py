@@ -308,6 +308,16 @@ def na_barra(escolhida, antes, rotulo="24 h", fins=FINS, metodo=chuva.LOCAL):
     return f"{comeco:%d/%m %H:%M} a {fim:%d/%m %H:%M}"
 
 
+@pytest.mark.parametrize("ultimo_do_periodo, esperado", [
+    (date(2026, 12, 7), date(2026, 12, 8)),     # o padrão da barra lateral, até ontem: vai até hoje
+    (date(2026, 12, 8), date(2026, 12, 8)),     # até hoje
+    (date(2026, 12, 6), date(2026, 12, 6)),     # um período mais antigo fica como está
+    (date(2026, 11, 10), date(2026, 11, 10)),
+])
+def test_com_o_periodo_ate_ontem_a_barra_vai_ate_hoje(ultimo_do_periodo, esperado):
+    assert chuva.ultimo_dia_da_barra(ultimo_do_periodo, date(2026, 12, 8)) == esperado
+
+
 def test_a_barra_abre_na_janela_que_termina_no_ultimo_registro():
     # O caso da equipe: 24 h até as 09:00 de hoje são de 09:00 de ontem a 09:00 de hoje
     assert na_barra(None, None) == "07/12 09:00 a 08/12 09:00"

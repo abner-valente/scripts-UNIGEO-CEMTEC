@@ -172,6 +172,13 @@ def fechamentos(instantes, rotulo: str, metodo: Metodo, fuso) -> list:
 # e não até o fim do dia, e a janela que estava no último registro anda com ele quando chega a hora nova.
 # `fins` são os instantes em que a janela pode terminar, em ordem: os fechamentos do método dentro do
 # período, até o último registro
+def ultimo_dia_da_barra(ultimo_do_periodo: date, hoje: date) -> date:
+    # Até que dia a barra vai: com o período chegando a ontem (o padrão da barra lateral, que para no
+    # último dia inteiro) ou a hoje, até hoje, e a janela termina no último registro de hoje (pedido de
+    # 08/12/2026). Um período mais antigo, escolhido para olhar um evento passado, fica como está
+    return hoje if ultimo_do_periodo >= hoje - timedelta(days=1) else ultimo_do_periodo
+
+
 def tamanho_fixo(rotulo: str) -> bool:
     return rotulo not in (MENSAL, PERIODO)
 
