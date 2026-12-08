@@ -391,6 +391,13 @@ def invalidas(redes: list[pd.DataFrame], comeco: datetime, fim: datetime,
     return motivos
 
 
+def sem_as_devolvidas(pela_regra: dict[str, str], devolvidas) -> dict[str, str]:
+    # As que a regra tirou, menos as que o técnico devolveu ao mapa na gaveta (pedido de 08/12/2026):
+    # a devolvida volta inteira, ao ponto, ao ranking e à interpolação
+    devolvidas = set(devolvidas)
+    return {nome: motivo for nome, motivo in pela_regra.items() if nome not in devolvidas}
+
+
 REDES_DA_GAVETA = ("INMET", "CEMADEN", "ANA")
 
 

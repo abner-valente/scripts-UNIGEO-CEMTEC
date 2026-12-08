@@ -92,6 +92,15 @@ def retirar(dados, nomes: set[str]):
     return dados[~dados["Estação"].isin(nomes)].reset_index(drop=True)
 
 
+def com_a_parte(lista: list[str], opcoes, escolhidas) -> list[str]:
+    # A lista da variável com a parte de `opcoes` trocada por `escolhidas`. No painel, a chuva tem uma
+    # gaveta por rede (o INMET, o CEMADEN e a ANA), mas a lista dela é uma só: a gaveta de uma rede só
+    # mexe nas estações dela
+    opcoes = set(opcoes)
+    resto = [nome for nome in lista if nome not in opcoes]
+    return resto + [nome for nome in escolhidas if nome not in resto]
+
+
 def descrever(retiradas: dict[str, set[str]]) -> list[str]:
     # Uma linha por variável, para o terminal: "Chuva: Campo Grande, Dourados".
     return [f"{nome}: {', '.join(sorted(nomes))}" for nome, nomes in retiradas.items() if nomes]

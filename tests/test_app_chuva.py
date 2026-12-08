@@ -654,6 +654,17 @@ def test_a_gaveta_separa_por_estado_e_por_rede():
     assert grupos[-1][1] == [("INMET", [("Sem cadastro", "leitura em 10% das horas")])]
 
 
+def test_a_devolvida_na_gaveta_volta_ao_mapa():
+    pela_regra = {"Lins": "leitura em 38% das horas", "CEMADEN · Nioaque (G2)": "0,0 mm, e 11 de 12 vizinhas",
+                  "ANA · Jupiá": "leitura em 70% das horas"}
+
+    # A devolvida sai da lista das que a regra tira; a que a regra não tirou nesta janela não muda nada
+    assert chuva.sem_as_devolvidas(pela_regra, {"CEMADEN · Nioaque (G2)", "Dourados"}) == {
+        "Lins": "leitura em 38% das horas", "ANA · Jupiá": "leitura em 70% das horas"}
+    assert chuva.sem_as_devolvidas(pela_regra, set()) == pela_regra
+    assert chuva.sem_as_devolvidas({}, {"Lins"}) == {}
+
+
 def test_sem_leitura_na_janela_ninguem_sai():
     assert chuva.invalidas([leituras("A", INICIO, 0, []), pd.DataFrame(columns=["Estação", "dt_local"])],
                            COMECO, FIM, LUGARES) == {}

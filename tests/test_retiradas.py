@@ -63,6 +63,17 @@ def test_retirar_de_uma_tabela_e_de_uma_serie_por_estacao():
     assert retiradas.retirar(None, {"Ponta Porã"}) is None
 
 
+def test_a_gaveta_de_uma_rede_so_mexe_nas_estacoes_dela():
+    lista = ["Dourados", "CEMADEN · Nioaque (G2)", "ANA · Jupiá"]
+    do_cemaden = ["CEMADEN · Nioaque (G2)", "CEMADEN · Bonito (Centro)"]
+
+    # Na gaveta do CEMADEN, tirar uma e pôr outra não toca nas do INMET e da ANA
+    assert retiradas.com_a_parte(lista, do_cemaden, ["CEMADEN · Bonito (Centro)"]) == [
+        "Dourados", "ANA · Jupiá", "CEMADEN · Bonito (Centro)"]
+    assert retiradas.com_a_parte(lista, do_cemaden, []) == ["Dourados", "ANA · Jupiá"]
+    assert retiradas.com_a_parte([], ["Dourados", "Ivinhema"], ["Ivinhema"]) == ["Ivinhema"]
+
+
 def test_para_o_produto_avisa_o_que_nao_muda_nada_ali(capsys):
     pedidos = {"Chuva": ["Campo Grande"], "Risco de Fogo": ["A703"], "Pressão": ["Três Lagoas"]}
 
