@@ -281,6 +281,13 @@ def estacoes_da_ana(uf: str) -> pd.DataFrame:
     return _cadastro_da_chuva_ana(uf)[0]
 
 
+def como_do_estado(cadastro_ana: pd.DataFrame, uf: str) -> pd.Series:
+    # As telemétricas da ANA que entram nos mapas de chuva como as do estado (ponto, valor, barras): as
+    # dele e as de fora que a equipe pediu (config.ANA_DE_FORA_COMO_DE_MS). Só o painel de MS tem a ANA
+    return ((cadastro_ana["SG_ESTADO"] == uf)
+            | cadastro_ana["CD_ESTACAO"].astype(str).isin(config.ANA_DE_FORA_COMO_DE_MS))
+
+
 def ana_sem_pluviometro(uf: str) -> list[str]:
     # Os nomes das réguas da ANA que ficam sempre fora dos mapas da chuva, para a gaveta das retiradas
     return list(_cadastro_da_chuva_ana(uf)[1]["Estação"])
@@ -289,15 +296,18 @@ def ana_sem_pluviometro(uf: str) -> list[str]:
 # Como a do CEMADEN: o coletor da ANA grava a cada hora, aos 35 minutos
 @st.cache_data(ttl=600, show_spinner=False)
 def carregar_chuva_ana(inicio: datetime, fim: datetime, uf: str) -> tuple[pd.DataFrame, pd.DataFrame]:
-    # A chuva das telemétricas da ANA como a do CEMADEN, em duas tabelas: a das estações do estado,
-    # que entram no mapa como as do INMET, e a das vizinhas, que só seguram a borda
+    # A chuva das telemétricas da ANA como a do CEMADEN, em duas tabelas: a das estações do estado (e
+    # das de fora que entram como elas, como_do_estado), que entram no mapa como as do INMET, e a das
+    # vizinhas, que só seguram a borda
     fuso = config.recorte_de(uf).fuso
+    cadastro = estacoes_da_ana(uf)
+    do_mapa = set(cadastro.loc[como_do_estado(cadastro, uf), "CD_ESTACAO"])
     try:
-        coletados = fonte.chuva_ana(estacoes_da_ana(uf), inicio, fim, fuso)
+        coletados = fonte.chuva_ana(cadastro, inicio, fim, fuso)
     except fonte.ErroFonte:
         coletados = []
-    do_estado = [(estacao, dados) for estacao, dados in coletados if estacao["SG_ESTADO"] == uf]
-    de_fora = [(estacao, dados) for estacao, dados in coletados if estacao["SG_ESTADO"] != uf]
+    do_estado = [(estacao, dados) for estacao, dados in coletados if estacao["CD_ESTACAO"] in do_mapa]
+    de_fora = [(estacao, dados) for estacao, dados in coletados if estacao["CD_ESTACAO"] not in do_mapa]
     return (coleta.juntar_pluviometros(do_estado, inicio, fim, fuso),
             coleta.juntar_pluviometros(de_fora, inicio, fim, fuso))
 
@@ -636,8 +646,8 @@ def gaveta_das_retiradas(onde: str, grandezas: list[str], estacoes: pd.DataFrame
     guardadas = st.session_state.setdefault("retiradas", {})
     de_fora = set(vizinhas["Estação"]) - set(estacoes["Estação"])
     do_cemaden = list(cadastro_cemaden["Estação"]) if cadastro_cemaden is not None else []
-    ana = cadastro_ana if cadastro_ana is not None else pd.DataFrame(columns=["Estação", "SG_ESTADO"])
-    da_ana_no_estado = ana["SG_ESTADO"] == _uf_das(estacoes)
+    ana = cadastro_ana if cadastro_ana is not None else pd.DataFrame(columns=["Estação", "SG_ESTADO", "CD_ESTACAO"])
+    da_ana_no_estado = como_do_estado(ana, _uf_das(estacoes))
     da_ana = list(ana.loc[da_ana_no_estado, "Estação"]) + list(ana.loc[~da_ana_no_estado, "Estação"])
     de_fora |= set(ana.loc[~da_ana_no_estado, "Estação"])
     opcoes_de = {grandeza: list(estacoes["Estação"]) + sorted(set(vizinhas["Estação"]) - set(estacoes["Estação"]))
@@ -3106,7 +3116,7 @@ def pagina_chuva() -> None:
     # INMET, e saem pela mesma gaveta: as do estado, juntas, são "as outras redes"; as da ANA dos estados
     # vizinhos seguram a borda com as vizinhas do INMET
     cadastro_cemaden, cadastro_ana = estacoes_do_cemaden(uf), estacoes_da_ana(uf)
-    cadastro_das_redes = pd.concat([cadastro_cemaden, cadastro_ana[cadastro_ana["SG_ESTADO"] == uf]], ignore_index=True)
+    cadastro_das_redes = pd.concat([cadastro_cemaden, cadastro_ana[como_do_estado(cadastro_ana, uf)]], ignore_index=True)
     # A gaveta sai depois da janela escolhida, com as que a regra da chuva tirar, mas no lugar de sempre
     lugar_da_gaveta = st.container()
 
