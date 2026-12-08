@@ -6136,12 +6136,12 @@ def situacao_dos_rios(tabela: pd.DataFrame, uf: str, recorte: config.Recorte, at
 
 
 def niveis_dos_rios(com_referencia: pd.DataFrame, referencias: pd.DataFrame, ate: pd.Timestamp) -> None:
-    # O quadro "Nível dos rios", como a planilha que a equipe preenchia à mão (pedido de 07/12/2026): as
-    # cotas das 07:00 dos três últimos dias, a última, a média, a máxima e a mínima das 24 h, com as
-    # células na cor da marca alcançada
+    # O quadro "Nível dos rios", como a planilha que a equipe preenchia à mão (pedidos de 07 e 08/12/2026):
+    # a cota máxima dos três dias antes de hoje, a última, e a média, a máxima e a mínima das 24 h até
+    # ela, com as células na cor da marca alcançada
     st.subheader("Nível dos rios")
     codigos = tuple(sorted(rios.com_marca(referencias)["CD_ESTACAO"]))
-    leituras = carregar_rios_por_codigo(codigos, _em_utc(ate - rios.PARA_TRAS_DO_QUADRO), _em_utc(ate))
+    leituras = carregar_rios_por_codigo(codigos, _em_utc(rios.inicio_do_quadro(ate)), _em_utc(ate))
     quadro = rios.quadro(leituras, com_referencia, referencias, fluviometricas(), ate)
     numericas = [coluna for coluna in quadro.columns if pd.api.types.is_numeric_dtype(quadro[coluna])]
     # Os números já em texto: no Styler, o Streamlit escreve "None" no vazio
@@ -6155,16 +6155,17 @@ def niveis_dos_rios(com_referencia: pd.DataFrame, referencias: pd.DataFrame, ate
     for coluna in quadro.columns:
         if coluna[:2].isdigit():
             larguras[coluna] = st.column_config.TextColumn(width=LARGURA_DOS_NUMEROS_DO_QUADRO, alignment="right",
-                                                           help=f"A cota das 07:00 de {coluna}")
+                                                           help=f"A cota máxima de {coluna}, de 00:00 a 24:00 de MS")
     larguras["Última"] = st.column_config.TextColumn(width=LARGURAS_DO_QUADRO["Última"], alignment="right",
-                                                     help="A cota da última leitura")
+                                                     help="A cota da última leitura: a de agora, ou a do fim do período")
     for coluna in rios.NAS_24_H:
         larguras[coluna] = st.column_config.TextColumn(width=LARGURA_DOS_NUMEROS_DO_QUADRO, alignment="right",
-                                                       help="Nas 24 h até " + f"{ate:%d/%m %H:%M}")
+                                                       help="Nas 24 h até a última leitura, as mesmas do Em 24 h")
     st.dataframe(escrito.style.apply(lambda _: estilos, axis=None), hide_index=True, width="stretch",
                  height=38 + 35 * len(quadro), column_config=larguras)
-    st.caption("Como a planilha da equipe: as cotas (cm) das 07:00 de MS dos três últimos dias, a da última leitura "
-               "e a variação dela em 24 h, e a média, a máxima e a mínima das 24 h. Em amarelo, no alerta ou acima; em "
+    st.caption("Como a planilha da equipe: a cota máxima (cm) de cada um dos três dias antes de hoje (de 00:00 a "
+               "24:00 de MS), a da última leitura e a variação dela em 24 h, e a média, a máxima e a mínima dessas "
+               "mesmas 24 h, até a última leitura. Em amarelo, no alerta ou acima; em "
                "vermelho, na emergência ou acima; em marrom, na estiagem ou abaixo. As cotas de referência ficam no "
                "banco (a tabela ana_cota_referencia), onde a equipe as muda e põe outros rios. Dados: ANA.")
     st.download_button("Baixar CSV", coleta.csv(quadro), file_name=f"nivel_dos_rios_{ate:%Y%m%d_%H%M}.csv",

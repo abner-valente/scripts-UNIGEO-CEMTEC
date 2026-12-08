@@ -325,36 +325,46 @@ def test_a_faixa_tem_uma_caixa_por_situacao_com_os_nomes_da_planilha_e_a_estacao
     assert "<b>Coxim</b>" in texto and "<b>São Francisco</b>" in texto
 
 
-def test_o_quadro_tem_as_07_00_dos_tres_dias_e_as_24_h_como_a_planilha():
-    # De hora em hora, de 30/11 às 06:00 até o fim (02/12 às 12:00), subindo 1 cm por hora a partir de 600
-    horas = len(pd.date_range(pd.Timestamp("2026-11-30 06:00", tz=FUSO), FIM, freq="h"))
-    dados = leituras("Miranda", "2026-11-30 06:00", [600.0 + numero for numero in range(horas)], passo="h")
-    # Coxim: só a leitura das 07:40 de 01/12 (a até 1 h das 07:00) e a das 09:00 de 02/12 (longe)
-    coxim = pd.concat([leituras("Coxim", "2026-12-01 07:40", [410.0]), leituras("Coxim", "2026-12-02 09:00", [450.0])])
+def test_o_quadro_tem_a_maxima_dos_tres_dias_antes_de_hoje_e_as_24_h_ate_a_ultima_leitura():
+    # De hora em hora, de 29/11 às 00:00 até o fim (02/12 às 12:00), subindo 1 cm por hora a partir de 600
+    horas = len(pd.date_range(pd.Timestamp("2026-11-29 00:00", tz=FUSO), FIM, freq="h"))
+    dados = leituras("Miranda", "2026-11-29 00:00", [600.0 + numero for numero in range(horas)], passo="h")
+    # Coxim: a das 23:45 de 30/11 é de 30/11, e a das 00:00 de 01/12, de 01/12. A última é das 09:00 de
+    # 02/12, e as 24 h vão das 09:00 de 01/12 até ela: a das 10:00 de 01/12 entra, embora seja de antes
+    # das 12:00 de 01/12 (24 h antes do fim)
+    coxim = pd.concat([leituras("Coxim", "2026-11-30 23:45", [410.0, 450.0]),
+                       leituras("Coxim", "2026-12-01 10:00", [430.0]), leituras("Coxim", "2026-12-02 09:00", [460.0])])
     dados = pd.concat([dados, coxim])
     tabela = rios.com_referencia(rios.situacao(dados, cadastro(MIRANDA, COXIM), FIM),
                                  referencias(MIRANDA_NA_PLANILHA, COXIM_NA_PLANILHA))
     feito = rios.quadro(dados, tabela, referencias(MIRANDA_NA_PLANILHA, COXIM_NA_PLANILHA),
                         cadastro(MIRANDA, COXIM), FIM)
 
-    assert feito.columns.tolist() == ["Rio", "Estação", "Estiagem", "Alerta", "Emergência", "30/11", "01/12", "02/12",
+    assert feito.columns.tolist() == ["Rio", "Estação", "Estiagem", "Alerta", "Emergência", "29/11", "30/11", "01/12",
                                       "Última", "Em 24 h", "Média", "Máx.", "Mín.", "Situação"]
     miranda = feito.iloc[0]
     assert (miranda["Rio"], miranda["Estação"]) == ("Rio Aquidauana/Miranda", "Miranda na planilha")
-    assert (miranda["30/11"], miranda["01/12"], miranda["02/12"], miranda["Última"]) == (601.0, 625.0, 649.0, 654.0)
-    assert (miranda["Em 24 h"], miranda["Máx."], miranda["Mín."], miranda["Média"]) == ("↑ +24", 654.0, 631.0, 642.5)
+    assert (miranda["29/11"], miranda["30/11"], miranda["01/12"], miranda["Última"]) == (623.0, 647.0, 671.0, 684.0)
+    # A mínima das 24 h é a cota com que o "Em 24 h" comparou: 684 − 24
+    assert (miranda["Em 24 h"], miranda["Máx."], miranda["Mín."], miranda["Média"]) == ("↑ +24", 684.0, 660.0, 672.0)
     assert miranda["Situação"] == rios.ALERTA
     # Sem nome nem rio na planilha, os do cadastro
     coxim = feito.iloc[1]
-    assert (coxim["Rio"], coxim["Estação"], coxim["01/12"]) == ("Rio Taquari", "Coxim", 410.0)
-    assert pd.isna(coxim["30/11"]) and pd.isna(coxim["02/12"]) and coxim["Situação"] == rios.ALERTA
+    assert (coxim["Rio"], coxim["Estação"], coxim["30/11"], coxim["01/12"]) == ("Rio Taquari", "Coxim", 410.0, 450.0)
+    assert pd.isna(coxim["29/11"]) and coxim["Última"] == 460.0 and coxim["Em 24 h"] == "↑ +30"
+    assert (coxim["Máx."], coxim["Mín."], coxim["Média"], coxim["Situação"]) == (460.0, 430.0, 445.0, rios.ALERTA)
 
 
-def test_antes_das_07_00_o_quadro_vai_ate_a_de_ontem():
-    assert [f"{dia:%d/%m}" for dia in rios.dias_do_quadro(pd.Timestamp("2026-12-02 06:50", tz=FUSO))] == \
-        ["29/11", "30/11", "01/12"]
-    assert [f"{dia:%d/%m}" for dia in rios.dias_do_quadro(pd.Timestamp("2026-12-02 07:00", tz=FUSO))] == \
-        ["30/11", "01/12", "02/12"]
+@pytest.mark.parametrize("ate, dias", [("2026-12-02 06:50", ["29/11", "30/11", "01/12"]),
+                                       ("2026-12-02 00:00", ["29/11", "30/11", "01/12"]),
+                                       ("2026-12-01 23:59", ["28/11", "29/11", "30/11"])])
+def test_os_dias_do_quadro_sao_os_tres_antes_de_hoje(ate, dias):
+    assert [f"{dia:%d/%m}" for dia in rios.dias_do_quadro(pd.Timestamp(ate, tz=FUSO))] == dias
+
+
+def test_o_quadro_pede_as_leituras_desde_as_00_00_do_primeiro_dia():
+    inicio = rios.inicio_do_quadro(pd.Timestamp("2026-12-02 06:50", tz=FUSO))
+    assert inicio < pd.Timestamp("2026-11-29 00:00", tz=FUSO) < inicio + pd.Timedelta(minutes=15)
 
 
 def test_a_estacao_da_planilha_sem_leitura_entra_no_quadro_com_tracos():
@@ -364,7 +374,7 @@ def test_a_estacao_da_planilha_sem_leitura_entra_no_quadro_com_tracos():
                         referencias(MIRANDA_NA_PLANILHA), cadastro(MIRANDA), FIM)
     linha = feito.iloc[0]
     assert linha["Situação"] == rios.SEM_LEITURA and linha["Em 24 h"] == "—"
-    assert feito[["30/11", "01/12", "02/12", "Última", "Média", "Máx.", "Mín."]].isna().all(axis=None)
+    assert feito[["29/11", "30/11", "01/12", "Última", "Média", "Máx.", "Mín."]].isna().all(axis=None)
 
 
 def test_a_celula_do_quadro_tem_a_cor_da_marca_que_a_cota_alcancou():

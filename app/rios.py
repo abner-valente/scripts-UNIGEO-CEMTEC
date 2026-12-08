@@ -239,12 +239,10 @@ COLUNAS_COM_REFERENCIA = [*COLUNAS_DA_SITUACAO, *MARCAS.values(), "Situação"]
 TAMANHO_DO_SIMBOLO = {EMERGENCIA: 34, ALERTA: 34, ESTIAGEM: 34, NORMAL: 24, SEM_LEITURA: 24}
 COLUNAS_DOS_SIMBOLOS = [*interativo.COLUNAS_DOS_PONTOS, "icone", "tamanho", "borda"]
 SETAS = {SUBINDO: "↑", DESCENDO: "↓", ESTAVEL: "→"}
-# O quadro "Nível dos rios", como a planilha da equipe: a cota das 07:00 de MS dos três últimos dias
-# (a leitura das 07:00, ou a mais perto dela até 1 h) e a média, a máxima e a mínima das 24 h
-HORA_DO_QUADRO = pd.Timedelta(hours=7)
-FOLGA_DO_QUADRO = pd.Timedelta(hours=1)
+# O quadro "Nível dos rios" (a equipe, 08/12/2026): a cota máxima de cada um dos três dias antes de
+# hoje, no dia de MS (de 00:00 a 24:00), a última, e a média, a máxima e a mínima das 24 h até a
+# última leitura. A das 07:00, como na planilha, chegava da ANA depois das 08:00
 DIAS_DO_QUADRO = 3
-PARA_TRAS_DO_QUADRO = pd.Timedelta(days=DIAS_DO_QUADRO) + FOLGA_DO_QUADRO
 DO_QUADRO = ["Estiagem", "Alerta", "Emergência"]
 NAS_24_H = ["Média", "Máx.", "Mín."]
 
@@ -409,27 +407,28 @@ def faixa(tabela: pd.DataFrame, referencias: pd.DataFrame, cadastro: pd.DataFram
 
 
 def dias_do_quadro(ate: pd.Timestamp) -> list[pd.Timestamp]:
-    # Os três últimos dias com as 07:00 até `ate`, do mais antigo ao mais novo
+    # Os três dias inteiros antes do de `ate`, do mais antigo ao mais novo
     hoje = ate.normalize()
-    ultimo = hoje if ate >= hoje + HORA_DO_QUADRO else hoje - pd.Timedelta(days=1)
-    return [ultimo - pd.Timedelta(days=quantos) for quantos in range(DIAS_DO_QUADRO - 1, -1, -1)]
+    return [hoje - pd.Timedelta(days=quantos) for quantos in range(DIAS_DO_QUADRO, 0, -1)]
 
 
-def _cota_das_7(dela: pd.DataFrame, dia: pd.Timestamp) -> float:
-    if dela.empty:
-        return float("nan")
-    longe = (dela["dt_local"] - (dia + HORA_DO_QUADRO)).abs().to_numpy()
-    mais_perto = int(longe.argmin())
-    return float(dela[COTA].iloc[mais_perto]) if longe[mais_perto] <= FOLGA_DO_QUADRO.to_timedelta64() \
-        else float("nan")
+def inicio_do_quadro(ate: pd.Timestamp) -> pd.Timestamp:
+    # As leituras são pedidas de (início, fim]: um minuto antes, a das 00:00 do primeiro dia entra
+    return dias_do_quadro(ate)[0] - pd.Timedelta(minutes=1)
+
+
+def _maxima_do_dia(dela: pd.DataFrame, dia: pd.Timestamp) -> float:
+    do_dia = dela.loc[(dela["dt_local"] >= dia) & (dela["dt_local"] < dia + pd.Timedelta(days=1)), COTA]
+    return float(do_dia.max()) if not do_dia.empty else float("nan")
 
 
 def quadro(leituras: pd.DataFrame, tabela: pd.DataFrame, referencias: pd.DataFrame, cadastro: pd.DataFrame,
            ate) -> pd.DataFrame:
     # O quadro "Nível dos rios", como a planilha da equipe: uma linha por estação com marca, na ordem das
-    # referências. `leituras` são as dessas estações de PARA_TRAS_DO_QUADRO antes de `ate` até ele, e
-    # `tabela`, a de com_referencia em `ate`. Os números ficam em cm; "Em 24 h" é a seta da tendência
-    # com a variação. O nome e o rio são os da equipe, e, sem eles, os do cadastro
+    # referências. `leituras` são as dessas estações de inicio_do_quadro(ate) até `ate`, e `tabela`, a de
+    # com_referencia em `ate`. Os números ficam em cm; "Em 24 h" é a seta da tendência com a variação.
+    # A média, a máxima e a mínima são das 24 h que o "Em 24 h" compara: da leitura de 24 h antes da
+    # última até ela. O nome e o rio são os da equipe, e, sem eles, os do cadastro
     ate = pd.Timestamp(ate)
     dias = dias_do_quadro(ate)
     nome_de = dict(zip(cadastro["CD_ESTACAO"], cadastro["Estação"]))
@@ -442,17 +441,19 @@ def quadro(leituras: pd.DataFrame, tabela: pd.DataFrame, referencias: pd.DataFra
     for _, referencia in com_marca(referencias).iterrows():
         codigo = referencia["CD_ESTACAO"]
         dela = por_estacao.get(nome_de.get(codigo), vazia)
-        nas_24_h = dela.loc[dela["dt_local"] > ate - VARIACAO, COTA]
+        nas_24_h = dela[COTA].iloc[0:0]
         rio = referencia["RIO"] if isinstance(referencia["RIO"], str) and referencia["RIO"] else rio_de.get(codigo)
         linha = {"Rio": rio, "Estação": _nome_na_planilha(referencia, nome_de),
                  **dict(zip(DO_QUADRO, (referencia[coluna] for coluna in MARCAS))),
-                 **{f"{dia:%d/%m}": _cota_das_7(dela, dia) for dia in dias}}
+                 **{f"{dia:%d/%m}": _maxima_do_dia(dela, dia) for dia in dias}}
         if codigo in da_tabela.index:
             situacao = da_tabela.loc[codigo]
             variacao, seta = situacao["Variação 24 h (cm)"], SETAS.get(situacao["Tendência"], "")
             linha.update({"Última": situacao["Cota (cm)"],
                           "Em 24 h": f"{seta} {_numero(variacao, 0, True)}".strip() if pd.notna(variacao) else "—",
                           "Situação": situacao["Situação"]})
+            if not dela.empty:
+                nas_24_h = dela.loc[dela["dt_local"] >= dela["dt_local"].iloc[-1] - VARIACAO, COTA]
         else:
             linha.update({"Última": float("nan"), "Em 24 h": "—", "Situação": SEM_LEITURA})
         linha.update(dict(zip(NAS_24_H, (nas_24_h.mean(), nas_24_h.max(), nas_24_h.min()) if not nas_24_h.empty
