@@ -3055,6 +3055,35 @@ def qualidade_dos_dados(uf: str, estacoes: pd.DataFrame, inicio: datetime, fim: 
 # acumulado de 96 h, e o do mês, começam antes do início da janela da barra lateral. Uma consulta
 # só, desde a véspera do começo do mês da primeira hora do período, fecha qualquer janela de qualquer
 # instante, em qualquer método
+def barra_da_janela(onde, fins: list, rotulo: str, metodo: chuva_calc.Metodo, fuso, inicio_m,
+                    uf: str) -> tuple[pd.Timestamp, pd.Timestamp]:
+    # A barra "Acumulado até" com os dois marcadores da janela, que andam juntos (chuva_calc.janela_na_barra).
+    # O Streamlit guarda o par que a pessoa arrastou; quando a janela tem de ser outra (o outro marcador
+    # vai atrás, a janela muda de tamanho, chega a hora nova), a barra nasce de novo, com outra chave,
+    # já no par certo. Escrever o par na chave não serve: o modo de intervalo exige o `value`, e os dois
+    # juntos deixam um aviso no log do servidor
+    versao = st.session_state.setdefault("versao_da_barra_chuva", 0)
+    escolhida = st.session_state.get(f"ate_chuva_{versao}")
+    comeco, fim = chuva_calc.janela_na_barra(escolhida, st.session_state.get("janela_da_barra_chuva"), fins,
+                                             rotulo, metodo, fuso, inicio_m)
+    if escolhida is not None and tuple(escolhida) != (comeco, fim):
+        versao += 1
+        st.session_state["versao_da_barra_chuva"] = versao
+    fixa = chuva_calc.tamanho_fixo(rotulo)
+    comeco, fim = onde.select_slider(
+        "Acumulado até", options=chuva_calc.marcas_da_barra(fins, rotulo, metodo, fuso, inicio_m),
+        value=(comeco, fim), key=f"ate_chuva_{versao}",
+        format_func=lambda marca: chuva_calc.hora(marca, metodo, fuso, uf),
+        help="Os dois marcadores são o começo e o fim da janela"
+             + (", e andam juntos: arraste qualquer um deles." if fixa
+                else ". Arraste o do fim: o começo fica no dia 1º do mês, ou no primeiro dia do período.")
+             + " A barra vai até o último registro do INMET."
+             + (f" No {metodo.nome}, só os horários em que a janela fecha, em UTC, com a hora de {uf} ao lado."
+                if metodo.fixo else ""))
+    st.session_state["janela_da_barra_chuva"] = (comeco, fim, fim == fins[-1])
+    return comeco, fim
+
+
 def manter_a_escolha(chave: str, opcoes: list, ate_ela=lambda opcao, anterior: opcao <= anterior) -> None:
     # Para o select_slider sem `value`: fica a escolha de antes, se ainda é uma das opções; se não (outro
     # método, outra janela, outro período), a última opção até ela, ou a última de todas
@@ -3135,20 +3164,20 @@ def pagina_chuva() -> None:
         janela_tela, ate_tela = st.columns([1, 3])
         rotulos_janela = chuva_calc.rotulos()
         rotulo = janela_tela.selectbox("Janela", rotulos_janela, index=rotulos_janela.index("24 h"), key="janela_chuva",
-                                       help="Uma por vez. Cada janela conta para trás a partir do instante ao lado. O "
-                                            "mensal começa no dia 1º; o do período, no primeiro dia da barra lateral.")
-        # No INMET e na OMM, só os instantes em que a janela fecha (a do período, depois do começo dele)
-        opcoes = [hora for hora in chuva_calc.fechamentos(horas_do_periodo, rotulo, metodo, fuso) if hora > inicio_m]
-        if not opcoes:
+                                       help="Uma por vez. Cada janela conta para trás a partir do fim marcado na barra "
+                                            "ao lado. O mensal começa no dia 1º; o do período, no primeiro dia da barra "
+                                            "lateral.")
+        # Onde a janela pode terminar: até o último registro do INMET (a última hora com chuva), e não
+        # até o fim do dia; no INMET e na OMM, só nos instantes em que ela fecha (a do período, depois
+        # do começo dele)
+        ultimo = leituras.loc[leituras[chuva_calc.COLUNA].notna(), "dt_local"].max()
+        fins = [hora for hora in chuva_calc.fechamentos(horas_do_periodo, rotulo, metodo, fuso)
+                if inicio_m < hora and pd.notna(ultimo) and hora <= ultimo]
+        if not fins:
             gaveta()
             st.warning(f"A janela de {rotulo} ainda não fechou no método {metodo.nome} dentro do período.")
             return
-        manter_a_escolha("ate_chuva", opcoes)
-        ate = ate_tela.select_slider("Acumulado até", options=opcoes, key="ate_chuva",
-                                     format_func=lambda marca: chuva_calc.hora(marca, metodo, fuso, uf),
-                                     help="A janela conta para trás a partir deste instante."
-                                          + (f" No {metodo.nome}, só os horários em que ela fecha, em UTC, com a "
-                                             f"hora de {uf} ao lado." if metodo.fixo else ""))
+        _, ate = barra_da_janela(ate_tela, fins, rotulo, metodo, fuso, inicio_m, uf)
         # As contas no relógio do método: é nele que o mês e o período começam à 00:00
         ate_m = ate.tz_convert(metodo.relogio(fuso))
         if not chuva_calc.cobre(leituras, ate_m, rotulo, inicio_m):

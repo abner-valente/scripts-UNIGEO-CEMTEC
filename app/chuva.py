@@ -163,6 +163,60 @@ def fechamentos(instantes, rotulo: str, metodo: Metodo, fuso) -> list:
     return [instante for instante in instantes if fecha(instante, rotulo, metodo, fuso)]
 
 
+# =====================================================
+# A BARRA "ACUMULADO ATÉ"
+# =====================================================
+# Pedido da equipe, 08/12/2026: a barra mostra a janela inteira, com um marcador no começo e outro no
+# fim, que andam juntos (arrastando um, o outro vai atrás, a janela sempre do mesmo tamanho; no mensal
+# e no do período o começo fica preso no dia 1º e no começo do período). Ela vai até o último registro,
+# e não até o fim do dia, e a janela que estava no último registro anda com ele quando chega a hora nova.
+# `fins` são os instantes em que a janela pode terminar, em ordem: os fechamentos do método dentro do
+# período, até o último registro
+def tamanho_fixo(rotulo: str) -> bool:
+    return rotulo not in (MENSAL, PERIODO)
+
+
+def comeco_na_barra(fim, rotulo: str, metodo: Metodo, fuso, inicio_periodo=None) -> pd.Timestamp:
+    # O começo da janela que termina em `fim`, contado no relógio do método (é nele que o mês e o
+    # período começam à 00:00), e devolvido no fuso de `fim`
+    fim = pd.Timestamp(fim)
+    comeco, _ = janela(fim.tz_convert(metodo.relogio(fuso)), rotulo, inicio_periodo)
+    return pd.Timestamp(comeco).tz_convert(fim.tz)
+
+
+def marcas_da_barra(fins: list, rotulo: str, metodo: Metodo, fuso, inicio_periodo=None) -> list:
+    # As opções da barra: do começo da primeira janela ao último fim, nos fechamentos do método
+    comeco = comeco_na_barra(fins[0], rotulo, metodo, fuso, inicio_periodo)
+    horas = pd.date_range(comeco, fins[-1], freq="h")
+    return sorted(set(fechamentos(horas, rotulo, metodo, fuso)) | {comeco} | set(fins))
+
+
+def janela_na_barra(escolhida, antes, fins: list, rotulo: str, metodo: Metodo, fuso,
+                    inicio_periodo=None) -> tuple[pd.Timestamp, pd.Timestamp]:
+    # O (começo, fim) que a barra mostra. `escolhida` é o par que ela tem agora (depois de a pessoa
+    # arrastar um marcador), ou None; `antes`, o (começo, fim, estava_no_fim) da execução anterior, ou
+    # None. O marcador que andou manda: o fim arrastado fica, e o começo arrastado leva o fim junto
+    # (no mensal e no do período o começo não anda: volta ao lugar). Sem arrastar, a janela fica onde
+    # estava, ou anda com o último registro, se estava nele
+    arrastou = False
+    if antes is None:
+        fim = fins[-1]
+    else:
+        comeco_antes, fim_antes, estava_no_fim = antes
+        comeco, fim_escolhido = escolhida if escolhida is not None else (comeco_antes, fim_antes)
+        if fim_escolhido != fim_antes:
+            fim, arrastou = fim_escolhido, True
+        elif comeco != comeco_antes and tamanho_fixo(rotulo):
+            fim, arrastou = pd.Timestamp(comeco) + timedelta(hours=int(rotulo.split()[0])), True
+        else:
+            fim = fins[-1] if estava_no_fim else fim_antes
+    # O fim é um dos `fins`: o último até ele. Antes do primeiro, o primeiro, se a pessoa arrastou para
+    # lá; se não (outro período, mais adiante), o último, como na primeira vez
+    ate_ele = [opcao for opcao in fins if opcao <= fim]
+    fim = ate_ele[-1] if ate_ele else (fins[0] if arrastou else fins[-1])
+    return comeco_na_barra(fim, rotulo, metodo, fuso, inicio_periodo), fim
+
+
 def hora(instante, metodo: Metodo, fuso, uf: str, com_ano: bool = False) -> str:
     # No horário do estado; no INMET e na OMM, em UTC com a do estado ao lado: "07/12 12 UTC (08:00 MS)",
     # e com a data quando ela muda: "08/12 00 UTC (07/12 20:00 MS)"

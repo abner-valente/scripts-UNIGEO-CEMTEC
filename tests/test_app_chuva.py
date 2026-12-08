@@ -296,6 +296,89 @@ def test_a_legenda_do_periodo_na_tela():
 
 
 # =====================================================
+# A BARRA "ACUMULADO ATÉ"
+# =====================================================
+# O período de 07 a 08/12, com o último registro às 09:00 de 08/12
+FINS = list(pd.date_range("2026-12-07 01:00", "2026-12-08 09:00", freq="h", tz=FUSO))
+INICIO_07_12 = instante("2026-12-07 00:00")
+
+
+def na_barra(escolhida, antes, rotulo="24 h", fins=FINS, metodo=chuva.LOCAL):
+    comeco, fim = chuva.janela_na_barra(escolhida, antes, fins, rotulo, metodo, FUSO, INICIO_07_12)
+    return f"{comeco:%d/%m %H:%M} a {fim:%d/%m %H:%M}"
+
+
+def test_a_barra_abre_na_janela_que_termina_no_ultimo_registro():
+    # O caso da equipe: 24 h até as 09:00 de hoje são de 09:00 de ontem a 09:00 de hoje
+    assert na_barra(None, None) == "07/12 09:00 a 08/12 09:00"
+    assert na_barra(None, None, chuva.MENSAL) == "01/12 00:00 a 08/12 09:00"
+    assert na_barra(None, None, chuva.PERIODO) == "07/12 00:00 a 08/12 09:00"
+
+
+def test_a_barra_comeca_no_comeco_da_primeira_janela_e_vai_ate_o_ultimo_registro():
+    marcas = chuva.marcas_da_barra(FINS, "24 h", chuva.LOCAL, FUSO, INICIO_07_12)
+
+    assert (marcas[0], marcas[-1]) == (instante("2026-12-06 01:00"), instante("2026-12-08 09:00"))
+    assert chuva.marcas_da_barra(FINS, chuva.PERIODO, chuva.LOCAL, FUSO, INICIO_07_12)[0] == INICIO_07_12
+
+
+def test_arrastando_o_fim_o_comeco_vai_junto():
+    antes = (instante("2026-12-07 09:00"), instante("2026-12-08 09:00"), True)
+
+    assert na_barra((antes[0], instante("2026-12-08 03:00")), antes) == "07/12 03:00 a 08/12 03:00"
+
+
+def test_arrastando_o_comeco_o_fim_vai_junto_e_nao_passa_do_ultimo_registro():
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False)
+
+    assert na_barra((instante("2026-12-06 20:00"), antes[1]), antes) == "06/12 20:00 a 07/12 20:00"
+    assert na_barra((instante("2026-12-07 12:00"), antes[1]), antes) == "07/12 09:00 a 08/12 09:00"
+
+
+def test_o_fim_arrastado_para_antes_do_periodo_para_na_primeira_hora():
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False)
+
+    assert na_barra((antes[0], instante("2026-12-06 10:00")), antes) == "06/12 01:00 a 07/12 01:00"
+
+
+def test_no_mensal_e_no_periodo_o_comeco_fica_preso():
+    antes = (instante("2026-12-07 00:00"), instante("2026-12-08 03:00"), False)
+
+    assert na_barra((instante("2026-12-07 05:00"), antes[1]), antes, chuva.PERIODO) == "07/12 00:00 a 08/12 03:00"
+    assert na_barra((instante("2026-12-07 05:00"), instante("2026-12-08 06:00")), antes,
+                    chuva.PERIODO) == "07/12 00:00 a 08/12 06:00"
+
+
+def test_a_janela_que_estava_no_ultimo_registro_anda_com_ele():
+    antes = (instante("2026-12-07 09:00"), instante("2026-12-08 09:00"), True)
+    com_a_hora_nova = FINS + [instante("2026-12-08 10:00")]
+
+    assert na_barra(antes[:2], antes, fins=com_a_hora_nova) == "07/12 10:00 a 08/12 10:00"
+
+
+def test_a_janela_que_voltou_no_tempo_fica_onde_esta_quando_chega_a_hora_nova():
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False)
+    com_a_hora_nova = FINS + [instante("2026-12-08 10:00")]
+
+    assert na_barra(antes[:2], antes, fins=com_a_hora_nova) == "07/12 03:00 a 08/12 03:00"
+
+
+def test_trocando_a_janela_o_fim_fica_e_o_comeco_muda():
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False)
+
+    assert na_barra(antes[:2], antes, "96 h") == "04/12 03:00 a 08/12 03:00"
+
+
+def test_no_metodo_do_inmet_o_fim_vai_ao_ultimo_fechamento_ate_ele():
+    fins = chuva.fechamentos(FINS, "24 h", chuva.INMET, FUSO)   # as 12 UTC: 08:00 em MS
+    antes = (instante("2026-12-06 09:00"), instante("2026-12-07 09:00"), False)
+
+    assert na_barra(antes[:2], antes, fins=fins, metodo=chuva.INMET) == "06/12 08:00 a 07/12 08:00"
+    assert na_barra(None, None, fins=fins, metodo=chuva.INMET) == "07/12 08:00 a 08/12 08:00"
+    assert chuva.marcas_da_barra(fins, "24 h", chuva.INMET, FUSO)[0] == instante("2026-12-06 08:00")
+
+
+# =====================================================
 # CASCATA
 # =====================================================
 def test_cascata_empilha_cada_passo_no_acumulado_anterior():
