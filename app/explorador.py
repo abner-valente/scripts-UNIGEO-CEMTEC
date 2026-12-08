@@ -3281,7 +3281,7 @@ def pagina_chuva() -> None:
     st.divider()
     cascata_do_estado(leituras, estacoes, desde, ate if ate is not None else fim_m, metodo, uf, fuso)
     st.divider()
-    cascata_das_escolhidas(estacoes, leituras, inicio_m, fim_m, metodo, fuso)
+    cascata_das_escolhidas(estacoes, leituras, inicio_m, fim_m, metodo, fuso, das_redes, cadastro_das_redes)
     if ausentes:
         st.caption(f"Sem dados no período ({len(ausentes)}): {', '.join(ausentes)}")
 
@@ -3330,20 +3330,36 @@ def cascata_do_estado(leituras: pd.DataFrame, estacoes: pd.DataFrame, desde, ate
 
 
 def cascata_das_escolhidas(estacoes: pd.DataFrame, leituras: pd.DataFrame, de, ate, metodo: chuva_calc.Metodo,
-                           fuso) -> None:
-    # Do mesmo dado dos acumulados (todas as estações do estado), no período nos dias do método
+                           fuso, das_redes: pd.DataFrame | None = None,
+                           cadastro_das_redes: pd.DataFrame | None = None) -> None:
+    # Do mesmo dado dos acumulados (todas as estações do estado), no período nos dias do método. Com os
+    # pluviômetros do CEMADEN e as telemétricas da ANA do mapa (`cadastro_das_redes`, leituras em
+    # `das_redes`) na lista, depois das do INMET (pedido da equipe, 08/12/2026)
     st.subheader("Cascata das estações escolhidas")
-    # As mesmas estações das séries temporais da página Mapas (a escolha vale para as duas páginas)
-    st.session_state["estacoes"] = [nome for nome in st.session_state.get("estacoes", [])
-                                    if nome in set(estacoes["Estação"])]
-    nomes = st.multiselect("Estações", estacoes["Estação"].tolist(), key="estacoes",
-                           help="As mesmas das séries temporais, na página Mapas.")
+    redes = cadastro_das_redes["Estação"] if cadastro_das_redes is not None else pd.Series(dtype=str)
+    das_redes_na_lista = (sorted(nome for nome in redes if mapas.rede(nome) == "CEMADEN")
+                          + sorted(nome for nome in redes if mapas.rede(nome) == "ANA"))
+    opcoes = estacoes["Estação"].tolist() + das_redes_na_lista
+    # As do INMET são as mesmas das séries temporais da página Mapas (a escolha vale para as duas
+    # páginas). As das outras redes ficam guardadas à parte, porque a página Mapas, que só tem o INMET,
+    # tira da escolha o que não é dela; voltando aqui, elas voltam
+    guardadas = st.session_state.get("estacoes", []) + st.session_state.get("estacoes_das_redes", [])
+    st.session_state["estacoes"] = [nome for nome in dict.fromkeys(guardadas) if nome in set(opcoes)]
+
+    def guardar_as_das_redes() -> None:
+        st.session_state["estacoes_das_redes"] = [nome for nome in st.session_state["estacoes"]
+                                                  if nome in set(das_redes_na_lista)]
+
+    nomes = st.multiselect("Estações", opcoes, key="estacoes", on_change=guardar_as_das_redes,
+                           help="As do INMET são as mesmas das séries temporais, na página Mapas. Depois delas, "
+                                "os pluviômetros do CEMADEN e as telemétricas da ANA do mapa.")
     if not nomes:
         st.info("Escolha ao menos uma estação para ver a cascata dela.")
         return
     por_dia = MODOS_GRAFICO[st.radio("Agregação", list(MODOS_GRAFICO), horizontal=True,
                                      key="modo_cascata")] == variaveis.DIA
-    tabela = leituras[leituras["Estação"].isin(nomes) & (leituras["dt_local"] > de) & (leituras["dt_local"] <= ate)]
+    todas = juntas(leituras, das_redes) if das_redes is not None else leituras
+    tabela = todas[todas["Estação"].isin(nomes) & (todas["dt_local"] > de) & (todas["dt_local"] <= ate)]
     if por_dia:
         tabela = chuva_calc.no_relogio(tabela, metodo, fuso)
     barras = chuva_calc.cascata(tabela, por_dia=por_dia)
@@ -3369,7 +3385,8 @@ def cascata_das_escolhidas(estacoes: pd.DataFrame, leituras: pd.DataFrame, de, a
     st.caption("Cada barra é a chuva daquele passo, empilhada no que já tinha caído; a barra escura no fim é o "
                "total. O rótulo só vai onde choveu — num período seco seriam dezenas de zeros cobrindo o desenho. " +
                (f"Um dia por barra{f', no método {metodo.nome}' if metodo.fixo else ''}." if por_dia
-                else "As últimas 24 horas do período — uma semana daria 168 barras."))
+                else "As últimas 24 horas do período — uma semana daria 168 barras.")
+               + (f" Dados: {mapas.credito(nomes)}." if any(mapas.rede(nome) != "INMET" for nome in nomes) else ""))
 
 
 # ----- RISCO DE FOGO -------------------------------------------------------------------------
