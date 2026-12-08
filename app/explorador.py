@@ -3077,7 +3077,8 @@ def barra_da_janela(onde, fins: list, rotulo: str, metodo: chuva_calc.Metodo, fu
         help="Os dois marcadores são o começo e o fim da janela"
              + (", e andam juntos: arraste qualquer um deles." if fixa
                 else ". Arraste o do fim: o começo fica no dia 1º do mês, ou no primeiro dia do período.")
-             + " A barra vai até o último registro do INMET."
+             + " A barra vai até o último registro do INMET: com o período da barra lateral chegando a ontem, "
+               "até o de hoje."
              + (f" No {metodo.nome}, só os horários em que a janela fecha, em UTC, com a hora de {uf} ao lado."
                 if metodo.fixo else ""))
     st.session_state["janela_da_barra_chuva"] = (comeco, fim, fim == fins[-1])
@@ -3106,6 +3107,13 @@ def pagina_chuva() -> None:
     agregacao, metodo_tela, vista_tela = st.columns([2, 1.5, 1])
     modo = agregacao.segmented_control("Agregação", MODOS_DA_CHUVA, default=MODOS_DA_CHUVA[0],
                                        key="modo_chuva") or MODOS_DA_CHUVA[0]
+    if modo == MODOS_DA_CHUVA[0]:
+        # No acumulado, com o período chegando a ontem, a consulta e a barra vão até o último registro de
+        # hoje, e a janela anda com ele (pedido de 08/12/2026). Hora a hora e por dia ficam no período
+        _, fim = janela_do_periodo((intervalo[0], chuva_calc.ultimo_dia_da_barra(intervalo[1], date.today())),
+                                   recorte)
+        fim_local = fim.astimezone(fuso)
+        horas_do_periodo = pd.date_range(inicio_local + pd.Timedelta(hours=1), fim_local, freq="h")
     nome_do_metodo = metodo_tela.segmented_control(
         "Método", list(chuva_calc.METODOS), default=chuva_calc.LOCAL.nome, key="metodo_chuva",
         format_func=lambda nome: uf if nome == chuva_calc.LOCAL.nome else nome, disabled=modo == "Hora a hora",
