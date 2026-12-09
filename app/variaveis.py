@@ -340,9 +340,17 @@ def _fatias(leituras: pd.DataFrame, modo: str) -> pd.Series:
     return (marcas - pd.Timedelta(hours=1)).dt.normalize() if modo == DIA else marcas
 
 
-def momentos(leituras: pd.DataFrame, modo: str) -> list:
+def momentos(leituras: pd.DataFrame, modo: str, colunas=None) -> list:
     if leituras.empty or modo == PERIODO:
         return []
+    if colunas is not None:
+        # O INMET manda as horas de hoje que ainda não passaram, sem valor: com `colunas`, as paradas vão
+        # até o último registro de alguma delas, e não até o fim do dia
+        presentes = [coluna for coluna in colunas if coluna in leituras]
+        medidas = leituras[presentes].notna().any(axis=1) if presentes else pd.Series(False, index=leituras.index)
+        if not medidas.any():
+            return []
+        leituras = leituras[leituras["dt_local"] <= leituras.loc[medidas, "dt_local"].max()]
     return sorted(_fatias(leituras, modo).unique())
 
 
@@ -358,6 +366,15 @@ def marcas_dos_dias(paradas: list, dia_de=lambda parada: pd.Timestamp(parada).da
     if len(viradas) > MAX_MARCAS_DE_DIA:
         viradas = [i for i in viradas if (dias[i].year, dias[i].month) != (dias[i - 1].year, dias[i - 1].month)]
     return [100 * i / (len(paradas) - 1) for i in viradas]
+
+
+def parada_da_linha(paradas: list, atual, fim_anterior):
+    # Quem está na última parada acompanha o fim: a hora que chegou depois, ou o período que mudou,
+    # levam a linha do tempo para o registro mais recente (pedido de 09/12/2026). Quem arrastou para
+    # trás fica onde estava, se a parada ainda existe
+    if atual is None or atual == fim_anterior or atual not in paradas:
+        return paradas[-1]
+    return atual
 
 
 def recorte(leituras: pd.DataFrame, modo: str, momento=None) -> pd.DataFrame:

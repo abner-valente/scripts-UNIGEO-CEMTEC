@@ -843,7 +843,10 @@ def linha_do_tempo(rotulo: str, paradas: list, chave: str, formatar, dia_de=None
     marcas = (variaveis.marcas_dos_dias(paradas, dia_de) if dia_de
               else variaveis.marcas_dos_dias(paradas))
     st.html(_estilo_da_linha_do_tempo(chave, marcas))   # só estilo: o Streamlit não reserva espaço para ele
-    return st.select_slider(rotulo, options=paradas, value=paradas[-1], format_func=formatar, key=chave)
+    estado = st.session_state
+    estado[chave] = variaveis.parada_da_linha(paradas, estado.get(chave), estado.get(f"fim_de_{chave}"))
+    estado[f"fim_de_{chave}"] = paradas[-1]
+    return st.select_slider(rotulo, options=paradas, format_func=formatar, key=chave)
 
 
 # Pedido da equipe (24/11/2026): os arquivos de cada mapa ficam num botão só, "Baixar", que abre um
@@ -1811,6 +1814,10 @@ def semana_contra_o_normal(tabela: pd.DataFrame, grandeza: str, unidade: str | N
 # =====================================================
 # FILTROS EM COMUM DAS PÁGINAS DO OBSERVADO
 # =====================================================
+def periodo_padrao(hoje: date) -> tuple[date, date]:
+    return hoje - timedelta(days=7), hoje
+
+
 def filtros_de_estado_e_periodo() -> tuple[str, config.Recorte, tuple]:
     # O estado vem primeiro porque tudo abaixo depende dele: as estações, o fuso que define o
     # dia, os shapefiles do mapa. Só aparecem as UFs que têm shapefile na pasta shp/.
@@ -1823,9 +1830,13 @@ def filtros_de_estado_e_periodo() -> tuple[str, config.Recorte, tuple]:
                            "malha dele no IBGE.")
     recorte = config.recorte_de(uf)
     hoje = date.today()
-    intervalo = st.date_input("Período", max_value=hoje, format="DD/MM/YYYY",
-                              value=st.session_state.get("periodo_guardado",
-                                                         (hoje - timedelta(days=7), hoje - timedelta(days=1))))
+    # Pedido de 09/12/2026: o período abre nos 7 dias antes de hoje até hoje. Quem não mexeu nele
+    # continua acompanhando o dia, mesmo com o painel aberto de um dia para o outro
+    guardado, padrao = st.session_state.get("periodo_guardado"), periodo_padrao(hoje)
+    if guardado is None or tuple(guardado) == st.session_state.get("periodo_padrao"):
+        guardado = padrao
+    st.session_state["periodo_padrao"] = padrao
+    intervalo = st.date_input("Período", max_value=hoje, format="DD/MM/YYYY", value=guardado)
     if len(intervalo) != 2:
         st.info("Escolha a data inicial e a final.")
         st.stop()
@@ -2901,7 +2912,7 @@ def mapa_das_variaveis(uf: str, recorte: config.Recorte, intervalo: tuple, estac
     # estação clicada fica com todas
     gaveta_das_retiradas("mapas", [produto.grandeza], estacoes, vizinhas)
     fora = retiradas_da_variavel(produto.grandeza)
-    paradas = variaveis.momentos(leituras, modo)
+    paradas = variaveis.momentos(leituras, modo, produto.colunas)
     if modo == variaveis.PERIODO:
         momento, rotulo = None, texto_do_periodo(intervalo)
     elif not paradas:
@@ -2964,11 +2975,12 @@ def series_das_estacoes(uf: str, intervalo: tuple, estacoes: pd.DataFrame, inici
         return tabela, falharam, nomes
     if falharam:
         st.warning(f"Sem dados ou falha na consulta: {', '.join(falharam)}")
-    horas_esperadas = int((fim - inicio).total_seconds() // 3600)
+    horas_esperadas = max(qualidade.horas_esperadas(inicio, fim, datetime.now(config.FUSO_UTC)), 1)
     modo_grafico = MODOS_GRAFICO[st.radio("Agregação", list(MODOS_GRAFICO), horizontal=True, key="modo_serie")]
     st.markdown(ESTILO_BALAO, unsafe_allow_html=True)
-    st.caption(f"{len(tabela)} leituras de {tabela['Estação'].nunique()} estações · "
-               f"{len(tabela) / (horas_esperadas * len(nomes)):.0%} das horas do período têm registro · "
+    lidas = len(qualidade.com_medida(tabela))
+    st.caption(f"{lidas} leituras de {tabela['Estação'].nunique()} estações · "
+               f"{lidas / (horas_esperadas * len(nomes)):.0%} das horas do período têm registro · "
                "Na legenda, **clique numa série** para deixar só ela no gráfico e no balão; "
                "**Shift+clique** na série destacada traz todas de volta.")
     if not escolhidas:
@@ -3043,8 +3055,8 @@ def qualidade_dos_dados(uf: str, estacoes: pd.DataFrame, inicio: datetime, fim: 
     if base.empty:
         st.warning("Sem dados para analisar nesse período.")
         return
-    horas_esperadas = int((fim - inicio).total_seconds() // 3600)
-    resumo = qualidade.resumo_por_estacao(base, horas_esperadas)
+    agora = datetime.now(config.FUSO_UTC)
+    resumo = qualidade.resumo_por_estacao(base, qualidade.horas_esperadas(inicio, fim, agora))
     impossiveis = qualidade.valores_impossiveis(base)
     travados = qualidade.sensores_travados(base)
 
@@ -3063,7 +3075,7 @@ def qualidade_dos_dados(uf: str, estacoes: pd.DataFrame, inicio: datetime, fim: 
     })
 
     st.subheader("Completude por dia")
-    completude = qualidade.completude_por_dia(base)
+    completude = qualidade.completude_por_dia(base, agora)
     longo = (completude.reset_index()
              .melt("Estação", var_name="Dia", value_name="Completude")
              .assign(Dia=lambda dias: dias["Dia"].astype(str)))
@@ -3275,7 +3287,7 @@ def pagina_chuva() -> None:
         do_periodo, apoio_periodo, redes_periodo = (chuva_calc.no_relogio(dados[dados["dt_local"] > inicio_m], metodo,
                                                                           fuso)
                                                     for dados in (leituras, apoio, das_redes))
-        paradas = [parada for parada in variaveis.momentos(do_periodo, tipo)
+        paradas = [parada for parada in variaveis.momentos(do_periodo, tipo, [chuva_calc.COLUNA])
                    if tipo == variaveis.HORA or intervalo[0] <= parada.date() <= intervalo[1]]
         if not paradas:
             gaveta()
@@ -3295,7 +3307,7 @@ def pagina_chuva() -> None:
         horas = 1.0 if tipo == variaveis.HORA else 24.0
         quando = chuva_calc.dia_em_texto(momento.date(), metodo, fuso, uf) if metodo.fixo else formatar(momento)
         legenda = "Chuva na hora" if tipo == variaveis.HORA else "Chuva do dia"
-        serie_de, serie_ate = inicio_m, fim_m
+        serie_de, serie_ate = inicio_m, chuva_calc.ate_o_ultimo_registro(fim_m, leituras, das_redes)
         carimbo = carimbo_do_momento(tipo, momento, intervalo) + (f"_{metodo.nome}" if metodo.fixo else "")
         nome_do_arquivo = produto.nome
         quando_no_arquivo = (quando if metodo.fixo else f"{momento:%d/%m/%Y}" if tipo == variaveis.DIA
@@ -3345,9 +3357,11 @@ def pagina_chuva() -> None:
                        if "CHUVA" in das_redes else 0)
         barras_da_janela(rotulo, todas_as_medidas, len(estacoes) + com_leitura)
     st.divider()
-    cascata_do_estado(leituras, estacoes, desde, ate if ate is not None else fim_m, metodo, uf, fuso)
+    cascata_do_estado(leituras, estacoes, desde,
+                      ate if ate is not None else chuva_calc.ate_o_ultimo_registro(fim_m, leituras), metodo, uf, fuso)
     st.divider()
-    cascata_das_escolhidas(estacoes, leituras, inicio_m, fim_m, metodo, fuso, das_redes, cadastro_das_redes)
+    cascata_das_escolhidas(estacoes, leituras, inicio_m, chuva_calc.ate_o_ultimo_registro(fim_m, leituras, das_redes),
+                           metodo, fuso, das_redes, cadastro_das_redes)
     if ausentes:
         st.caption(f"Sem dados no período ({len(ausentes)}): {', '.join(ausentes)}")
 

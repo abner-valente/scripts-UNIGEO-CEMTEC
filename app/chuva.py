@@ -173,10 +173,20 @@ def fechamentos(instantes, rotulo: str, metodo: Metodo, fuso) -> list:
 # `fins` são os instantes em que a janela pode terminar, em ordem: os fechamentos do método dentro do
 # período, até o último registro
 def ultimo_dia_da_barra(ultimo_do_periodo: date, hoje: date) -> date:
-    # Até que dia a barra vai: com o período chegando a ontem (o padrão da barra lateral, que para no
-    # último dia inteiro) ou a hoje, até hoje, e a janela termina no último registro de hoje (pedido de
-    # 08/12/2026). Um período mais antigo, escolhido para olhar um evento passado, fica como está
+    # Até que dia a barra vai: com o período chegando a ontem ou a hoje (o padrão da barra lateral desde
+    # 09/12/2026), até hoje, e a janela termina no último registro de hoje (pedido de 08/12/2026). Um
+    # período mais antigo, escolhido para olhar um evento passado, fica como está
     return hoje if ultimo_do_periodo >= hoje - timedelta(days=1) else ultimo_do_periodo
+
+
+def ate_o_ultimo_registro(fim, *tabelas: pd.DataFrame):
+    # O fim das cascatas e da série do ponto: o último registro de chuva, quando vem antes de `fim`. Com o
+    # período chegando a hoje, o INMET manda as horas que ainda não passaram, sem valor, e elas virariam
+    # degraus secos (pedido de 09/12/2026)
+    marcas = [tabela.loc[tabela[COLUNA].notna(), "dt_local"].max() for tabela in tabelas
+              if tabela is not None and COLUNA in tabela]
+    marcas = [marca for marca in marcas if pd.notna(marca)]
+    return min(pd.Timestamp(fim), max(marcas)) if marcas else fim
 
 
 def tamanho_fixo(rotulo: str) -> bool:

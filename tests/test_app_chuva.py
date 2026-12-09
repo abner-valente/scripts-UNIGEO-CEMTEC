@@ -309,13 +309,25 @@ def na_barra(escolhida, antes, rotulo="24 h", fins=FINS, metodo=chuva.LOCAL):
 
 
 @pytest.mark.parametrize("ultimo_do_periodo, esperado", [
-    (date(2026, 12, 7), date(2026, 12, 8)),     # o padrão da barra lateral, até ontem: vai até hoje
-    (date(2026, 12, 8), date(2026, 12, 8)),     # até hoje
+    (date(2026, 12, 7), date(2026, 12, 8)),     # até ontem: vai até hoje
+    (date(2026, 12, 8), date(2026, 12, 8)),     # até hoje, o padrão da barra lateral desde 09/12/2026
     (date(2026, 12, 6), date(2026, 12, 6)),     # um período mais antigo fica como está
     (date(2026, 11, 10), date(2026, 11, 10)),
 ])
 def test_com_o_periodo_ate_ontem_a_barra_vai_ate_hoje(ultimo_do_periodo, esperado):
     assert chuva.ultimo_dia_da_barra(ultimo_do_periodo, date(2026, 12, 8)) == esperado
+
+
+def test_as_cascatas_param_no_ultimo_registro_e_nao_no_fim_do_dia():
+    # O INMET manda as horas de hoje que ainda não passaram, sem valor; o CEMADEN pode ter chegado depois
+    inmet = leituras("Bonito", "2026-12-09 01:00", 24, [0.2] * 7 + [None] * 17)
+    cemaden = leituras("CEMADEN Nioaque", "2026-12-09 01:00", 8, [0.0] * 8)
+    fim_do_dia = instante("2026-12-10 00:00")
+
+    assert f"{chuva.ate_o_ultimo_registro(fim_do_dia, inmet):%d/%m %H:%M}" == "09/12 07:00"
+    assert f"{chuva.ate_o_ultimo_registro(fim_do_dia, inmet, cemaden):%d/%m %H:%M}" == "09/12 08:00"
+    assert chuva.ate_o_ultimo_registro(instante("2026-12-09 05:00"), inmet) == instante("2026-12-09 05:00")
+    assert chuva.ate_o_ultimo_registro(fim_do_dia, inmet.assign(CHUVA=None)) == fim_do_dia
 
 
 def test_a_barra_abre_na_janela_que_termina_no_ultimo_registro():
