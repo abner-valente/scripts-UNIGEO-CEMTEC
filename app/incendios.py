@@ -25,7 +25,7 @@ from matplotlib.colors import BoundaryNorm, Normalize
 from matplotlib.figure import Figure
 
 from app import previsao
-from modulos import cicatrizes, config, fonte, mapas, openmeteo
+from modulos import certificados, cicatrizes, config, fonte, mapas, openmeteo
 
 # Variação de fogo: queda é boa (verde), aumento é ruim (vermelho). As cores batem com o
 # delta_color="inverse" das métricas, onde um valor negativo já aparece em verde.
@@ -121,6 +121,11 @@ def _area_municipio(atual):
     return cicatrizes.area_por_municipio(*atual, top=12)
 
 
+@st.cache_data(ttl=3600, show_spinner="Consultando os atos declaratórios do CBMMS…")
+def _comparativo_atos(anterior, atual):
+    return certificados.comparativo(anterior, atual)
+
+
 # ─────────────────────────────── formatação ──────────────────────────────
 
 def _fmt(valor: float, casas: int = 0) -> str:
@@ -151,11 +156,20 @@ def _rotulo_var(pct: float) -> str:
 
 
 def _cor_var(texto) -> str:
-    """Estilo da célula de variação: verde para queda, vermelho para aumento."""
+    """Estilo da célula de variação (fogo): verde para queda, vermelho para aumento."""
     if isinstance(texto, str) and texto.startswith("▲"):
         return f"color:{COR_AUMENTO};font-weight:700"
     if isinstance(texto, str) and texto.startswith("▼"):
         return f"color:{COR_QUEDA};font-weight:700"
+    return ""
+
+
+def _cor_var_prevencao(texto) -> str:
+    """Estilo da célula de variação (prevenção): aumentar atos é bom (verde), cair é ruim (vermelho)."""
+    if isinstance(texto, str) and texto.startswith("▲"):
+        return f"color:{COR_QUEDA};font-weight:700"
+    if isinstance(texto, str) and texto.startswith("▼"):
+        return f"color:{COR_AUMENTO};font-weight:700"
     return ""
 
 
@@ -202,6 +216,47 @@ def _secao_tabela(anterior, atual) -> bool:
         f"ano anterior ({anterior[0]:%d/%m/%Y} a {anterior[1]:%d/%m/%Y}). "
         "Fonte dos dados: IMASUL/UNIGEO.")
     return True
+
+
+def _secao_atos(anterior, atual) -> None:
+    """Seção: atos declaratórios em prevenção (ACCIF) por bioma, ao vivo da API do CBMMS.
+
+    É a tabela de prevenção do boletim: quantidade de certificados florestais (atos de conformidade)
+    emitidos no período, por bioma, contra o mesmo período do ano anterior. Aumentar é bom.
+    """
+    st.subheader("Atos declaratórios em prevenção por bioma")
+    try:
+        tabela = _comparativo_atos(anterior, atual)
+    except certificados.ErroCertificados as erro:
+        st.warning(f"Não foi possível consultar os atos declaratórios do CBMMS: {erro}")
+        st.info("Preencha `CBMMS_API_KEY` no `.env` do servidor ou nos Secrets do Streamlit Cloud, "
+                "e recarregue.")
+        return
+
+    ano_ant, ano_atu = anterior[0].year, atual[0].year
+    # Total distinto de certificados (não dupla-conta multi-bioma); recuo para a soma por bioma.
+    total_ant = int(tabela.attrs.get("total_anterior") or tabela["atos_anterior"].sum())
+    total_atu = int(tabela.attrs.get("total_atual") or tabela["atos_atual"].sum())
+    st.metric(f"Atos declaratórios em {ano_atu}", _fmt(total_atu),
+              delta=_delta_pct(total_ant, total_atu),
+              help=f"Contra {_fmt(total_ant)} no mesmo período de {ano_ant}. "
+                   "Mais atos indica mais imóveis em conformidade com a prevenção. "
+                   "Total de certificados distintos; a soma por bioma pode ser maior.")
+
+    col_ant, col_atu, col_var = f"Atos {ano_ant}", f"Atos {ano_atu}", "Δ"
+    detalhe = pd.DataFrame({
+        "Bioma": list(tabela.index),
+        col_ant: [_fmt(tabela.loc[b, "atos_anterior"]) for b in tabela.index],
+        col_atu: [_fmt(tabela.loc[b, "atos_atual"]) for b in tabela.index],
+        col_var: [_rotulo_var(tabela.loc[b, "var"]) for b in tabela.index],
+    })
+    st.dataframe(detalhe.style.map(_cor_var_prevencao, subset=[col_var]),
+                 hide_index=True, width="stretch")
+    st.caption(
+        f"Período de {atual[0]:%d/%m/%Y} a {atual[1]:%d/%m/%Y}, comparado ao mesmo período do ano "
+        f"anterior ({anterior[0]:%d/%m/%Y} a {anterior[1]:%d/%m/%Y}). Certificados florestais "
+        "(atos declaratórios de conformidade, NT-45/CBMMS/2021) nas situações emitido e vencido; um "
+        "certificado com mais de um bioma conta em cada um. Fonte dos dados: CBMMS.")
 
 
 def _grafico_mensal(dados: pd.DataFrame) -> alt.Chart:
@@ -464,6 +519,9 @@ def pagina_incendios() -> None:
 
     if not _secao_tabela(anterior, atual):
         return
+
+    st.divider()
+    _secao_atos(anterior, atual)
 
     st.divider()
     _secao_graficos(anterior, atual)
