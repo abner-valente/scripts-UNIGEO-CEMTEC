@@ -519,6 +519,25 @@ def test_o_mapa_dos_flashes_no_quadro_do_estado(base):
     assert "Dados: NOAA (GOES-19/GLM)/SEMADESC" in [t.get_text() for t in eixo.texts]
 
 
+def test_o_mapa_dos_raios_por_municipio(base):
+    # Os raios por município do Período: cada um na cor da classe, o número em cima e, no boletim, o
+    # quadro do ranking; na tela, sem o quadro e com a legenda à direita
+    from app import raios
+    municipios = base.municipios.head(3).assign(
+        cor=["#fff7bc", None, "#49006a"], rotulo=["7", "0", "120.000"],
+        lon_rotulo=lambda m: m.geometry.representative_point().x, lat_rotulo=lambda m: m.geometry.representative_point().y)
+    espec = mapas.EspecMapa(tabela="", coluna="Flashes", titulo="Raios por município em MS", subtitulo="10/12/2026",
+                            arquivo="", cmap="", unidade="Flashes", ranking="", credito=raios.CREDITO)
+    legenda = [("#49006a", "acima de 100.000"), ("#ffffff", "sem flash")]
+    eixo = mapas.mapa_de_municipios(municipios, espec, base, legenda, "Mais flashes:\n1. X: 120.000").axes[0]
+    textos = [t.get_text() for t in eixo.texts]
+    assert {"7", "0", "120.000", "Mais flashes:\n1. X: 120.000"} <= set(textos)
+    assert eixo.get_legend().get_title().get_text() == "Flashes"
+    assert [t.get_text() for t in eixo.get_legend().get_texts()] == ["acima de 100.000", "sem flash"]
+    na_tela = mapas.mapa_de_municipios(municipios, espec, base, legenda, "quadro", tela=mapas.Tela()).axes[0]
+    assert "quadro" not in [t.get_text() for t in na_tela.texts]
+    assert na_tela.get_legend()._loc == 6    # center left, fora do mapa, à direita
+
 
 def test_no_mapa_do_circulo_os_logos_vao_embaixo_e_a_legenda_acima_deles(base):
     # Pedido da equipe: no círculo dos raios, os logos ficam no canto de baixo à direita (sobre o

@@ -150,6 +150,71 @@ def test_as_classes_da_densidade():
     assert rotulos[0] == "até 0,02" and rotulos[1] == "0,02 a 0,05" and rotulos[-1] == "acima de 10"
 
 
+# Três "municípios": dois quadrados lado a lado e um terceiro longe, que fica sem flash
+OESTE = shapely.box(-55.0, -21.0, -54.0, -20.0)
+LESTE = shapely.box(-54.0, -21.0, -53.0, -20.0)
+LONGE = shapely.box(-58.0, -18.0, -57.5, -17.5)
+NOMES = ["Água Clara", "Amambai", "Zé Doca"]
+
+
+def geometrias() -> list:
+    # Cópias novas a cada teste: a contagem prepara as geometrias nelas mesmas
+    return [shapely.from_wkt(g.wkt) for g in (OESTE, LESTE, LONGE)]
+
+
+def test_o_municipio_de_cada_flash():
+    # O último cai numa fresta, fora de todos, e fica com o mais perto (o de leste)
+    longitude = [-54.5, -54.6, -53.5, -52.99]
+    latitude = [-20.5, -20.2, -20.5, -20.5]
+    assert raios.municipio_de_cada_flash(longitude, latitude, geometrias()).tolist() == [0, 0, 1, 1]
+    assert raios.municipio_de_cada_flash([], [], geometrias()).tolist() == []
+
+
+def test_a_contagem_por_municipio_e_o_ranking():
+    tabela = raios.por_municipio([-54.5, -53.5, -53.4, -53.3], [-20.5] * 4, NOMES, geometrias(), [100.0, 50.0, 10.0])
+    assert tabela.columns.tolist() == raios.COLUNAS_POR_MUNICIPIO
+    assert tabela["Município"].tolist() == ["Amambai", "Água Clara", "Zé Doca"]
+    assert tabela["Flashes"].tolist() == [3, 1, 0] and tabela["Posição"].tolist() == [1, 2, 3]
+    assert tabela["Flashes/km²"].tolist() == [0.06, 0.01, 0.0]
+    # No empate, a mesma posição, e o nome sem acento decide a ordem: Água Clara antes de Amambai
+    empate = raios.por_municipio([-54.5, -53.5], [-20.5] * 2, NOMES, geometrias(), [1.0, 1.0, 1.0])
+    assert empate["Município"].tolist() == ["Água Clara", "Amambai", "Zé Doca"]
+    assert empate["Posição"].tolist() == [1, 1, 3]
+
+
+def test_a_area_e_o_lugar_do_numero_de_cada_municipio():
+    # Um grau por um grau perto de 20° S tem ~11.6 mil km²
+    assert raios.areas_km2([OESTE])[0] == pytest.approx(11_620, rel=0.01)
+    # Num "C", o centroide cai no vão; o número vai dentro
+    letra_c = shapely.box(0, 0, 3, 3).difference(shapely.box(1, 1, 3, 2))
+    lon, lat = raios.pontos_dos_rotulos([letra_c, shapely.MultiPolygon([OESTE, LONGE])])
+    assert letra_c.contains(shapely.Point(lon[0], lat[0]))
+    assert OESTE.contains(shapely.Point(lon[1], lat[1]))
+
+
+def test_as_classes_dos_municipios():
+    assert raios.classe([0, 1, 10, 11, 5_000, 120_000, 900_000], raios.NIVEIS_MUNICIPIO).tolist() == [
+        -1, 0, 0, 1, 5, 9, 9]
+    rotulos = raios.rotulos_dos_municipios()
+    assert len(rotulos) == len(raios.CORES_DENSIDADE)
+    assert rotulos[0] == "até 10" and rotulos[5] == "1.000 a 5.000" and rotulos[-1] == "acima de 100.000"
+    assert raios.cor_do_municipio([0, 3])[0] is None and raios.cor_do_municipio([0, 3])[1] == raios.CORES_DENSIDADE[0]
+    legenda = raios.legenda_dos_municipios([0, 3])
+    assert legenda[0][1] == "acima de 100.000" and legenda[-1] == ("#ffffff", "sem flash")
+    assert raios.legenda_dos_municipios([3])[-1][1] == "até 10"
+
+
+def test_os_municipios_no_mapa_navegavel_e_no_boletim():
+    tabela = raios.por_municipio([-53.5] * 1234 + [-54.5], [-20.5] * 1235, NOMES, geometrias(), [100.0, 50.0, 10.0])
+    no_mapa = raios.municipios_no_mapa(tabela)
+    assert no_mapa["rotulo"].tolist() == ["1.234", "1", "0"]
+    assert no_mapa["detalhe"][0] == "1.234 flashes\n24,68 flashes/km²\n1º de 3 no ranking"
+    assert no_mapa["detalhe"][1].startswith("1 flash\n")
+    assert no_mapa["cor"][0][3] == raios.ALFA_DO_MUNICIPIO and no_mapa["cor"][2] == raios.SEM_COR
+    assert raios.ranking_do_boletim(tabela) == "Mais flashes:\n1. Amambai: 1.234\n2. Água Clara: 1"
+    assert raios.ranking_do_boletim(tabela.assign(Flashes=0)) == ""
+
+
 def test_as_celulas_do_mapa_navegavel():
     celulas = raios.celulas_do_mapa(pd.DataFrame({"lon_celula": [-546, -547], "lat_celula": [-205, -205],
                                                   "flashes": [1, 300]}))

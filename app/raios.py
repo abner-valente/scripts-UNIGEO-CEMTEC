@@ -8,19 +8,23 @@
 - **Período** (até 04/12/2026, Densidade): os flashes de MS hora a hora, um a um, com a cor do
   quarto da hora em que caíram (os pontos que o coletor guarda para sempre), com um play que anda
   de hora em hora ou de 10 em 10 minutos, e os flashes do
-  período por km², nas células de 0,1° que o coletor conta. O dia que falta pode ser pedido dali:
-  o coletor o busca no bucket da NOAA.
+  período por km², nas células de 0,1° que o coletor conta, ou por município (desde 10/12/2026),
+  contados um a um pelos pontos, com o ranking. O dia que falta pode ser pedido dali: o coletor o
+  busca no bucket da NOAA.
 
 O GLM é um sensor óptico em órbita: vê os raios dentro da nuvem e os que chegam ao solo, sem
 separar uns dos outros, com ~8 a 10 km de resolução, e não pega todos. O flash marca onde houve
 atividade elétrica, não o ponto exato de uma descarga.
 """
 import math
+import unicodedata
 from datetime import date, datetime, timedelta
 
 import numpy as np
 import pandas as pd
+import pyproj
 import shapely
+from shapely.ops import polylabel
 
 from app import interativo
 from modulos import banco, calculos, config
@@ -341,23 +345,29 @@ def matriz(por_celula: pd.DataFrame, coluna: str = "densidade") -> tuple[np.ndar
     return np.append(xs, xs[-1] + 1) * passo, np.append(ys, ys[-1] + 1) * passo, valores
 
 
-def classe(valores) -> np.ndarray:
-    # A classe de cada densidade: -1 sem flash; acima do último nível, a última classe
+def classe(valores, niveis: list[float] = NIVEIS_DENSIDADE) -> np.ndarray:
+    # A classe de cada valor (a densidade, ou os flashes do município): -1 sem flash; acima do último
+    # nível, a última classe
     valores = np.asarray(valores, dtype=float)
-    classes = np.digitize(valores, NIVEIS_DENSIDADE[1:], right=True)
-    return np.where(valores > 0, np.minimum(classes, len(CORES_DENSIDADE) - 1), -1)
+    classes = np.digitize(valores, niveis[1:], right=True)
+    return np.where(valores > 0, np.minimum(classes, len(niveis) - 2), -1)
 
 
-def rotulos_das_classes() -> list[str]:
+def rotulos_das_classes(niveis: list[float] = NIVEIS_DENSIDADE, numero=None) -> list[str]:
+    numero = numero or _numero
     rotulos = []
-    for de, ate in zip(NIVEIS_DENSIDADE[:-1], NIVEIS_DENSIDADE[1:]):
-        rotulos.append(f"até {_numero(ate)}" if de == 0 else f"{_numero(de)} a {_numero(ate)}")
-    rotulos[-1] = f"acima de {_numero(NIVEIS_DENSIDADE[-2])}"
+    for de, ate in zip(niveis[:-1], niveis[1:]):
+        rotulos.append(f"até {numero(ate)}" if de == 0 else f"{numero(de)} a {numero(ate)}")
+    rotulos[-1] = f"acima de {numero(niveis[-2])}"
     return rotulos
 
 
 def _numero(valor: float) -> str:
     return f"{valor:g}".replace(".", ",")
+
+
+def inteiro(valor) -> str:
+    return f"{int(valor):,}".replace(",", ".")
 
 
 def celulas_do_mapa(por_celula: pd.DataFrame, minimo: float = 0.0) -> pd.DataFrame:
@@ -514,3 +524,117 @@ def zoom_para_caber(sul: float, norte: float, altura_px: int, folga: float = 0.2
     def y(latitude: float) -> float:
         return math.log(math.tan(math.pi / 4 + math.radians(latitude) / 2))
     return math.log2(altura_px * 2 * math.pi / ((y(norte) - y(sul)) * 512)) - folga
+
+
+# =====================================================
+# POR MUNICÍPIO
+# =====================================================
+# Quantos flashes caíram em cada município no período (pedido de 10/12/2026), contados um a um pelos
+# pontos de dentro do estado (a raios_glm_pontos), e não pelas células de 0,1°, que na divisa caem
+# em dois municípios. Os pontos existem desde 04/11/2026 e nos dias buscados na NOAA depois de
+# 04/12/2026. A cor vem de classes fixas, como a da densidade: o mesmo tom é a mesma faixa de
+# flashes num dia ou num mês
+NIVEIS_MUNICIPIO = [0, 10, 50, 100, 500, 1_000, 5_000, 10_000, 50_000, 100_000, 500_000]
+UNIDADE_MUNICIPIO = "Flashes"
+COLUNAS_POR_MUNICIPIO = ["Posição", "Município", "Flashes", "Área (km²)", "Flashes/km²"]
+MUNICIPIOS_NO_GRAFICO = 20     # as barras do ranking na página; a tabela tem todos
+MUNICIPIOS_NO_BOLETIM = 10     # o quadro do ranking no PNG do boletim
+# Os contornos dos municípios estão em SIRGAS 2000, cujo elipsoide é o GRS80
+ELIPSOIDE = pyproj.Geod(ellps="GRS80")
+# A cor do município no mapa navegável: a do zero quase transparente, para o mouse ainda achar ele
+ALFA_DO_MUNICIPIO = 190
+SEM_COR = [255, 255, 255, 1]
+
+
+def areas_km2(geometrias) -> np.ndarray:
+    # A área de cada geometria (em graus) sobre o elipsoide: a de MS inteiro dá ~357 mil km²
+    return np.array([abs(ELIPSOIDE.geometry_area_perimeter(geometria)[0]) for geometria in geometrias]) / 1e6
+
+
+def pontos_dos_rotulos(geometrias) -> tuple[np.ndarray, np.ndarray]:
+    # Onde escrever o número de cada município: o ponto de dentro mais longe da borda, na maior parte
+    # dele. O centroide de um município comprido ou curvo cai fora dele
+    pontos = []
+    for geometria in geometrias:
+        maior = max(getattr(geometria, "geoms", [geometria]), key=lambda parte: parte.area)
+        pontos.append(polylabel(maior, tolerance=0.005))
+    return np.array([ponto.x for ponto in pontos]), np.array([ponto.y for ponto in pontos])
+
+
+def municipio_de_cada_flash(longitude, latitude, geometrias) -> np.ndarray:
+    # O índice da geometria em que cai cada flash. O que não cai em nenhuma (numa fresta entre os
+    # contornos simplificados, ou bem na divisa: ~300 em 2 milhões) fica com a mais perto. As
+    # geometrias são preparadas nelas mesmas: não podem ser as de um cache que as sessões dividem
+    # (veja explorador.contorno_do_estado). Com o teste da caixa de cada uma antes, 2 milhões de
+    # flashes nos 79 municípios de MS levam ~1,5 s
+    x, y = np.asarray(longitude, dtype=float), np.asarray(latitude, dtype=float)
+    indice = np.full(len(x), -1, dtype=np.int64)
+    for posicao, geometria in enumerate(geometrias):
+        shapely.prepare(geometria)
+        oeste, sul, leste, norte = geometria.bounds
+        candidatos = np.flatnonzero((indice < 0) & (x >= oeste) & (x <= leste) & (y >= sul) & (y <= norte))
+        indice[candidatos[shapely.contains_xy(geometria, x[candidatos], y[candidatos])]] = posicao
+    fora = np.flatnonzero(indice < 0)
+    if len(fora):
+        de_quem, mais_perto = shapely.STRtree(geometrias).query_nearest(shapely.points(x[fora], y[fora]),
+                                                                        all_matches=False)
+        indice[fora[de_quem]] = mais_perto
+    return indice
+
+
+def _sem_acento(nome: str) -> str:
+    return unicodedata.normalize("NFKD", nome).encode("ascii", "ignore").decode().lower()
+
+
+def por_municipio(longitude, latitude, nomes, geometrias, areas) -> pd.DataFrame:
+    # Os flashes de cada município, do que teve mais ao que teve menos (no empate, pelo nome), com a
+    # posição (o empate divide a posição), a área e os flashes por km². O sem flash fica, com zero
+    indice = municipio_de_cada_flash(longitude, latitude, geometrias)
+    tabela = pd.DataFrame({"Município": list(nomes), "Flashes": np.bincount(indice, minlength=len(geometrias)),
+                           "Área (km²)": np.asarray(areas, dtype=float)})
+    tabela["Flashes/km²"] = tabela["Flashes"] / tabela["Área (km²)"]
+    tabela["Posição"] = tabela["Flashes"].rank(method="min", ascending=False).astype(int)
+    ordem = tabela.assign(_nome=tabela["Município"].map(_sem_acento)).sort_values(
+        ["Flashes", "_nome"], ascending=[False, True]).index
+    return tabela.loc[ordem, COLUNAS_POR_MUNICIPIO].reset_index(drop=True)
+
+
+def cor_do_municipio(flashes) -> list[str | None]:
+    # A cor (hex) da classe de cada município; o sem flash, sem cor
+    return [CORES_DENSIDADE[c] if c >= 0 else None for c in classe(flashes, NIVEIS_MUNICIPIO)]
+
+
+def rotulos_dos_municipios() -> list[str]:
+    return rotulos_das_classes(NIVEIS_MUNICIPIO, inteiro)
+
+
+def legenda_dos_municipios(flashes) -> list[tuple[str, str]]:
+    # (cor, rótulo) das classes, da maior para a menor, como a da densidade, e o "sem flash" embaixo
+    # quando algum município ficou sem
+    itens = list(zip(CORES_DENSIDADE, rotulos_dos_municipios()))[::-1]
+    return itens + ([("#ffffff", "sem flash")] if (np.asarray(flashes) == 0).any() else [])
+
+
+def _flashes(n: int) -> str:
+    return f"{inteiro(n)} flash" + ("es" if n != 1 else "")
+
+
+def municipios_no_mapa(tabela: pd.DataFrame) -> pd.DataFrame:
+    # Para o mapa navegável, na ordem da tabela: a cor RGBA da classe, o número escrito e o balão
+    total = len(tabela)
+    return pd.DataFrame({
+        "Município": tabela["Município"],
+        "cor": [interativo.rgba(cor, ALFA_DO_MUNICIPIO) if cor else SEM_COR
+                for cor in cor_do_municipio(tabela["Flashes"])],
+        "rotulo": tabela["Flashes"].map(inteiro),
+        "titulo": tabela["Município"],
+        "detalhe": [f"{_flashes(n)}\n" + f"{densidade:.2f} flashes/km²".replace(".", ",")
+                    + f"\n{posicao}º de {total} no ranking"
+                    for n, densidade, posicao in zip(tabela["Flashes"], tabela["Flashes/km²"], tabela["Posição"])]})
+
+
+def ranking_do_boletim(tabela: pd.DataFrame, quantos: int = MUNICIPIOS_NO_BOLETIM) -> str:
+    # O quadro do PNG: os que tiveram mais flashes, só os que tiveram algum
+    linhas = [f"{linha.Posição}. {linha.Município}: {inteiro(linha.Flashes)}"
+              for linha in tabela[tabela["Flashes"] > 0].head(quantos).itertuples()]
+    return "\n".join(["Mais flashes:", *linhas]) if linhas else ""

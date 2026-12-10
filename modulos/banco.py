@@ -856,6 +856,15 @@ def ler_pontos_de_raios(conexao: psycopg.Connection, hora) -> pd.DataFrame:
 
 
 @_sem_deixar_transacao
+def ler_pontos_do_periodo(conexao: psycopg.Connection, inicio, fim) -> pd.DataFrame:
+    # Os flashes de dentro do estado das horas de (início, fim], só o lugar de cada um: a contagem por
+    # município do Período. Trinta dias de novembro de 2026 são ~2 milhões de linhas, lidas em ~1,5 s
+    tabela = _tabela(conexao, "SELECT longitude, latitude FROM raios_glm_pontos WHERE hora_utc > %s AND hora_utc <= %s",
+                     (_em_utc(inicio), _em_utc(fim)))
+    return _numeros(tabela, ["longitude", "latitude"])
+
+
+@_sem_deixar_transacao
 def ultimo_id_dos_raios(conexao: psycopg.Connection) -> int:
     linha = conexao.execute("SELECT ultimo_id_controle FROM raios_glm_coleta").fetchone()
     return linha[0] if linha else 0

@@ -390,6 +390,38 @@ def mapa_de_celulas(lon_bordas: np.ndarray, lat_bordas: np.ndarray, valores: np.
     return _finalizar(fig, ax, espec, base, caminho, tela)
 
 
+def mapa_de_municipios(municipios: gpd.GeoDataFrame, espec: EspecMapa, base: BaseCartografica,
+                       legenda: list[tuple[str, str]], ranking: str = "", caminho: Path | None = None,
+                       tela: Tela | None = None) -> Figure:
+    # Um valor por município (os raios do período): cada um na cor da coluna "cor" (hex; o sem cor
+    # fica em branco) e o texto da coluna "rotulo" escrito no ponto (lon_rotulo, lat_rotulo), com a
+    # legenda das classes (cor, rótulo) e, no boletim, o quadro do ranking no canto de baixo à direita
+    fig, ax = _nova_figura((14, 12))
+    pintados = municipios[municipios["cor"].notna()]
+    if len(pintados):
+        pintados.plot(ax=ax, color=pintados["cor"].tolist(), alpha=0.9, linewidth=0)
+    _desenhar_limites(ax, base)
+    corpo = _corpo_rotulo(6.5, tela)
+    contorno = [withStroke(linewidth=max(2.0, corpo / 3), foreground="white")]
+    for linha in municipios.itertuples():
+        ax.text(linha.lon_rotulo, linha.lat_rotulo, linha.rotulo, ha="center", va="center", fontsize=corpo,
+                fontweight="bold", color="#1a1a1a", zorder=7, path_effects=contorno)
+    # Na tela, a legenda (com a letra maior) vai fora do mapa, à direita: dentro dele, em qualquer
+    # canto, ela cobria municípios. No boletim ela cabe no canto de baixo à esquerda, fora de MS
+    entradas = [Patch(facecolor=cor, edgecolor="#555555", label=rotulo) for cor, rotulo in legenda]
+    if tela is None:
+        ax.legend(handles=entradas, loc="lower left", title=espec.unidade, fontsize=10, title_fontsize=10,
+                  framealpha=0.9)
+    else:
+        letra = 10 * tela.escala_texto * 0.7
+        ax.legend(handles=entradas, loc="center left", bbox_to_anchor=(1.0, 0.5), title=espec.unidade,
+                  fontsize=letra, title_fontsize=letra, frameon=False)
+    if ranking and tela is None:
+        ax.text(0.97, 0.04, ranking, transform=ax.transAxes, ha="right", va="bottom", fontsize=10, weight="bold",
+                bbox=dict(boxstyle="round,pad=0.5", facecolor="white", edgecolor="black", alpha=0.9))
+    return _finalizar(fig, ax, espec, base, caminho, tela)
+
+
 def carregar_brasil_e_vizinhos() -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame]:
     # Os estados do Brasil e os países em volta (ferramentas/brasil_e_vizinhos.py), para os mapas largos
     return (gpd.read_file(config.SHAPE_BRASIL_E_VIZINHOS, layer="estados"),

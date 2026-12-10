@@ -397,6 +397,14 @@ def pontos_de_raios(hora: datetime) -> pd.DataFrame:
         return banco.ler_pontos_de_raios(conexao, hora)
 
 
+def pontos_do_periodo(inicio: datetime, fim: datetime) -> pd.DataFrame:
+    # Os flashes de dentro do estado das horas de (início, fim], só a longitude e a latitude
+    if not _do_banco():
+        return pd.DataFrame(columns=COLUNAS_RAIOS_RECENTES[1:])
+    with _conexao() as conexao:
+        return banco.ler_pontos_do_periodo(conexao, inicio, fim)
+
+
 # Os dias pedidos pela página Raios: o painel lê com a conexão de leitura e põe na fila com a de
 # gravação dos coletores (decisão de 03/12/2026), só para isso
 PEDIDO_PENDENTE = (banco.NA_FILA, banco.BUSCANDO)

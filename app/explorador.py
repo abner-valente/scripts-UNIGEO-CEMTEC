@@ -5235,6 +5235,12 @@ ARQUIVOS_GLM_POR_DIA = 24 * config.ARQUIVOS_GLM_POR_HORA
 # não na barra lateral), os pontos de MS hora a hora, a densidade do período e o PNG dela
 VISTAS_DOS_RAIOS = ("Agora", "Período")
 MAPAS_DO_PERIODO = ("Pontos", "Densidade", "Boletim")
+# Na Densidade e no Boletim, o que o mapa mostra (pedido de 10/12/2026): a densidade nas células de
+# 0,1°, ou quantos flashes caíram em cada município, com o ranking embaixo
+MEDIDAS_DO_PERIODO = ("Densidade", "Quantidade p/ município")
+# O PNG dos municípios na tela, numa coluna de 3/5 da página: os números maiores que os das estações,
+# para se lerem sem abrir o boletim
+TELA_DOS_MUNICIPIOS = mapas.Tela(barra_de_cores=True, escala_rotulos=2.0)
 VISTAS_DO_AGORA = ("Navegável", "Boletim")
 # O Agora mostra o círculo de config.RAIO_DOS_RAIOS_KM em volta de Campo Grande (pedido da equipe,
 # 24/11/2026) ou só MS e ~1° em volta, como era: lá, todos os flashes vão um a um
@@ -5685,6 +5691,148 @@ def geotiff_dos_raios(por_celula: pd.DataFrame, uf: str, quando: str):
     return gravar
 
 
+@st.cache_data(show_spinner=False, max_entries=ESTADOS_NA_MEMORIA)
+def municipios_dos_raios(uf: str) -> gpd.GeoDataFrame:
+    # Os municípios do estado com a área e o lugar do número. cache_data, como contorno_do_estado:
+    # cada chamada recebe a sua cópia, e a contagem prepara as geometrias nelas mesmas
+    municipios = base_cartografica(uf).municipios
+    geometrias = municipios.geometry.to_numpy()
+    lon, lat = raios.pontos_dos_rotulos(geometrias)
+    return gpd.GeoDataFrame({"Município": municipios[interativo.COLUNA_DO_MUNICIPIO].to_numpy(),
+                             "Área (km²)": raios.areas_km2(geometrias), "lon_rotulo": lon, "lat_rotulo": lat},
+                            geometry=geometrias, crs=municipios.crs)
+
+
+@st.cache_data(ttl=300, show_spinner=False, max_entries=20)
+def carregar_raios_por_municipio(inicio: datetime, fim: datetime, uf: str) -> pd.DataFrame:
+    # Os pontos do período (~2 milhões em 30 dias de novembro, ~1,5 s) e a conta de quantos caíram
+    # em cada município (~1,5 s): fica só a tabela dos municípios
+    flashes = fonte.pontos_do_periodo(inicio, fim)
+    municipios = municipios_dos_raios(uf)
+    return raios.por_municipio(flashes["longitude"], flashes["latitude"], municipios["Município"],
+                               municipios.geometry.to_numpy(), municipios["Área (km²)"])
+
+
+def municipios_com_os_raios(uf: str, tabela: pd.DataFrame) -> gpd.GeoDataFrame:
+    # Os contornos com a contagem, a cor da classe e o número escrito, para o PNG
+    municipios = municipios_dos_raios(uf).drop(columns="Área (km²)").merge(tabela, on="Município")
+    return municipios.assign(cor=raios.cor_do_municipio(municipios["Flashes"]),
+                             rotulo=municipios["Flashes"].map(raios.inteiro))
+
+
+def espec_dos_municipios(quando: str, uf: str, rodape: str) -> mapas.EspecMapa:
+    return mapas.EspecMapa(tabela="", coluna="Flashes", titulo=f"Raios por município em {uf}", subtitulo=quando,
+                           arquivo="", cmap="", unidade=raios.UNIDADE_MUNICIPIO, ranking="", credito=raios.CREDITO,
+                           rodape=rodape)
+
+
+@st.cache_data(show_spinner=False, max_entries=10)
+def mapa_de_municipios(tabela: pd.DataFrame, quando: str, uf: str) -> bytes:
+    figura = mapas.mapa_de_municipios(municipios_com_os_raios(uf, tabela), espec_dos_municipios(quando, uf, ""),
+                                      base_cartografica(uf), raios.legenda_dos_municipios(tabela["Flashes"]),
+                                      tela=TELA_DOS_MUNICIPIOS)
+    arquivo = io.BytesIO()
+    figura.savefig(arquivo, format="png", dpi=DPI_MAPA, bbox_inches="tight", facecolor="white")
+    return arquivo.getvalue()
+
+
+def desenho_dos_municipios(tabela: pd.DataFrame, quando: str, uf: str, rodape: str):
+    municipios = municipios_com_os_raios(uf, tabela)
+    base = base_cartografica(uf)
+    return lambda: mapas.mapa_de_municipios(municipios, espec_dos_municipios(quando, uf, rodape), base,
+                                            raios.legenda_dos_municipios(tabela["Flashes"]),
+                                            raios.ranking_do_boletim(tabela))
+
+
+def mapa_navegavel_dos_municipios(uf: str, tabela: pd.DataFrame) -> pdk.Deck:
+    # Cada município pintado na cor da classe, com o número em cima e o balão; o contorno do estado
+    # por cima. Os contornos dos municípios vão uma vez só: são eles que levam a cor
+    juntos = municipios_dos_raios(uf).merge(raios.municipios_no_mapa(tabela), on="Município")
+    pintados = gpd.GeoDataFrame(juntos[["cor", "titulo", "detalhe"]],
+                                geometry=interativo.leve(juntos.geometry)).__geo_interface__
+    camada = pdk.Layer("GeoJsonLayer", data=pintados, id="municipios_dos_raios", filled=True, stroked=True,
+                       get_fill_color="properties.cor", get_line_color=camadas.COR_DOS_MUNICIPIOS,
+                       line_width_min_pixels=0.6, pickable=True)
+    numeros = camadas.rotulos(pd.DataFrame(juntos[["lon_rotulo", "lat_rotulo", "rotulo"]]), "rotulo",
+                              ["lon_rotulo", "lat_rotulo"], [0, 0], get_size=11)
+    estado, _ = contornos_interativos(uf)
+    visao = pdk.ViewState(**visao_inicial(config.recorte_de(uf)))
+    return camadas.deck([camada, *camadas.contorno_do_estado(estado), numeros], visao,
+                        st.session_state.get("fundo_interativo", True))
+
+
+def barras_dos_municipios(tabela: pd.DataFrame, quantos: int) -> alt.Chart:
+    # O ranking deitado, como o do acumulado da chuva: os que tiveram mais flashes, só os que tiveram
+    # algum. Os números em texto, com o ponto do milhar
+    dados = tabela[tabela["Flashes"] > 0].head(quantos)
+    dados = pd.DataFrame({"nome": dados["Município"], "flashes": dados["Flashes"],
+                          "texto": dados["Flashes"].map(raios.inteiro), "posicao": dados["Posição"],
+                          "por_km2": dados["Flashes/km²"].map(lambda valor: f"{valor:.2f}".replace(".", ","))})
+    base = grafico(dados)
+    eixo = alt.Y("nome:N", sort=list(dados["nome"]), title=None,
+                 axis=alt.Axis(labelFontSize=FONTE_DOS_EIXOS, labelOverlap=False, labelLimit=340))
+    barras = base.mark_bar(color=raios.CORES_DENSIDADE[5], size=20).encode(
+        x=alt.X("flashes:Q", title=raios.UNIDADE_MUNICIPIO,
+                axis=alt.Axis(grid=True, gridOpacity=0.25, labelFontSize=FONTE_DOS_EIXOS, titleFontSize=13,
+                              tickCount=8, format=",d", labelExpr="replace(datum.label, regexp(',', 'g'), '.')")),
+        y=eixo,
+        tooltip=[alt.Tooltip("nome:N", title="Município"), alt.Tooltip("posicao:Q", title="Posição"),
+                 alt.Tooltip("texto:N", title="Flashes"), alt.Tooltip("por_km2:N", title="Flashes/km²")])
+    numeros = base.mark_text(align="left", dx=6, color="#d0d0d0", fontSize=FONTE_DOS_ROTULOS).encode(
+        x=alt.X("flashes:Q"), y=eixo, text=alt.Text("texto:N"))
+    return (barras + numeros).properties(height=34 * len(dados) + 60)
+
+
+def raios_por_municipio(uf: str, inicio: datetime, fim: datetime, quando: str, sem_pontos: list[date],
+                        navegavel: bool) -> None:
+    # A quantidade de flashes por município no período (pedido de 10/12/2026): o mapa com o número em
+    # cima de cada um, no navegável ou no PNG do boletim, e o ranking embaixo
+    try:
+        with st.spinner("Contando os flashes de cada município"):
+            tabela = carregar_raios_por_municipio(inicio, fim, uf)
+    except fonte.ErroFonte as erro:
+        st.error(f"Não foi possível ler os pontos dos raios no banco ({erro}).")
+        return
+    total = int(tabela["Flashes"].sum())
+    rodape = f"{inteiro_br(total)} flashes nos {len(tabela)} municípios, contados um a um"
+    if sem_pontos:
+        st.info(f"A conta por município sai dos flashes um a um, e os de {_dias_br(sem_pontos)} não estão no banco: "
+                "esses dias ficam de fora. Buscados de novo na NOAA (o botão logo acima), eles entram.")
+    if navegavel:
+        st.pydeck_chart(mapa_navegavel_dos_municipios(uf, tabela), key="mapa_raios_municipios", height=ALTURA_MAPA)
+        escala_no_mapa("escala_raios_municipios", camadas.legenda(raios.legenda_dos_municipios(tabela["Flashes"]),
+                                                                  raios.UNIDADE_MUNICIPIO, sobre_o_mapa=True))
+        st.caption(f"{quando}: quantos flashes caíram em cada município de {uf}, contados um a um ({inteiro_br(total)} "
+                   "ao todo). **Passe o mouse** num município para ver a posição dele no ranking e os flashes por km².")
+    else:
+        _, meio_da_tela, _ = st.columns([1, 3, 1])
+        with meio_da_tela:
+            st.image(mapa_de_municipios(tabela, quando, uf), width="stretch")
+        st.caption(f"{quando}: quantos flashes caíram em cada município de {uf}, contados um a um "
+                   f"({inteiro_br(total)} ao todo), como no PNG do boletim.")
+    inicio_local, fim_local = (momento.astimezone(config.recorte_de(uf).fuso) for momento in (inicio, fim))
+    nome = f"raios_por_municipio_{uf}_{inicio_local:%Y%m%d_%H}h_a_{fim_local:%Y%m%d_%H}h"
+    with menu_de_baixar("raios_municipios"):
+        botao_do_boletim("raios_municipios", f"Mapa_{nome}.png", desenho_dos_municipios(tabela, quando, uf, rodape))
+    st.subheader("Ranking dos municípios")
+    if total:
+        st.altair_chart(barras_dos_municipios(tabela, raios.MUNICIPIOS_NO_GRAFICO), width="stretch")
+        maior = tabela.loc[tabela["Área (km²)"].idxmax()]
+        parte = f"{maior['Área (km²)'] / tabela['Área (km²)'].sum():.0%}"
+        st.caption(f"Os {min(raios.MUNICIPIOS_NO_GRAFICO, int((tabela['Flashes'] > 0).sum()))} municípios com mais "
+                   f"flashes em {quando}. O tamanho conta: {maior['Município']}, o maior município, tem {parte} da área "
+                   f"de {uf}. Os flashes por km² de cada um estão na tabela.")
+    else:
+        st.caption(f"Nenhum flash contado um a um em {uf} em {quando}." if sem_pontos else
+                   f"Nenhum flash em {uf} em {quando}.")
+    with st.expander(f"Ver e baixar os {len(tabela)} municípios"):
+        st.dataframe(coleta.arredondado(tabela), width="stretch", height=400, hide_index=True,
+                     column_config={coluna: st.column_config.NumberColumn(format="localized")
+                                    for coluna in ("Flashes", "Área (km²)", "Flashes/km²")})
+        st.download_button("Baixar CSV", coleta.csv(tabela), file_name=f"{nome}.csv", mime="text/csv",
+                           key="csv_raios_municipios")
+
+
 @st.cache_data(ttl=300, show_spinner=False, max_entries=24)
 def carregar_pontos_dos_raios(hora: datetime) -> pd.DataFrame:
     return fonte.pontos_de_raios(hora)
@@ -5764,12 +5912,21 @@ def periodo_de_raios(uf: str, recorte: config.Recorte) -> None:
                      "~1° em volta).")
     mapa = st.segmented_control("Mapa", MAPAS_DO_PERIODO, default=MAPAS_DO_PERIODO[0], key="mapa_raios_periodo",
                                 help="Os pontos: os flashes de dentro do estado, um a um, hora a hora. A densidade e o "
-                                     "boletim: os flashes do período inteiro por km², em células de 0,1°.") \
+                                     "boletim: os flashes do período inteiro por km², em células de 0,1°, ou quantos "
+                                     "caíram em cada município, no mapa navegável ou no PNG do boletim.") \
         or MAPAS_DO_PERIODO[0]
     if mapa == MAPAS_DO_PERIODO[0]:
         pontos_do_periodo(uf, recorte, inicio, fim, cobertura, agora)
         return
     st.session_state[TOCANDO_OS_RAIOS] = False
+    medida = st.segmented_control("Mostrar", MEDIDAS_DO_PERIODO, default=MEDIDAS_DO_PERIODO[0],
+                                  key="medida_raios_periodo",
+                                  help="A densidade: os flashes por km² em células de 0,1°. A quantidade por município: "
+                                       "quantos flashes caíram em cada um, contados um a um, com o ranking embaixo.") \
+        or MEDIDAS_DO_PERIODO[0]
+    if medida == MEDIDAS_DO_PERIODO[1]:
+        raios_por_municipio(uf, inicio, fim, quando, sem_pontos, navegavel=mapa == MAPAS_DO_PERIODO[1])
+        return
     if mapa == MAPAS_DO_PERIODO[1]:
         camada = camadas.quadradinhos(raios.celulas_do_mapa(por_celula), "celulas")
         st.pydeck_chart(mapa_dos_raios(uf, [camada], por_cima=False), key="mapa_raios_densidade", height=ALTURA_MAPA)
@@ -6105,7 +6262,7 @@ def pagina_raios() -> None:
     st.caption(SOBRE_O_GLM + f" O **Agora** mostra as últimas {raios.HORAS_DO_AGORA} h até "
                f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS}, numa linha do tempo que "
                "acompanha o tempo real; o "
-               f"**Período**, os flashes de {uf} hora a hora, um a um, e os do período por km².")
+               f"**Período**, os flashes de {uf} hora a hora, um a um, e os do período por km² e por município.")
     vista = st.segmented_control("Ver", VISTAS_DOS_RAIOS, default=VISTAS_DOS_RAIOS[0], key="vista_raios",
                                  label_visibility="collapsed") or VISTAS_DOS_RAIOS[0]
     if vista == VISTAS_DOS_RAIOS[0]:

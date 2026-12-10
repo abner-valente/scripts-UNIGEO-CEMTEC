@@ -414,6 +414,11 @@ def test_os_pontos_de_dentro_do_estado_vao_com_a_contagem(glm, conexao):
     lidos = banco.ler_pontos_de_raios(conexao, hora("14:00"))
     assert list(lidos["hora_utc"]) == [TREZE + timedelta(seconds=5), TREZE + timedelta(seconds=23.5)]
     assert lidos[["longitude", "latitude"]].round(2).values.tolist() == [list(CAMPO_GRANDE), list(DOURADOS)]
+    # O período lê os pontos das horas de (início, fim], só o lugar: a hora das 14:00 é a de 13:00 a 14:00
+    periodo = banco.ler_pontos_do_periodo(conexao, TREZE, TREZE + timedelta(hours=1))
+    assert periodo.columns.tolist() == ["longitude", "latitude"]
+    assert sorted(periodo.round(2).values.tolist()) == sorted([list(CAMPO_GRANDE), list(DOURADOS)])
+    assert banco.ler_pontos_do_periodo(conexao, TREZE + timedelta(hours=1), TREZE + timedelta(hours=2)).empty
     # Um arquivo novo reconta a hora e copia os pontos de novo, sem duplicar
     glm.arquivo(TREZE + timedelta(seconds=40), [CAMPO_GRANDE])
     coletor_raios.coletar(conexao, agora=TREZE + timedelta(days=1))
