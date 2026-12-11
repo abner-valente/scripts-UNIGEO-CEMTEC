@@ -1861,6 +1861,34 @@ def contornos_interativos(uf: str) -> tuple[dict, dict]:
     return interativo.estado(base), interativo.municipios(base)
 
 
+# A pasta que o Streamlit serve em app/static/, com o server.enableStaticServing do
+# .streamlit/config.toml
+PASTA_ESTATICA = Path(__file__).parent / "static"
+
+
+@st.cache_resource(show_spinner=False, max_entries=ESTADOS_NA_MEMORIA)
+def _limites_em_arquivo(uf: str) -> tuple[str, str]:
+    return tuple(camadas.arquivo_estatico(contorno, PASTA_ESTATICA, f"limites_{uf.lower()}_{nome}")
+                 for nome, contorno in zip(("estado", "municipios"), contornos_interativos(uf)))
+
+
+def limites_por_endereco(uf: str) -> tuple[dict | str, dict | str]:
+    # O estado e os municípios do Mapa de camadas em arquivos (camadas.arquivo_estatico): o mapa leva
+    # só o endereço, e o navegador não recebe nem refaz 1,1 MB de contornos a cada passo do play
+    # (11/12/2026). Sem a pasta servida, ou sem poder escrever nela, vão dentro do mapa, como antes.
+    # Um arquivo apagado com o painel no ar é escrito de novo
+    if not st.get_option("server.enableStaticServing"):
+        return contornos_interativos(uf)
+    try:
+        enderecos = _limites_em_arquivo(uf)
+        if not all((PASTA_ESTATICA / Path(endereco).name).exists() for endereco in enderecos):
+            _limites_em_arquivo.clear()
+            enderecos = _limites_em_arquivo(uf)
+        return enderecos
+    except OSError:
+        return contornos_interativos(uf)
+
+
 @st.cache_resource(show_spinner=False, max_entries=ESTADOS_NA_MEMORIA)
 def grade_do_ponto(uf: str) -> interativo.GradeDoPonto:
     return interativo.grade_do_ponto(base_cartografica(uf))
@@ -6881,6 +6909,48 @@ def mascara_de_hoje(hoje: pd.Timestamp) -> str:
         for pedaco, texto in (("day", f"{hoje:%d}"), ("month", f"{hoje:%m}"), ("year", f"{hoje:%Y}"))) + "</style>"
 
 
+@dataclass
+class QuadroDasCamadas:
+    # O que um quadro do Mapa de camadas desenhou (montar_quadro, em corpo_das_camadas): as camadas do
+    # deck.gl, de baixo para cima, a chuva da janela, as frases e as legendas embaixo do mapa, e os
+    # pontos que abrem a ficha ao lado
+    pecas: list
+    chuva: dict | None
+    automaticas: dict
+    pela_regra: dict
+    quando: str
+    resumo: list[str]
+    notas: list[str]
+    avisos: list[str]
+    legendas: dict[str, str]
+    pontos_dos_servicos: dict[str, pd.DataFrame]
+    rios_no_mapa: dict
+
+
+# Na Session State, o quadro seguinte do play do Mapa de camadas, montado de antemão, com a chave dele
+QUADRO_SEGUINTE_DAS_CAMADAS = "quadro_seguinte_camadas"
+
+
+def ficha_das_camadas(aberto: tuple | None, feito: QuadroDasCamadas, duracao: timedelta) -> bool:
+    # A ficha do ponto clicado (um relato ou uma estação de rio), se ele está no quadro: some com a
+    # camada desligada ou fora da janela. Diz se desenhou
+    if not aberto:
+        return False
+    if aberto[0] == "rios":
+        tabela = feito.rios_no_mapa.get("tabela")
+        escolhido = tabela[tabela["Estação"] == aberto[1]] if tabela is not None else None
+        if escolhido is None or escolhido.empty:
+            return False
+        ficha_do_rio(escolhido.iloc[0], feito.rios_no_mapa["ate"], max(timedelta(days=DIAS_DA_FICHA_DO_RIO), duracao))
+        return True
+    pontos = feito.pontos_dos_servicos.get(aberto[0])
+    escolhido = pontos[pontos["objectid"] == aberto[1]] if pontos is not None else None
+    if escolhido is None or escolhido.empty:
+        return False
+    ficha_do_ponto(servicos.por_chave(aberto[0]), escolhido.iloc[0], tuple(sorted(feito.automaticas)))
+    return True
+
+
 def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imovel: car.Imovel | None,
                       passo: str, tocando: bool, ritmo: str) -> None:
     # Um fragmento feito na hora, em pagina_camadas: os filtros, a linha do tempo, as camadas, o mapa e
@@ -6947,307 +7017,337 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     agora, tempo_real = (fim_da_tela, tempo_real_da_tela) if quadro == quadros[-1] else (quadro, False)
     mapa_tela, ficha_tela = st.columns(PROPORCAO_DO_MAPA_DE_CAMADAS)
     pilha = camadas.empilhadas(ligadas, catalogo)
-    hora = agora.floor("h")
-    # Com o imóvel do CAR, a chuva vem mesmo com as camadas dela desligadas: o resumo do imóvel a usa
-    chuva = (chuva_das_camadas(rotulo, hora, carga_das_camadas(fim_da_linha, rotulo))
-             if ligadas & DAS_LEITURAS or imovel is not None else None)
-    automaticas = chuva["automaticas"] if chuva is not None else {}
-    pela_regra = chuva["pela_regra"] if chuva is not None else {}
+    produto, legenda_da_chuva = variaveis.por_nome("Chuva acumulada"), chuva_calc.legenda(escolha)
+
+    def montar_quadro(agora: pd.Timestamp, tempo_real: bool) -> QuadroDasCamadas:
+        # As camadas do quadro que termina em `agora` (no tempo real, o de agora mesmo), com as frases
+        # e as legendas delas. Sem tela: o quadro da tela e, tocando, o seguinte (veja o fim deste
+        # trecho) saem daqui do mesmo jeito
+        hora = agora.floor("h")
+        # Com o imóvel do CAR, a chuva vem mesmo com as camadas dela desligadas: o resumo do imóvel a usa
+        chuva = (chuva_das_camadas(rotulo, hora, carga_das_camadas(fim_da_linha, rotulo))
+                 if ligadas & DAS_LEITURAS or imovel is not None else None)
+        automaticas = chuva["automaticas"] if chuva is not None else {}
+        pela_regra = chuva["pela_regra"] if chuva is not None else {}
+        ate = chuva["ate"] if chuva is not None else hora
+        comeco, _ = chuva_calc.janela(ate, rotulo)
+        quando = f"{comeco:%d/%m %H:%M} a {ate:%d/%m %H:%M}"
+        # O que cada camada desenhou (sob o mapa, de cima para baixo), as frases que vêm depois (o crédito
+        # do CEMADEN, as estações retiradas), os avisos e a legenda de cada camada
+        resumo, notas, avisos, legendas = [], [], [], {}
+        if ligadas & DAS_LEITURAS and chuva is None:
+            avisos.append(f"Nenhuma estação do INMET mandou leitura na janela de {escolha}: o mapa sai sem as camadas "
+                          "das estações.")
+        if not tempo_real and janela_raios is not None and ligadas & {"densidade_raios", "raios_recentes"}:
+            # Antes do começo da contagem dos raios no banco, as camadas deles saem vazias. A contagem dá a
+            # primeira hora pelo fim dela
+            try:
+                primeira, _ = carregar_alcance_dos_raios()
+            except fonte.ErroFonte:
+                primeira = None
+            if primeira is not None and comeco < primeira - timedelta(hours=1):
+                comeco_dos_raios = primeira.tz_convert(recorte.fuso) - timedelta(hours=1)
+                avisos.append(f"Os raios no banco começam em {comeco_dos_raios:%d/%m/%Y %H:%M}: antes disso, a densidade "
+                              "e os raios ficam vazios.")
+
+        def da_chuva(opacidade: float) -> list[pdk.Layer]:
+            valores = pd.concat([chuva["do_inmet"], chuva["redes"]]).dropna()
+            if len(valores) < config.MIN_ESTACOES_INTERPOLACAO:
+                avisos.append(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram a chuva em {quando}.")
+                return []
+            niveis = niveis_da_escala(produto, chuva["horas"])
+            if niveis is not None and len(niveis) <= mapas.MAX_CLASSES:
+                legendas["chuva"] = camadas.legenda(camadas.itens_da_escala(niveis, produto.paleta, produto.unidade)[::-1],
+                                                    f"{legenda_da_chuva} ({produto.unidade})")
+            resumo.append(f"chuva de {quando} ({escolha}), de {estacoes_no_mapa(valores)}")
+            notas.append(nota_das_retiradas(chuva["fora"], automaticas, pela_regra) + credito_das_redes(valores))
+            imagem = camada_superficie(valores, produto.nome, quando, uf, niveis, chuva["apoio"])
+            return [camadas.imagem(imagem, superficie.limites(recorte), id="chuva", opacidade=opacidade)]
+
+        def das_estacoes(opacidade: float) -> list[pdk.Layer]:
+            # As do INMET, os pluviômetros do CEMADEN em laranja e as telemétricas da ANA em roxo, como na
+            # página Chuva
+            do_inmet, das_redes = chuva["do_inmet"], chuva["redes"]
+            pontos = interativo.pontos_de_valores(_com_coordenadas(do_inmet, produto.nome, uf), produto.nome,
+                                                  legenda_da_chuva, produto.unidade, produto.decimais)
+            pontos_cemaden, pontos_ana = (
+                nos_pontos(_com_coordenadas(da_rede(das_redes, rede), produto.nome, uf), produto.nome, legenda_da_chuva,
+                           produto.unidade, produto.decimais)
+                for nos_pontos, rede in ((interativo.pontos_do_cemaden, "CEMADEN"), (interativo.pontos_da_ana, "ANA")))
+            pontos, pontos_cemaden, pontos_ana = com_o_maior_do_grupo((pontos, do_inmet), (pontos_cemaden, das_redes),
+                                                                      (pontos_ana, das_redes))
+            # O número só onde choveu: com os raios por cima, os zeros encheriam o mapa (como no protótipo)
+            escritas = pd.concat([pontos, pontos_cemaden, pontos_ana], ignore_index=True)
+            choveu = escritas["Estação"].map(pd.concat([do_inmet, das_redes])).fillna(0).to_numpy(dtype=float) > 0
+            legendas["estacoes_chuva"] = camadas.legenda(LEGENDA_DAS_ESTACOES, "Estações")
+            redes = [camadas.pluviometros(tabela, id=id, cor=cor, opacidade=opacidade)
+                     for tabela, id, cor in ((pontos_cemaden, "cemaden", interativo.COR_DO_CEMADEN),
+                                             (pontos_ana, "ana", interativo.COR_DA_ANA))
+                     if not tabela.empty]
+            return [camadas.estacoes(pontos, opacidade=opacidade), *redes,
+                    *camadas.rotulos_dos_valores(escritas[choveu], opacidade=opacidade, id="rotulos_chuva")]
+
+        def na_janela(dados: pd.DataFrame) -> pd.DataFrame:
+            if dados.empty:
+                return dados
+            return dados[(dados["dt_local"] > chuva["comeco"]) & (dados["dt_local"] <= chuva["ate"])]
+
+        calculadas: dict[str, tuple] = {}
+
+        def da_janela(chave: str) -> tuple:
+            # A variável na janela, por estação (as do estado e as vizinhas), sem as da lista das retiradas
+            # dela. A superfície e as estações da variável usam a mesma conta, feita uma vez
+            if chave not in calculadas:
+                variavel = variaveis.por_nome(VARIAVEIS_DAS_CAMADAS[chave])
+                fora = retiradas_da_variavel(variavel.grandeza)
+                valores, apoio = (retiradas.retirar(variaveis.por_estacao(variavel, na_janela(dados)), fora).dropna()
+                                  for dados in (chuva["leituras"], chuva["leituras_apoio"]))
+                calculadas[chave] = (variavel, fora, valores, apoio)
+            return calculadas[chave]
+
+        def resumo_da_variavel(variavel: variaveis.Produto, fora: set[str], valores: pd.Series) -> str:
+            # A regra do catálogo, sem o que fala da seta da rajada: aqui não há seta
+            return (f"{variavel.nome.lower()} de {quando} ({variavel.regra.split(';')[0]}), de {estacoes_no_mapa(valores)}"
+                    + (f", sem {', '.join(sorted(fora))}" if fora else ""))
+
+        def da_variavel(chave: str, opacidade: float) -> list[pdk.Layer]:
+            # A superfície da variável na janela, com as vizinhas na borda. As estações com o valor vêm na
+            # camada delas, em Referência (pedido de 30/11/2026)
+            variavel, fora, valores, apoio = da_janela(chave)
+            if len(valores) < config.MIN_ESTACOES_INTERPOLACAO:
+                avisos.append(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram {variavel.nome.lower()} "
+                              f"em {quando}.")
+                return []
+            niveis = niveis_da_escala(variavel, chuva["horas"])
+            if niveis is not None:
+                legendas[chave] = camadas.legenda(camadas.itens_da_faixa(niveis, variavel.paleta, variavel.unidade)[::-1],
+                                                  f"{variavel.nome} ({variavel.unidade})")
+            resumo.append(resumo_da_variavel(variavel, fora, valores))
+            imagem = camada_superficie(valores, variavel.nome, quando, uf, niveis, apoio)
+            return [camadas.imagem(imagem, superficie.limites(recorte), id=chave, opacidade=opacidade)]
+
+        def das_estacoes_da_variavel(chave: str, opacidade: float) -> list[pdk.Layer]:
+            # As estações do estado com o valor da variável na janela escrito ao lado (com a unidade, para
+            # não se confundir com a chuva) e no balão
+            variavel, fora, valores, _ = da_janela(chave)
+            if valores.empty:
+                avisos.append(f"Nenhuma estação mediu {variavel.nome.lower()} em {quando}.")
+                return []
+            if chave not in ligadas:   # sem a superfície, a frase da variável vem daqui
+                resumo.append(resumo_da_variavel(variavel, fora, valores))
+            if "estacoes_chuva" not in ligadas:
+                legendas.setdefault("estacoes_chuva", camadas.legenda(LEGENDA_DAS_ESTACOES[:1], "Estações"))
+            pontos = interativo.pontos_de_valores(_com_coordenadas(valores, variavel.nome, uf), variavel.nome,
+                                                  f"{variavel.nome} ({escolha})", variavel.unidade, variavel.decimais)
+            pontos["rotulo"] = pontos["rotulo"] + f" {variavel.unidade}"
+            return [camadas.estacoes(pontos, id=f"estacoes_{chave}", opacidade=opacidade),
+                    *camadas.rotulos_dos_valores(pontos, opacidade=opacidade, deslocamento=LADO_DO_VALOR[chave],
+                                                 id=f"rotulos_{chave}")]
+
+        def do_valor_no_ponto(_opacidade: float) -> list[pdk.Layer]:
+            # O balão do valor interpolado no ponto do mouse, com uma linha para cada variável ligada (a
+            # chuva primeiro), pela mesma conta e pelas mesmas estações da superfície dela
+            tabelas = []
+            if "chuva" in ligadas:
+                valores = pd.concat([chuva["do_inmet"], chuva["redes"]]).dropna()
+                if len(valores) >= config.MIN_ESTACOES_INTERPOLACAO:
+                    tabelas.append(celulas_do_ponto(valores, chuva["apoio"], produto.nome, quando, uf,
+                                                    nome=legenda_da_chuva))
+            for chave in VARIAVEIS_DAS_CAMADAS:
+                if chave in ligadas:
+                    variavel, _, valores, apoio = da_janela(chave)
+                    if len(valores) >= config.MIN_ESTACOES_INTERPOLACAO:
+                        tabelas.append(celulas_do_ponto(valores, apoio, variavel.nome, quando, uf))
+            tabelas = [tabela for tabela in tabelas if not tabela.empty]
+            if not tabelas:
+                return []
+            return [camadas.grade_do_mouse(camadas.juntar_no_ponto(tabelas),
+                                           camadas.quadrado(*grade_do_ponto(uf).meio_passo))]
+
+        def do_risco(opacidade: float) -> list[pdk.Layer]:
+            # A regra 30-30-30 hora a hora, como na página Risco de Fogo, com o pior nível da janela em cada
+            # célula e em cada estação do estado. A avaliação tem cache (risco_avaliado)
+            fora = retiradas_da_variavel("Risco de Fogo")
+            leituras = retiradas.retirar(pd.concat([na_janela(chuva["leituras"]), na_janela(chuva["leituras_apoio"])],
+                                                   ignore_index=True), fora)
+            cadastro = retiradas.retirar(pd.concat([chuva["estacoes"], chuva["vizinhas"]], ignore_index=True), fora)
+            _, avaliadas = risco_avaliado(leituras, cadastro, uf)
+            if not avaliadas:
+                avisos.append(f"Nenhuma hora de {quando} teve {config.MIN_ESTACOES_INTERPOLACAO} estações com a "
+                              "temperatura, a umidade e a rajada: o mapa sai sem o risco de fogo.")
+                return []
+            do_estado = set(chuva["estacoes"]["Estação"])
+            piores = (pd.concat([avaliada.estacoes for avaliada in avaliadas.values()], ignore_index=True)
+                      .groupby(["Estação", "Latitude", "Longitude"], as_index=False)[risco_fogo.COLUNA_NIVEL_HORA].max())
+            pontos = interativo.pontos_de_risco(piores[piores["Estação"].isin(do_estado)], risco_fogo.COLUNA_NIVEL_HORA,
+                                                f"Pior nível ({escolha})")
+            legendas["risco_de_fogo"] = camadas.legenda(list(zip(config.CORES_RISCO, config.ROTULOS_RISCO))[::-1],
+                                                        "Risco de fogo (pior nível)")
+            resumo.append(f"risco de fogo de {quando}: o pior nível das {inteiro_br(len(avaliadas))} horas avaliadas"
+                          + (f", sem {', '.join(sorted(fora))}" if fora else ""))
+            imagem = interativo.imagem_de_classes(risco.pior_nivel(avaliadas), malha_fina(uf).dentro)
+            return [camadas.imagem(imagem, superficie.limites(recorte), id="risco_de_fogo", opacidade=opacidade),
+                    camadas.estacoes(pontos, id="estacoes_risco", opacidade=opacidade)]
+
+        def da_densidade(opacidade: float) -> list[pdk.Layer]:
+            try:
+                por_celula, _ = carregar_raios_do_periodo(_em_utc(comeco), _em_utc(ate))
+            except fonte.ErroFonte as erro:
+                avisos.append(f"Não foi possível ler a densidade de raios no banco ({erro}).")
+                return []
+            celulas = raios.celulas_do_mapa(por_celula)
+            legendas["densidade_raios"] = camadas.legenda(
+                list(zip(raios.CORES_DENSIDADE, raios.rotulos_das_classes()))[::-1],
+                f"Densidade de raios ({raios.UNIDADE_DENSIDADE})")
+            resumo.append(f"densidade de raios de {quando}, em {inteiro_br(len(celulas))} células de 0,1° com flash")
+            return [camadas.quadradinhos(celulas, "densidade", opacidade)]
+
+        def dos_raios_recentes(opacidade: float) -> list[pdk.Layer]:
+            # Como o Agora da página Raios: um a um, e acima de raios.LIMITE_DE_PONTOS os mais velhos em
+            # quadradinhos. Com a data e hora escolhidas, ou num quadro de antes na linha do tempo, os
+            # minutos contam até elas, e só eles vêm do banco, como num quadro do Agora
+            try:
+                if tempo_real:
+                    minuto = datetime.now(config.FUSO_UTC)
+                    flashes, ultimo, instante = carregar_raios_recentes(minuto.strftime("%Y%m%d%H%M"))
+                else:
+                    instante, ultimo = _em_utc(agora), None
+                    flashes = carregar_raios_do_quadro(instante - timedelta(minutes=janela_raios), instante)
+            except fonte.ErroFonte as erro:
+                avisos.append(f"Não foi possível ler os raios no banco ({erro}).")
+                return []
+            if tempo_real and (ultimo is None or instante - ultimo > ATRASO_ACEITO_DOS_RAIOS):
+                desde = (f"desde {ultimo.tz_convert(recorte.fuso):%d/%m %H:%M}" if ultimo is not None
+                         else f"há mais de {raios.HORAS_DO_GRAFICO} h")
+                avisos.append(f"O GLM não chega ao banco {desde}: os raios mostram o que chegou até lá.")
+            legendas["raios_recentes"] = camadas.legenda(raios.rotulos_das_idades(),
+                                                         f"Raios: {raios.LEGENDA_DO_TEMPO.lower()} desde o flash")
+            pontos, resto = raios.um_a_um_e_o_resto(flashes, instante, janela_raios, recorte.fuso, ao_vivo=tempo_real)
+            dos_minutos = (f"raios dos últimos {janela_raios} min" if tempo_real
+                           else f"raios dos {janela_raios} min até {agora:%d/%m %H:%M}")
+            resumo.append(f"{dos_minutos}: {inteiro_br(len(pontos) + len(resto))} flashes"
+                          + (f", os {inteiro_br(len(resto))} mais velhos em quadradinhos" if not resto.empty else ""))
+            pecas = camadas.flashes_por_tempo(pontos, opacidade, com_balao=not tocando)
+            if not resto.empty:
+                celulas = raios.celulas_da_janela(raios.em_celulas(resto, instante), instante, janela_raios, recorte.fuso,
+                                                  ao_vivo=tempo_real)
+                pecas = [camadas.quadradinhos(celulas, "raios_recentes_celulas", opacidade), *pecas]
+            return pecas
+
+        # A situação dos rios desenhada, para a ficha da estação clicada
+        rios_no_mapa: dict = {}
+
+        def dos_rios(opacidade: float) -> list[pdk.Layer]:
+            # As fluviométricas da ANA na cor da tendência da cota nas 24 h até a última leitura de cada uma,
+            # como o "Agora" da página Rios (pedido de 07/12/2026), com a variação escrita embaixo. No tempo
+            # real, a mesma consulta da página, que fica no cache das duas; num quadro de antes, ou com a
+            # data e hora escolhidas, a linha do tempo inteira vem de uma vez e cada quadro recorta a sua
+            if tempo_real:
+                ate_dos_rios = pd.Timestamp.now(tz=config.FUSO_UTC).floor("10min")
+                leituras = carregar_rios(_em_utc(ate_dos_rios - AGORA_DOS_RIOS), _em_utc(ate_dos_rios))
+            else:
+                ate_dos_rios = agora
+                leituras = rios.recortadas(carregar_rios(*carga_dos_rios(fim_da_linha)), agora)
+            ate_dos_rios = ate_dos_rios.tz_convert(recorte.fuso)
+            tabela = rios.situacao(leituras, fluviometricas(), ate_dos_rios)
+            if tabela.empty:
+                horas = AGORA_DOS_RIOS.total_seconds() / 3600
+                avisos.append(f"Nenhuma fluviométrica da ANA mandou leitura nas {horas:.0f} h até "
+                              f"{ate_dos_rios:%d/%m %H:%M}: o mapa sai sem os rios.")
+                return []
+            rios_no_mapa.update(tabela=tabela, ate=ate_dos_rios)
+            legendas["rios"] = legenda_dos_rios(rios.contagem(tabela), "Rios: a cota em 24 h", sobre_o_mapa=False)
+            resumo.append(f"rios: a cota de {inteiro_br(len(tabela))} fluviométricas da ANA nas 24 h até a última "
+                          f"leitura antes de {ate_dos_rios:%d/%m %H:%M}")
+            pontos = rios.pontos(tabela, "Variação 24 h")
+            escritas = pontos[tabela["Variação 24 h (cm)"].notna().to_numpy()]
+            escritas = escritas.assign(rotulo=escritas["rotulo"] + " cm")
+            return [camadas.fluviometricas(pontos, opacidade),
+                    *camadas.rotulos_dos_valores(escritas, opacidade=opacidade, deslocamento=LADO_DOS_RIOS,
+                                                 id="rotulos_rios")]
+
+        # Os pontos de cada serviço desenhado, para a ficha do que for clicado. A janela da barra lateral
+        # vale também para eles, contada a partir de agora (ou da data e hora escolhidas) pela data da
+        # observação (pedido de 26/11/2026): um relato das 07:00 ficaria de fora da janela da chuva, que
+        # termina na última hora do INMET
+        pontos_dos_servicos: dict[str, pd.DataFrame] = {}
+        inicio_dos_pontos, _ = chuva_calc.janela(agora, rotulo)
+        desde_quando = (f"desde {inicio_dos_pontos:%d/%m %H:%M}" if tempo_real
+                        else f"de {inicio_dos_pontos:%d/%m %H:%M} a {agora:%d/%m %H:%M}")
+
+        def do_servico(servico: servicos.Servico, opacidade: float) -> list[pdk.Layer]:
+            todos, erro = pontos_do_servico(servico.chave)
+            if erro:
+                avisos.append(f"{servico.nome}: {erro}. O mapa sai sem eles; a página tenta de novo no próximo minuto.")
+                return []
+            pontos = servicos.desde(todos, inicio_dos_pontos, None if tempo_real else agora)
+            pontos_dos_servicos[servico.chave] = pontos
+            legendas[servico.chave] = servicos.legenda_dos_tipos(servico, nomes_dos_tipos(servico.chave))
+            resumo.append(f"{inteiro_br(len(pontos))} {servico.plural} observados {desde_quando} "
+                          f"({inteiro_br(len(todos))} no serviço)")
+            return [servicos.camada(servico, pontos, opacidade)] if not pontos.empty else []
+
+        construtores = {"limites": lambda opacidade: camadas.limites(*limites_por_endereco(uf), opacidade=opacidade)}
+        construtores |= {servico.chave: (lambda opacidade, servico=servico: do_servico(servico, opacidade))
+                         for servico in servicos.SERVICOS}
+        if chuva is not None:
+            construtores |= {"chuva": da_chuva, "estacoes_chuva": das_estacoes, "risco_de_fogo": do_risco}
+            construtores |= {chave: (lambda opacidade, chave=chave: da_variavel(chave, opacidade))
+                             for chave in VARIAVEIS_DAS_CAMADAS}
+            construtores |= {da_lista: (lambda opacidade, chave=chave: das_estacoes_da_variavel(chave, opacidade))
+                             for da_lista, chave in ESTACOES_DAS_VARIAVEIS.items()}
+            # A grade do valor no ponto só com o play parado: tocando, ninguém para o mouse num ponto, e
+            # ela pesava um terço de cada quadro (0,9 MB, 11/12/2026)
+            if not tocando:
+                construtores["valor_no_ponto"] = do_valor_no_ponto
+        if janela_raios is not None:
+            construtores |= {"densidade_raios": da_densidade, "raios_recentes": dos_raios_recentes}
+        if fonte.tem_ana():
+            construtores["rios"] = dos_rios
+        return QuadroDasCamadas(pecas=camadas.montar(pilha, construtores), chuva=chuva, automaticas=automaticas,
+                                pela_regra=pela_regra, quando=quando, resumo=resumo, notas=notas, avisos=avisos,
+                                legendas=legendas, pontos_dos_servicos=pontos_dos_servicos, rios_no_mapa=rios_no_mapa)
+
+    def chave_do_quadro(agora: pd.Timestamp, tempo_real: bool) -> tuple:
+        # Tudo o que montar_quadro lê: o quadro montado de antemão (veja o fim deste trecho) só vale se o
+        # momento, as escolhas da página, as camadas, o imóvel e as estações retiradas ou devolvidas na
+        # gaveta são os mesmos
+        estado = st.session_state
+        retiradas = tuple(sorted((grandeza, tuple(sorted(map(str, lista))))
+                                 for grandeza, lista in estado.get("retiradas", {}).items()))
+        return (agora, tempo_real, escolha, rotulo, fim_da_linha, uf, tocando, janela_raios, tuple(pilha),
+                frozenset(ligadas), imovel.chave if imovel is not None else None,
+                frozenset(estado.get("devolvidas", set())), retiradas)
+
+    pronto = st.session_state.pop(QUADRO_SEGUINTE_DAS_CAMADAS, None)
+    feito = (pronto[1] if pronto is not None and pronto[0] == chave_do_quadro(agora, tempo_real)
+             else montar_quadro(agora, tempo_real))
+    chuva, automaticas, quando = feito.chuva, feito.automaticas, feito.quando
     with lugar_da_gaveta:
         gaveta_das_retiradas("camadas", GRANDEZAS_DAS_CAMADAS, carregar_estacoes(uf), estacoes_vizinhas(uf),
-                             estacoes_do_cemaden(uf), pela_regra, REGRA_DA_CHUVA_NO_CICOE,
+                             estacoes_do_cemaden(uf), feito.pela_regra, REGRA_DA_CHUVA_NO_CICOE,
                              cadastro_ana=estacoes_da_ana(uf), sem_pluviometro=ana_sem_pluviometro(uf))
-    ate = chuva["ate"] if chuva is not None else hora
-    comeco, _ = chuva_calc.janela(ate, rotulo)
-    quando = f"{comeco:%d/%m %H:%M} a {ate:%d/%m %H:%M}"
-    produto, legenda_da_chuva = variaveis.por_nome("Chuva acumulada"), chuva_calc.legenda(escolha)
-    # O que cada camada desenhou (sob o mapa, de cima para baixo), as frases que vêm depois (o crédito
-    # do CEMADEN, as estações retiradas), os avisos e a legenda de cada camada
-    resumo, notas, avisos, legendas = [], [], [], {}
-    if ligadas & DAS_LEITURAS and chuva is None:
-        avisos.append(f"Nenhuma estação do INMET mandou leitura na janela de {escolha}: o mapa sai sem as camadas "
-                      "das estações.")
-    if not tempo_real and janela_raios is not None and ligadas & {"densidade_raios", "raios_recentes"}:
-        # Antes do começo da contagem dos raios no banco, as camadas deles saem vazias. A contagem dá a
-        # primeira hora pelo fim dela
-        try:
-            primeira, _ = carregar_alcance_dos_raios()
-        except fonte.ErroFonte:
-            primeira = None
-        if primeira is not None and comeco < primeira - timedelta(hours=1):
-            comeco_dos_raios = primeira.tz_convert(recorte.fuso) - timedelta(hours=1)
-            avisos.append(f"Os raios no banco começam em {comeco_dos_raios:%d/%m/%Y %H:%M}: antes disso, a densidade "
-                          "e os raios ficam vazios.")
-
-    def da_chuva(opacidade: float) -> list[pdk.Layer]:
-        valores = pd.concat([chuva["do_inmet"], chuva["redes"]]).dropna()
-        if len(valores) < config.MIN_ESTACOES_INTERPOLACAO:
-            avisos.append(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram a chuva em {quando}.")
-            return []
-        niveis = niveis_da_escala(produto, chuva["horas"])
-        if niveis is not None and len(niveis) <= mapas.MAX_CLASSES:
-            legendas["chuva"] = camadas.legenda(camadas.itens_da_escala(niveis, produto.paleta, produto.unidade)[::-1],
-                                                f"{legenda_da_chuva} ({produto.unidade})")
-        resumo.append(f"chuva de {quando} ({escolha}), de {estacoes_no_mapa(valores)}")
-        notas.append(nota_das_retiradas(chuva["fora"], automaticas, pela_regra) + credito_das_redes(valores))
-        imagem = camada_superficie(valores, produto.nome, quando, uf, niveis, chuva["apoio"])
-        return [camadas.imagem(imagem, superficie.limites(recorte), id="chuva", opacidade=opacidade)]
-
-    def das_estacoes(opacidade: float) -> list[pdk.Layer]:
-        # As do INMET, os pluviômetros do CEMADEN em laranja e as telemétricas da ANA em roxo, como na
-        # página Chuva
-        do_inmet, das_redes = chuva["do_inmet"], chuva["redes"]
-        pontos = interativo.pontos_de_valores(_com_coordenadas(do_inmet, produto.nome, uf), produto.nome,
-                                              legenda_da_chuva, produto.unidade, produto.decimais)
-        pontos_cemaden, pontos_ana = (
-            nos_pontos(_com_coordenadas(da_rede(das_redes, rede), produto.nome, uf), produto.nome, legenda_da_chuva,
-                       produto.unidade, produto.decimais)
-            for nos_pontos, rede in ((interativo.pontos_do_cemaden, "CEMADEN"), (interativo.pontos_da_ana, "ANA")))
-        pontos, pontos_cemaden, pontos_ana = com_o_maior_do_grupo((pontos, do_inmet), (pontos_cemaden, das_redes),
-                                                                  (pontos_ana, das_redes))
-        # O número só onde choveu: com os raios por cima, os zeros encheriam o mapa (como no protótipo)
-        escritas = pd.concat([pontos, pontos_cemaden, pontos_ana], ignore_index=True)
-        choveu = escritas["Estação"].map(pd.concat([do_inmet, das_redes])).fillna(0).to_numpy(dtype=float) > 0
-        legendas["estacoes_chuva"] = camadas.legenda(LEGENDA_DAS_ESTACOES, "Estações")
-        redes = [camadas.pluviometros(tabela, id=id, cor=cor, opacidade=opacidade)
-                 for tabela, id, cor in ((pontos_cemaden, "cemaden", interativo.COR_DO_CEMADEN),
-                                         (pontos_ana, "ana", interativo.COR_DA_ANA))
-                 if not tabela.empty]
-        return [camadas.estacoes(pontos, opacidade=opacidade), *redes,
-                *camadas.rotulos_dos_valores(escritas[choveu], opacidade=opacidade)]
-
-    def na_janela(dados: pd.DataFrame) -> pd.DataFrame:
-        if dados.empty:
-            return dados
-        return dados[(dados["dt_local"] > chuva["comeco"]) & (dados["dt_local"] <= chuva["ate"])]
-
-    calculadas: dict[str, tuple] = {}
-
-    def da_janela(chave: str) -> tuple:
-        # A variável na janela, por estação (as do estado e as vizinhas), sem as da lista das retiradas
-        # dela. A superfície e as estações da variável usam a mesma conta, feita uma vez
-        if chave not in calculadas:
-            variavel = variaveis.por_nome(VARIAVEIS_DAS_CAMADAS[chave])
-            fora = retiradas_da_variavel(variavel.grandeza)
-            valores, apoio = (retiradas.retirar(variaveis.por_estacao(variavel, na_janela(dados)), fora).dropna()
-                              for dados in (chuva["leituras"], chuva["leituras_apoio"]))
-            calculadas[chave] = (variavel, fora, valores, apoio)
-        return calculadas[chave]
-
-    def resumo_da_variavel(variavel: variaveis.Produto, fora: set[str], valores: pd.Series) -> str:
-        # A regra do catálogo, sem o que fala da seta da rajada: aqui não há seta
-        return (f"{variavel.nome.lower()} de {quando} ({variavel.regra.split(';')[0]}), de {estacoes_no_mapa(valores)}"
-                + (f", sem {', '.join(sorted(fora))}" if fora else ""))
-
-    def da_variavel(chave: str, opacidade: float) -> list[pdk.Layer]:
-        # A superfície da variável na janela, com as vizinhas na borda. As estações com o valor vêm na
-        # camada delas, em Referência (pedido de 30/11/2026)
-        variavel, fora, valores, apoio = da_janela(chave)
-        if len(valores) < config.MIN_ESTACOES_INTERPOLACAO:
-            avisos.append(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram {variavel.nome.lower()} "
-                          f"em {quando}.")
-            return []
-        niveis = niveis_da_escala(variavel, chuva["horas"])
-        if niveis is not None:
-            legendas[chave] = camadas.legenda(camadas.itens_da_faixa(niveis, variavel.paleta, variavel.unidade)[::-1],
-                                              f"{variavel.nome} ({variavel.unidade})")
-        resumo.append(resumo_da_variavel(variavel, fora, valores))
-        imagem = camada_superficie(valores, variavel.nome, quando, uf, niveis, apoio)
-        return [camadas.imagem(imagem, superficie.limites(recorte), id=chave, opacidade=opacidade)]
-
-    def das_estacoes_da_variavel(chave: str, opacidade: float) -> list[pdk.Layer]:
-        # As estações do estado com o valor da variável na janela escrito ao lado (com a unidade, para
-        # não se confundir com a chuva) e no balão
-        variavel, fora, valores, _ = da_janela(chave)
-        if valores.empty:
-            avisos.append(f"Nenhuma estação mediu {variavel.nome.lower()} em {quando}.")
-            return []
-        if chave not in ligadas:   # sem a superfície, a frase da variável vem daqui
-            resumo.append(resumo_da_variavel(variavel, fora, valores))
-        if "estacoes_chuva" not in ligadas:
-            legendas.setdefault("estacoes_chuva", camadas.legenda(LEGENDA_DAS_ESTACOES[:1], "Estações"))
-        pontos = interativo.pontos_de_valores(_com_coordenadas(valores, variavel.nome, uf), variavel.nome,
-                                              f"{variavel.nome} ({escolha})", variavel.unidade, variavel.decimais)
-        pontos["rotulo"] = pontos["rotulo"] + f" {variavel.unidade}"
-        return [camadas.estacoes(pontos, id=f"estacoes_{chave}", opacidade=opacidade),
-                *camadas.rotulos_dos_valores(pontos, opacidade=opacidade, deslocamento=LADO_DO_VALOR[chave])]
-
-    def do_valor_no_ponto(_opacidade: float) -> list[pdk.Layer]:
-        # O balão do valor interpolado no ponto do mouse, com uma linha para cada variável ligada (a
-        # chuva primeiro), pela mesma conta e pelas mesmas estações da superfície dela
-        tabelas = []
-        if "chuva" in ligadas:
-            valores = pd.concat([chuva["do_inmet"], chuva["redes"]]).dropna()
-            if len(valores) >= config.MIN_ESTACOES_INTERPOLACAO:
-                tabelas.append(celulas_do_ponto(valores, chuva["apoio"], produto.nome, quando, uf,
-                                                nome=legenda_da_chuva))
-        for chave in VARIAVEIS_DAS_CAMADAS:
-            if chave in ligadas:
-                variavel, _, valores, apoio = da_janela(chave)
-                if len(valores) >= config.MIN_ESTACOES_INTERPOLACAO:
-                    tabelas.append(celulas_do_ponto(valores, apoio, variavel.nome, quando, uf))
-        tabelas = [tabela for tabela in tabelas if not tabela.empty]
-        if not tabelas:
-            return []
-        return [camadas.grade_do_mouse(camadas.juntar_no_ponto(tabelas), camadas.quadrado(*grade_do_ponto(uf).meio_passo))]
-
-    def do_risco(opacidade: float) -> list[pdk.Layer]:
-        # A regra 30-30-30 hora a hora, como na página Risco de Fogo, com o pior nível da janela em cada
-        # célula e em cada estação do estado. A avaliação tem cache (risco_avaliado)
-        fora = retiradas_da_variavel("Risco de Fogo")
-        leituras = retiradas.retirar(pd.concat([na_janela(chuva["leituras"]), na_janela(chuva["leituras_apoio"])],
-                                               ignore_index=True), fora)
-        cadastro = retiradas.retirar(pd.concat([chuva["estacoes"], chuva["vizinhas"]], ignore_index=True), fora)
-        _, avaliadas = risco_avaliado(leituras, cadastro, uf)
-        if not avaliadas:
-            avisos.append(f"Nenhuma hora de {quando} teve {config.MIN_ESTACOES_INTERPOLACAO} estações com a "
-                          "temperatura, a umidade e a rajada: o mapa sai sem o risco de fogo.")
-            return []
-        do_estado = set(chuva["estacoes"]["Estação"])
-        piores = (pd.concat([avaliada.estacoes for avaliada in avaliadas.values()], ignore_index=True)
-                  .groupby(["Estação", "Latitude", "Longitude"], as_index=False)[risco_fogo.COLUNA_NIVEL_HORA].max())
-        pontos = interativo.pontos_de_risco(piores[piores["Estação"].isin(do_estado)], risco_fogo.COLUNA_NIVEL_HORA,
-                                            f"Pior nível ({escolha})")
-        legendas["risco_de_fogo"] = camadas.legenda(list(zip(config.CORES_RISCO, config.ROTULOS_RISCO))[::-1],
-                                                    "Risco de fogo (pior nível)")
-        resumo.append(f"risco de fogo de {quando}: o pior nível das {inteiro_br(len(avaliadas))} horas avaliadas"
-                      + (f", sem {', '.join(sorted(fora))}" if fora else ""))
-        imagem = interativo.imagem_de_classes(risco.pior_nivel(avaliadas), malha_fina(uf).dentro)
-        return [camadas.imagem(imagem, superficie.limites(recorte), id="risco_de_fogo", opacidade=opacidade),
-                camadas.estacoes(pontos, id="estacoes_risco", opacidade=opacidade)]
-
-    def da_densidade(opacidade: float) -> list[pdk.Layer]:
-        try:
-            por_celula, _ = carregar_raios_do_periodo(_em_utc(comeco), _em_utc(ate))
-        except fonte.ErroFonte as erro:
-            avisos.append(f"Não foi possível ler a densidade de raios no banco ({erro}).")
-            return []
-        celulas = raios.celulas_do_mapa(por_celula)
-        legendas["densidade_raios"] = camadas.legenda(
-            list(zip(raios.CORES_DENSIDADE, raios.rotulos_das_classes()))[::-1],
-            f"Densidade de raios ({raios.UNIDADE_DENSIDADE})")
-        resumo.append(f"densidade de raios de {quando}, em {inteiro_br(len(celulas))} células de 0,1° com flash")
-        return [camadas.quadradinhos(celulas, "densidade", opacidade)]
-
-    def dos_raios_recentes(opacidade: float) -> list[pdk.Layer]:
-        # Como o Agora da página Raios: um a um, e acima de raios.LIMITE_DE_PONTOS os mais velhos em
-        # quadradinhos. Com a data e hora escolhidas, ou num quadro de antes na linha do tempo, os
-        # minutos contam até elas, e só eles vêm do banco, como num quadro do Agora
-        try:
-            if tempo_real:
-                minuto = datetime.now(config.FUSO_UTC)
-                flashes, ultimo, instante = carregar_raios_recentes(minuto.strftime("%Y%m%d%H%M"))
-            else:
-                instante, ultimo = _em_utc(agora), None
-                flashes = carregar_raios_do_quadro(instante - timedelta(minutes=janela_raios), instante)
-        except fonte.ErroFonte as erro:
-            avisos.append(f"Não foi possível ler os raios no banco ({erro}).")
-            return []
-        if tempo_real and (ultimo is None or instante - ultimo > ATRASO_ACEITO_DOS_RAIOS):
-            desde = (f"desde {ultimo.tz_convert(recorte.fuso):%d/%m %H:%M}" if ultimo is not None
-                     else f"há mais de {raios.HORAS_DO_GRAFICO} h")
-            avisos.append(f"O GLM não chega ao banco {desde}: os raios mostram o que chegou até lá.")
-        legendas["raios_recentes"] = camadas.legenda(raios.rotulos_das_idades(),
-                                                     f"Raios: {raios.LEGENDA_DO_TEMPO.lower()} desde o flash")
-        pontos, resto = raios.um_a_um_e_o_resto(flashes, instante, janela_raios, recorte.fuso, ao_vivo=tempo_real)
-        dos_minutos = (f"raios dos últimos {janela_raios} min" if tempo_real
-                       else f"raios dos {janela_raios} min até {agora:%d/%m %H:%M}")
-        resumo.append(f"{dos_minutos}: {inteiro_br(len(pontos) + len(resto))} flashes"
-                      + (f", os {inteiro_br(len(resto))} mais velhos em quadradinhos" if not resto.empty else ""))
-        pecas = camadas.flashes_por_tempo(pontos, opacidade)
-        if not resto.empty:
-            celulas = raios.celulas_da_janela(raios.em_celulas(resto, instante), instante, janela_raios, recorte.fuso,
-                                              ao_vivo=tempo_real)
-            pecas = [camadas.quadradinhos(celulas, "raios_recentes_celulas", opacidade), *pecas]
-        return pecas
-
-    # A situação dos rios desenhada, para a ficha da estação clicada
-    rios_no_mapa: dict = {}
-
-    def dos_rios(opacidade: float) -> list[pdk.Layer]:
-        # As fluviométricas da ANA na cor da tendência da cota nas 24 h até a última leitura de cada uma,
-        # como o "Agora" da página Rios (pedido de 07/12/2026), com a variação escrita embaixo. No tempo
-        # real, a mesma consulta da página, que fica no cache das duas; num quadro de antes, ou com a
-        # data e hora escolhidas, a linha do tempo inteira vem de uma vez e cada quadro recorta a sua
-        if tempo_real:
-            ate_dos_rios = pd.Timestamp.now(tz=config.FUSO_UTC).floor("10min")
-            leituras = carregar_rios(_em_utc(ate_dos_rios - AGORA_DOS_RIOS), _em_utc(ate_dos_rios))
-        else:
-            ate_dos_rios = agora
-            leituras = rios.recortadas(carregar_rios(*carga_dos_rios(fim_da_linha)), agora)
-        ate_dos_rios = ate_dos_rios.tz_convert(recorte.fuso)
-        tabela = rios.situacao(leituras, fluviometricas(), ate_dos_rios)
-        if tabela.empty:
-            horas = AGORA_DOS_RIOS.total_seconds() / 3600
-            avisos.append(f"Nenhuma fluviométrica da ANA mandou leitura nas {horas:.0f} h até "
-                          f"{ate_dos_rios:%d/%m %H:%M}: o mapa sai sem os rios.")
-            return []
-        rios_no_mapa.update(tabela=tabela, ate=ate_dos_rios)
-        legendas["rios"] = legenda_dos_rios(rios.contagem(tabela), "Rios: a cota em 24 h", sobre_o_mapa=False)
-        resumo.append(f"rios: a cota de {inteiro_br(len(tabela))} fluviométricas da ANA nas 24 h até a última "
-                      f"leitura antes de {ate_dos_rios:%d/%m %H:%M}")
-        pontos = rios.pontos(tabela, "Variação 24 h")
-        escritas = pontos[tabela["Variação 24 h (cm)"].notna().to_numpy()]
-        escritas = escritas.assign(rotulo=escritas["rotulo"] + " cm")
-        return [camadas.fluviometricas(pontos, opacidade),
-                *camadas.rotulos_dos_valores(escritas, opacidade=opacidade, deslocamento=LADO_DOS_RIOS)]
-
-    # Os pontos de cada serviço desenhado, para a ficha do que for clicado. A janela da barra lateral
-    # vale também para eles, contada a partir de agora (ou da data e hora escolhidas) pela data da
-    # observação (pedido de 26/11/2026): um relato das 07:00 ficaria de fora da janela da chuva, que
-    # termina na última hora do INMET
-    pontos_dos_servicos: dict[str, pd.DataFrame] = {}
-    inicio_dos_pontos, _ = chuva_calc.janela(agora, rotulo)
-    desde_quando = (f"desde {inicio_dos_pontos:%d/%m %H:%M}" if tempo_real
-                    else f"de {inicio_dos_pontos:%d/%m %H:%M} a {agora:%d/%m %H:%M}")
-
-    def do_servico(servico: servicos.Servico, opacidade: float) -> list[pdk.Layer]:
-        todos, erro = pontos_do_servico(servico.chave)
-        if erro:
-            avisos.append(f"{servico.nome}: {erro}. O mapa sai sem eles; a página tenta de novo no próximo minuto.")
-            return []
-        pontos = servicos.desde(todos, inicio_dos_pontos, None if tempo_real else agora)
-        pontos_dos_servicos[servico.chave] = pontos
-        legendas[servico.chave] = servicos.legenda_dos_tipos(servico, nomes_dos_tipos(servico.chave))
-        resumo.append(f"{inteiro_br(len(pontos))} {servico.plural} observados {desde_quando} "
-                      f"({inteiro_br(len(todos))} no serviço)")
-        return [servicos.camada(servico, pontos, opacidade)] if not pontos.empty else []
-
-    construtores = {"limites": lambda opacidade: camadas.limites(*contornos_interativos(uf), opacidade=opacidade)}
-    construtores |= {servico.chave: (lambda opacidade, servico=servico: do_servico(servico, opacidade))
-                     for servico in servicos.SERVICOS}
-    if chuva is not None:
-        construtores |= {"chuva": da_chuva, "estacoes_chuva": das_estacoes, "risco_de_fogo": do_risco}
-        construtores |= {chave: (lambda opacidade, chave=chave: da_variavel(chave, opacidade))
-                         for chave in VARIAVEIS_DAS_CAMADAS}
-        construtores |= {da_lista: (lambda opacidade, chave=chave: das_estacoes_da_variavel(chave, opacidade))
-                         for da_lista, chave in ESTACOES_DAS_VARIAVEIS.items()}
-        construtores["valor_no_ponto"] = do_valor_no_ponto
-    if janela_raios is not None:
-        construtores |= {"densidade_raios": da_densidade, "raios_recentes": dos_raios_recentes}
-    if fonte.tem_ana():
-        construtores["rios"] = dos_rios
     # O imóvel do CAR vai por cima de todas as camadas, fora da lista, e o mapa abre nele
     do_imovel = camadas_do_imovel(imovel) if imovel is not None else []
     visao = visao_inicial(recorte) if imovel is None else visao_do_imovel(imovel, False)
-    deck = camadas.deck(camadas.montar(pilha, construtores) + do_imovel, pdk.ViewState(**visao),
-                        st.session_state.get("fundo_interativo", True))
+    deck = camadas.deck(feito.pecas + do_imovel, pdk.ViewState(**visao), st.session_state.get("fundo_interativo", True))
     # O que abre a ficha ao lado do mapa: os relatos e, com a camada dos rios, as estações dela
-    o_que_clicar = " ou ".join(texto for texto, tem in (("num ícone de ocorrência", pontos_dos_servicos),
-                                                        ("numa estação de rio", rios_no_mapa)) if tem)
+    o_que_clicar = " ou ".join(texto for texto, tem in (("num ícone de ocorrência", feito.pontos_dos_servicos),
+                                                        ("numa estação de rio", feito.rios_no_mapa)) if tem)
     with mapa_tela:
         st.html(CURSOR_DO_MAPA_DE_CAMADAS)
         evento = st.pydeck_chart(deck, key=chave_do_mapa("mapa_de_camadas", imovel=imovel),
                                  height=ALTURA_DO_MAPA_DE_CAMADAS, on_select="rerun", selection_mode="single-object")
-        if legendas:
+        if feito.legendas:
             # Uma ao lado da outra, na ordem do catálogo, e quebrando a linha quando não cabem
             st.html('<div style="display:flex;flex-wrap:wrap;column-gap:2.5rem;row-gap:0.5rem;'
-                    'align-items:flex-start">' + "".join(legendas[camada.chave] for camada in catalogo
-                                                         if camada.chave in legendas) + "</div>")
-        st.caption((("No mapa: " + "; ".join(reversed(resumo)) + ".") if resumo else "Nenhuma camada ligada.")
-                   + "".join(notas) + " **Passe o mouse** num ponto ou numa célula para ver o que ela tem"
+                    'align-items:flex-start">' + "".join(feito.legendas[camada.chave] for camada in catalogo
+                                                         if camada.chave in feito.legendas) + "</div>")
+        st.caption((("No mapa: " + "; ".join(reversed(feito.resumo)) + ".") if feito.resumo
+                    else "Nenhuma camada ligada.")
+                   + "".join(feito.notas) + " **Passe o mouse** num ponto ou numa célula para ver o que ela tem"
                    + ((f"; **clique {o_que_clicar}** para abrir a ficha.") if o_que_clicar else "."))
-        for aviso in avisos:
+        for aviso in feito.avisos:
             st.warning(aviso)
         if imovel is not None:
             quadro_do_imovel_nas_camadas(imovel, chuva, legenda_da_chuva, quando, uf)
@@ -7264,22 +7364,20 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         if clicado is not None:
             st.session_state["ponto_aberto"] = clicado
     with ficha_tela:
-        aberto = st.session_state.get("ponto_aberto")
-        if aberto and aberto[0] == "rios":
-            # A estação some da ficha com a camada desligada, como o relato
-            tabela = rios_no_mapa.get("tabela")
-            escolhido = tabela[tabela["Estação"] == aberto[1]] if tabela is not None else None
-            if escolhido is not None and not escolhido.empty:
-                ficha_do_rio(escolhido.iloc[0], rios_no_mapa["ate"], max(timedelta(days=DIAS_DA_FICHA_DO_RIO), duracao))
-                return
-        else:
-            pontos = pontos_dos_servicos.get(aberto[0]) if aberto else None
-            escolhido = pontos[pontos["objectid"] == aberto[1]] if pontos is not None else None
-            if escolhido is not None and not escolhido.empty:
-                ficha_do_ponto(servicos.por_chave(aberto[0]), escolhido.iloc[0], tuple(sorted(automaticas)))
-                return
-        if o_que_clicar:
+        if not ficha_das_camadas(st.session_state.get("ponto_aberto"), feito, duracao) and o_que_clicar:
             st.caption(f"**Clique {o_que_clicar}** no mapa para ver a ficha aqui.")
+    # Tocando, o quadro seguinte se monta agora, com este já na tela, e fica na Session State: no passo
+    # seguinte ele só se desenha. Montado na hora, um quadro mais pesado chegava atrasado e o seguinte,
+    # colado (de 1,0 a 3,1 s entre um e outro no ritmo de 2 s, 11/12/2026). O último, no tempo real, é o
+    # de agora mesmo e se monta na hora. Um erro aqui não apaga o quadro da tela: o seguinte se monta na
+    # hora, e aí o mostra
+    seguinte = quadros[quadros.index(quadro) + 1] if quadro != quadros[-1] else None
+    if tocando and seguinte is not None and not (seguinte == quadros[-1] and tempo_real_da_tela):
+        argumentos = (fim_da_tela, tempo_real_da_tela) if seguinte == quadros[-1] else (seguinte, False)
+        try:
+            st.session_state[QUADRO_SEGUINTE_DAS_CAMADAS] = (chave_do_quadro(*argumentos), montar_quadro(*argumentos))
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def pagina_camadas() -> None:

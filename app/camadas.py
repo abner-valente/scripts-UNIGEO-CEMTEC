@@ -8,10 +8,13 @@ mesmas dos Mapas, da Chuva e dos Raios: uma camada desenhada num lugar sai igual
 
 Sem tela: o que é Streamlit fica no explorador.
 """
+import hashlib
 import html
 import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -70,7 +73,9 @@ def imagem(uri: str | None, limites: list[float], id: str | None = None,
     return camada
 
 
-def municipios(contornos: dict, clicaveis: bool = False, opacidade: float | None = None) -> pdk.Layer:
+def municipios(contornos: dict | str, clicaveis: bool = False, opacidade: float | None = None) -> pdk.Layer:
+    # `contornos`: o GeoJSON, ou o endereço de um arquivo com ele (arquivo_estatico), que o navegador
+    # baixa uma vez
     # Clicáveis, eles levam um preenchimento quase transparente: é ele que responde ao mouse com o nome
     preenchimento = ({"filled": True, "get_fill_color": [255, 255, 255, 1], "pickable": True} if clicaveis
                      else {"filled": False})
@@ -78,14 +83,14 @@ def municipios(contornos: dict, clicaveis: bool = False, opacidade: float | None
                      line_width_min_pixels=0.6, **preenchimento, **_opacidade(opacidade))
 
 
-def contorno_do_estado(estado: dict, opacidade: float | None = None) -> list[pdk.Layer]:
+def contorno_do_estado(estado: dict | str, opacidade: float | None = None) -> list[pdk.Layer]:
     return [pdk.Layer("GeoJsonLayer", data=estado, id="estado_borda", stroked=True, filled=False,
                       get_line_color=BORDA_DO_ESTADO, line_width_min_pixels=3.5, **_opacidade(opacidade)),
             pdk.Layer("GeoJsonLayer", data=estado, id="estado", stroked=True, filled=False,
                       get_line_color=COR_DO_ESTADO, line_width_min_pixels=1.6, **_opacidade(opacidade))]
 
 
-def limites(estado: dict, contornos_dos_municipios: dict, clicaveis: bool = False,
+def limites(estado: dict | str, contornos_dos_municipios: dict | str, clicaveis: bool = False,
             opacidade: float | None = None) -> list[pdk.Layer]:
     return [municipios(contornos_dos_municipios, clicaveis, opacidade), *contorno_do_estado(estado, opacidade)]
 
@@ -105,12 +110,14 @@ def rotulos(dados: pd.DataFrame, coluna: str, posicao: list[str], deslocamento: 
 
 
 def rotulos_dos_valores(escritas: pd.DataFrame, posicao: list[str] | None = None, opacidade: float | None = None,
-                        deslocamento: list[int] | None = None, **extras) -> list[pdk.Layer]:
+                        deslocamento: list[int] | None = None, id: str | None = None, **extras) -> list[pdk.Layer]:
     # O número sobre cada estação (a coluna "rotulo" de interativo.pontos_de_valores); `deslocamento`
     # o põe em outro lado do ponto, em pixels (em cima, se não vier). Com a coluna
     # "maior_do_grupo" (a chuva), quem não é o maior do seu grupo de 15 km vem antes, por baixo, com o
     # número em metros: cresce ao aproximar o mapa. O CollisionFilterExtension do deck.gl, que
-    # esconderia os números que se encostam, apaga todos no Streamlit 1.64 (testado em 24/11/2026)
+    # esconderia os números que se encostam, apaga todos no Streamlit 1.64 (testado em 24/11/2026).
+    # Sem `id`, o pydeck sorteia um a cada vez: num mapa que se refaz (o play do Mapa de camadas), o
+    # deck.gl destrói e cria de novo a camada em vez de só trocar os números
     posicao = posicao or ["Longitude", "Latitude"]
     deslocamento = deslocamento or [0, -18]
     extras = {**_opacidade(opacidade), **extras}
@@ -119,9 +126,9 @@ def rotulos_dos_valores(escritas: pd.DataFrame, posicao: list[str] | None = None
         maior = escritas["maior_do_grupo"].astype(bool)
         pilha.append(rotulos(escritas[~maior], "rotulo", posicao, deslocamento, get_size=TAMANHO_DOS_ESCONDIDOS_M,
                              size_units="meters", size_min_pixels=0, size_max_pixels=ESTILO_DOS_ROTULOS["get_size"],
-                             **extras))
+                             **({"id": f"{id}_escondidos"} if id else {}), **extras))
         escritas = escritas[maior]
-    pilha.append(rotulos(escritas, "rotulo", posicao, deslocamento, **extras))
+    pilha.append(rotulos(escritas, "rotulo", posicao, deslocamento, **({"id": id} if id else {}), **extras))
     return pilha
 
 
@@ -203,14 +210,39 @@ def juntar_no_ponto(tabelas: list[pd.DataFrame]) -> pd.DataFrame:
     return base.assign(detalhe=detalhe).reset_index()[interativo.COLUNAS_DA_CAMADA]
 
 
-def flashes_por_tempo(pontos: pd.DataFrame, opacidade: float | None = None) -> list[pdk.Layer]:
+def flashes_por_tempo(pontos: pd.DataFrame, opacidade: float | None = None, com_balao: bool = True) -> list[pdk.Layer]:
     # Os flashes um a um (raios.pontos_por_idade), numa camada por cor (por faixa de tempo), com a cor
     # na camada e não em cada flash: os mapas dos raios vão inteiros ao navegador a cada minuto, e
     # assim pesam um terço a menos (6 mil flashes: de 1,6 para 1,0 MB). As faixas mais velhas primeiro,
-    # para as mais novas ficarem por cima
-    return [pdk.Layer("ScatterplotLayer", data=dela[[coluna for coluna in COLUNAS_DOS_FLASHES if coluna != "cor"]],
-                      id=f"flashes_{indice}", get_fill_color=list(cor), **ESTILO_DOS_FLASHES, **_opacidade(opacidade))
+    # para as mais novas ficarem por cima. Sem o balão (o play do Mapa de camadas, em que ninguém para
+    # o mouse num flash), só a posição vai: o texto do balão é quase todo o peso de cada flash
+    colunas = ([coluna for coluna in COLUNAS_DOS_FLASHES if coluna != "cor"] if com_balao
+               else ["longitude", "latitude"])
+    estilo = ESTILO_DOS_FLASHES if com_balao else {**ESTILO_DOS_FLASHES, "pickable": False}
+    return [pdk.Layer("ScatterplotLayer", data=dela[colunas], id=f"flashes_{indice}", get_fill_color=list(cor),
+                      **estilo, **_opacidade(opacidade))
             for indice, (cor, dela) in enumerate(pontos.groupby(pontos["cor"].map(tuple), sort=False))]
+
+
+def arquivo_estatico(dados: dict, pasta: Path, prefixo: str) -> str:
+    # O GeoJSON num arquivo da pasta servida pelo Streamlit (app/static, com server.enableStaticServing),
+    # e o endereço dele para o `data` de uma camada: o mapa leva só o endereço, o navegador baixa o
+    # arquivo uma vez e o deck.gl não refaz a camada enquanto o endereço for o mesmo. O nome leva um
+    # pedaço do hash do conteúdo, para um contorno novo não pegar o arquivo velho do cache do navegador;
+    # os de outro conteúdo com o mesmo prefixo saem. A escrita vai por um temporário, para nenhum
+    # navegador baixar um arquivo pela metade
+    texto = json.dumps(dados, separators=(",", ":"), default=json_tools.default_serialize)
+    nome = f"{prefixo}_{hashlib.sha1(texto.encode()).hexdigest()[:12]}.json"
+    caminho = pasta / nome
+    if not caminho.exists():
+        pasta.mkdir(parents=True, exist_ok=True)
+        temporario = pasta / f"{nome}.{os.getpid()}.tmp"
+        temporario.write_text(texto, encoding="utf-8")
+        temporario.replace(caminho)
+        for velho in pasta.glob(f"{prefixo}_*.json"):
+            if velho.name != nome:
+                velho.unlink(missing_ok=True)
+    return f"app/static/{nome}"
 
 
 class Deck(pdk.Deck):

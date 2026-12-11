@@ -188,6 +188,52 @@ def test_no_mapa_de_camadas_os_flashes_vao_numa_camada_por_cor_sem_a_cor_em_cada
     assert camadas.flashes_por_tempo(pontos.iloc[0:0]) == []
 
 
+def test_no_play_os_flashes_vao_sem_o_balao_e_nao_respondem_ao_mouse():
+    pontos = pd.DataFrame({"longitude": [-54.6, -54.5], "latitude": [-20.4] * 2, "cor": [[255, 242, 0, 255]] * 2,
+                           "titulo": ["Flash"] * 2, "detalhe": ["há 2 min", "há 1 min"]})
+
+    com_balao, = no_navegador(*camadas.flashes_por_tempo(pontos, 0.9))
+    sem_balao, = no_navegador(*camadas.flashes_por_tempo(pontos, 0.9, com_balao=False))
+
+    assert set(sem_balao["data"][0]) == {"longitude", "latitude"} and sem_balao["pickable"] is False
+    assert {"titulo", "detalhe"} <= set(com_balao["data"][0]) and com_balao["pickable"] is True
+    assert sem_balao["id"] == com_balao["id"] and sem_balao["getFillColor"] == com_balao["getFillColor"]
+
+
+def test_os_numeros_com_id_mantem_o_mesmo_id_de_um_mapa_para_o_outro():
+    # Sem id, o pydeck sorteia um a cada vez, e o deck.gl recria a camada a cada passo do play
+    escritas = pd.DataFrame({"Longitude": [-54.6, -54.62], "Latitude": [-20.4, -20.45], "rotulo": ["42,0", "0,6"],
+                             "maior_do_grupo": [True, False]})
+
+    escondidos, maiores = no_navegador(*camadas.rotulos_dos_valores(escritas, id="rotulos_chuva"))
+    sorteados = [camada["id"] for camada in no_navegador(*camadas.rotulos_dos_valores(escritas))]
+
+    assert (escondidos["id"], maiores["id"]) == ("rotulos_chuva_escondidos", "rotulos_chuva")
+    assert sorteados != [camada["id"] for camada in no_navegador(*camadas.rotulos_dos_valores(escritas))]
+
+
+def test_os_limites_podem_ir_pelo_endereco_de_um_arquivo():
+    pilha = no_navegador(*camadas.limites("app/static/estado.json", "app/static/municipios.json"))
+
+    assert [camada["data"] for camada in pilha] == ["app/static/municipios.json", "app/static/estado.json",
+                                                    "app/static/estado.json"]
+
+
+def test_o_arquivo_estatico_leva_o_hash_do_conteudo_e_tira_o_de_conteudo_velho(tmp_path):
+    estado = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": (-54.6, -20.4)}}]}
+
+    endereco = camadas.arquivo_estatico(estado, tmp_path / "static", "limites_ms_estado")
+    arquivo = tmp_path / "static" / endereco.removeprefix("app/static/")
+
+    assert endereco.startswith("app/static/limites_ms_estado_") and endereco.endswith(".json")
+    assert json.loads(arquivo.read_text(encoding="utf-8")) == json.loads(json.dumps(estado))
+    assert camadas.arquivo_estatico(estado, tmp_path / "static", "limites_ms_estado") == endereco
+    outro = camadas.arquivo_estatico({**estado, "features": []}, tmp_path / "static", "limites_ms_estado")
+    assert outro != endereco and not arquivo.exists()
+    assert [caminho.name for caminho in (tmp_path / "static").iterdir()] == [outro.removeprefix("app/static/")]
+
+
 def test_sem_o_mapa_de_fundo_nada_vem_da_internet():
     com_fundo = json.loads(camadas.deck([], VISAO, com_fundo=True).to_json())
     sem_fundo = json.loads(camadas.deck([], VISAO, com_fundo=False).to_json())
