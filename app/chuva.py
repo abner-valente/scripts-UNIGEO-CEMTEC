@@ -98,12 +98,14 @@ def cobre(leituras: pd.DataFrame, fim: datetime, rotulo: str, inicio_periodo: da
 # O MÉTODO: ONDE O DIA VIRA E ONDE A JANELA FECHA
 # =====================================================
 # Pedido da equipe, 07/12/2026: para a sociedade, as últimas horas no horário local; para a meteorologia
-# nacional e internacional, os acumulados no horário universal. Três métodos:
+# nacional e internacional, os acumulados no horário universal. Quatro métodos:
 # - o do estado (MS, em UTC-4): o dia de 00:00 a 24:00 local, e as janelas terminam em qualquer hora,
 #   contando para trás. É o de sempre;
 # - INMET: o dia de 12 a 12 UTC, com a data do fim (o de 07/12 vai das 12 UTC de 06/12 às 12 UTC de
 #   07/12), como a leitura das 12 UTC das estações convencionais;
-# - OMM: o dia de 00 a 24 UTC.
+# - OMM: o dia de 00 a 24 UTC;
+# - UTC (pedido de 14/12/2026): o dia da OMM, mas as janelas terminam em qualquer hora, como no do
+#   estado, com as horas em UTC.
 # No INMET e na OMM as janelas fecham em horários fixos, em UTC: as de 3, 6 e 12 h nos múltiplos delas
 # (00, 03, 06... UTC), e as de 24 h ou mais, o mensal e o do período, na virada do dia do método.
 # Cada método é um relógio: o do estado, o UTC ou, no INMET, o UTC adiantado 12 horas, em que o dia de
@@ -118,10 +120,17 @@ class Metodo:
     nome: str
     horas_do_utc: int | None   # o relógio do método, em horas a partir do UTC; None é o horário do estado
     regra: str = ""            # o dia do método, curto, para os textos
+    qualquer_hora: bool = False   # a janela termina em qualquer hora, como no do estado
+
+    @property
+    def em_utc(self) -> bool:
+        # O dia no relógio do método, e a hora na tela em UTC, com a do estado ao lado
+        return self.horas_do_utc is not None
 
     @property
     def fixo(self) -> bool:
-        return self.horas_do_utc is not None
+        # As janelas fecham em horários fixos, em UTC
+        return self.em_utc and not self.qualquer_hora
 
     def relogio(self, fuso):
         if self.horas_do_utc is None:
@@ -132,11 +141,14 @@ class Metodo:
 LOCAL = Metodo("Local", None)
 INMET = Metodo("INMET", 12, "12 a 12 UTC, com a data do fim")
 OMM = Metodo("OMM", 0, "00 a 24 UTC")
-METODOS = {metodo.nome: metodo for metodo in (LOCAL, INMET, OMM)}
+EM_UTC = Metodo("UTC", 0, "00 a 24 UTC", qualquer_hora=True)
+METODOS = {metodo.nome: metodo for metodo in (LOCAL, INMET, OMM, EM_UTC)}
+# Na previsão o método só diz onde o dia vira, e o do UTC seria o mesmo da OMM
+METODOS_DO_DIA = [metodo.nome for metodo in METODOS.values() if not metodo.qualquer_hora]
 
 
 def no_relogio(leituras: pd.DataFrame, metodo: Metodo, fuso) -> pd.DataFrame:
-    if not metodo.fixo or leituras.empty or "dt_local" not in leituras:
+    if not metodo.em_utc or leituras.empty or "dt_local" not in leituras:
         return leituras
     return leituras.assign(dt_local=leituras["dt_local"].dt.tz_convert(metodo.relogio(fuso)))
 
@@ -262,11 +274,11 @@ def lembranca_da_barra(comeco, fim, fins: list, rotulo: str, inicio_periodo=None
 
 
 def hora(instante, metodo: Metodo, fuso, uf: str, com_ano: bool = False) -> str:
-    # No horário do estado; no INMET e na OMM, em UTC com a do estado ao lado: "07/12 12 UTC (08:00 MS)",
+    # No horário do estado; nos métodos em UTC, em UTC com a do estado ao lado: "07/12 12 UTC (08:00 MS)",
     # e com a data quando ela muda: "08/12 00 UTC (07/12 20:00 MS)"
     data = "%d/%m/%Y" if com_ano else "%d/%m"
     local = pd.Timestamp(instante).tz_convert(fuso)
-    if not metodo.fixo:
+    if not metodo.em_utc:
         return local.strftime(f"{data} %H:%M")
     utc = pd.Timestamp(instante).tz_convert(UTC)
     no_estado = local.strftime("%H:%M" if local.date() == utc.date() else f"{data} %H:%M")
@@ -278,27 +290,29 @@ def janela_em_texto(comeco, fim, metodo: Metodo, fuso, uf: str, com_ano: bool = 
 
 
 def dia_em_texto(dia: date, metodo: Metodo, fuso, uf: str) -> str:
-    # Só a data no horário do estado; no INMET e na OMM, com o começo e o fim do dia
-    if not metodo.fixo:
+    # Só a data no horário do estado; nos métodos em UTC, com o começo e o fim do dia
+    if not metodo.em_utc:
         return f"{dia:%d/%m/%Y}"
     comeco = comeco_do_dia(dia, metodo, fuso)
     return f"{dia:%d/%m/%Y} · {metodo.nome}, de {janela_em_texto(comeco, comeco + pd.Timedelta(days=1), metodo, fuso, uf)}"
 
 
 def nota_dos_dias(metodo: Metodo) -> str:
-    return f" Dias no método {metodo.nome} ({metodo.regra})." if metodo.fixo else ""
+    return f" Dias no método {metodo.nome} ({metodo.regra})." if metodo.em_utc else ""
 
 
-# No subtítulo do boletim, que não cabe a hora do estado ao lado: no INMET e na OMM, só em UTC, com o método
+# No subtítulo do boletim, que não cabe a hora do estado ao lado: nos métodos em UTC, só em UTC, com o
+# método (no do UTC, o "UTC" já diz qual é)
 def janela_no_boletim(comeco, fim, metodo: Metodo) -> str:
     de, ate = (pd.Timestamp(instante).tz_convert(UTC) for instante in (comeco, fim))
-    return f"{de:%d/%m/%Y %H} a {ate:%d/%m/%Y %H} UTC ({metodo.nome})"
+    return f"{de:%d/%m/%Y %H} a {ate:%d/%m/%Y %H} UTC" + (f" ({metodo.nome})" if metodo.fixo else "")
 
 
 def dia_no_boletim(dia: date, metodo: Metodo, fuso) -> str:
     comeco = comeco_do_dia(dia, metodo, fuso)
     de, ate = comeco.tz_convert(UTC), (comeco + pd.Timedelta(days=1)).tz_convert(UTC)
-    return f"{dia:%d/%m/%Y} ({metodo.nome}: {de:%d/%m %H} a {ate:%d/%m %H} UTC)"
+    nome = f"{metodo.nome}: " if metodo.fixo else ""
+    return f"{dia:%d/%m/%Y} ({nome}{de:%d/%m %H} a {ate:%d/%m %H} UTC)"
 
 
 def cascata(leituras: pd.DataFrame, por_dia: bool, ultimas_horas: int = 24) -> pd.DataFrame:

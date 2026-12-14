@@ -90,6 +90,7 @@ def chuva_de_07_12() -> pd.DataFrame:
     (chuva.LOCAL, {"07/12": 10.0}),
     (chuva.INMET, {"07/12": 5.0, "08/12": 5.0}),   # até as 12 UTC fica no dia 07/12; depois, no 08/12
     (chuva.OMM, {"07/12": 8.0, "08/12": 2.0}),     # as 21:00 de MS já são 01 UTC de 08/12
+    (chuva.EM_UTC, {"07/12": 8.0, "08/12": 2.0}),  # o dia do UTC é o da OMM
 ])
 def test_a_chuva_de_cada_dia_segue_o_metodo(metodo, esperado):
     barras = chuva.cascata(chuva.no_relogio(chuva_de_07_12(), metodo, FUSO), por_dia=True)
@@ -190,6 +191,44 @@ def test_a_rede_sem_leitura_passa_pelo_relogio_sem_erro():
     vazia = pd.DataFrame(columns=["Estação", "dt_local", "CHUVA"])
 
     assert chuva.no_relogio(vazia, chuva.INMET, FUSO).empty
+
+
+# O método UTC (pedido de 14/12/2026): o dia da OMM, a janela terminando em qualquer hora, como no do
+# estado, e as horas na tela em UTC
+def test_no_utc_toda_hora_fecha_em_qualquer_janela():
+    horas = list(pd.date_range("2026-12-07 01:00", periods=24, freq="h", tz=FUSO))
+
+    for rotulo in ("3 h", "24 h", chuva.MENSAL, chuva.PERIODO):
+        assert chuva.fechamentos(horas, rotulo, chuva.EM_UTC, FUSO) == horas
+    assert chuva.EM_UTC.em_utc and not chuva.EM_UTC.fixo
+    assert chuva.OMM.fixo and not chuva.LOCAL.em_utc
+
+
+def test_no_utc_a_hora_na_tela_vai_em_utc_com_a_do_estado_ao_lado():
+    assert chuva.hora(instante("2026-12-08 09:00"), chuva.EM_UTC, FUSO, "MS") == "08/12 13 UTC (09:00 MS)"
+    assert chuva.dia_em_texto(date(2026, 12, 7), chuva.EM_UTC, FUSO, "MS") == (
+        "07/12/2026 · UTC, de 07/12 00 UTC (06/12 20:00 MS) a 08/12 00 UTC (07/12 20:00 MS)")
+
+
+def test_no_utc_o_boletim_nao_repete_o_nome_do_metodo():
+    assert chuva.janela_no_boletim(utc("2026-12-07 13:00"), utc("2026-12-08 13:00"), chuva.EM_UTC) == (
+        "07/12/2026 13 a 08/12/2026 13 UTC")
+    assert chuva.dia_no_boletim(date(2026, 12, 7), chuva.EM_UTC, FUSO) == "07/12/2026 (07/12 00 a 08/12 00 UTC)"
+
+
+def test_no_utc_o_mensal_e_o_periodo_comecam_as_00_utc_e_terminam_em_qualquer_hora():
+    fim = instante("2026-12-08 09:00").tz_convert(chuva.EM_UTC.relogio(FUSO))   # 13 UTC
+    inicio = chuva.comeco_do_dia(date(2026, 12, 7), chuva.EM_UTC, FUSO)
+
+    assert chuva.janela(fim, chuva.MENSAL)[0] == utc("2026-12-01 00:00")
+    assert chuva.janela(fim, chuva.PERIODO, inicio)[0] == utc("2026-12-07 00:00")
+    assert chuva.acumulado(chuva_de_07_12(), fim, chuva.PERIODO, inicio)["Bonito"] == pytest.approx(10.0)
+
+
+def test_a_previsao_fica_com_os_metodos_do_dia():
+    # Na previsão o método só diz onde o dia vira: o UTC seria a OMM repetida
+    assert chuva.METODOS_DO_DIA == ["Local", "INMET", "OMM"]
+    assert chuva.METODOS["UTC"] is chuva.EM_UTC
 
 
 # =====================================================

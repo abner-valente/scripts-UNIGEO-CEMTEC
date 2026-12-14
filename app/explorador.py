@@ -1155,17 +1155,17 @@ def carimbo_do_momento(modo: str, momento, intervalo: tuple) -> str:
 
 def carimbo_da_chuva(rotulo: str, comeco, ate, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> str:
     # O do período leva no nome do arquivo os dias que soma, como o "período inteiro" dos Mapas Boletim.
-    # No INMET e na OMM, `comeco` e `ate` vêm no relógio do método (os dias dele), e o nome leva o método
-    # e, nas outras janelas, a hora em UTC
-    sufixo = f"_{metodo.nome}" if metodo.fixo else ""
+    # No INMET, na OMM e no UTC, `comeco` e `ate` vêm no relógio do método (os dias dele), e o nome leva o
+    # método e, nas outras janelas, a hora em UTC (no do UTC, sem repetir o nome: "20261214_15UTC")
+    sufixo = f"_{metodo.nome}" if metodo.em_utc else ""
     if rotulo == chuva_calc.PERIODO:
         # O começo trazido para uma hora dentro do dia (no horário do estado) leva a hora também
         if comeco.hour != 0:
             return f"{comeco:%Y%m%d_%H}h_a_{ate:%Y%m%d_%H}h{sufixo}"
         return (f"{comeco:%Y%m%d}_a_{ate - timedelta(days=1):%Y%m%d}{sufixo}" if ate.hour == 0
                 else f"{comeco:%Y%m%d}_a_{ate:%Y%m%d_%H}h{sufixo}")
-    if metodo.fixo:
-        return f"{pd.Timestamp(ate).tz_convert(chuva_calc.UTC):%Y%m%d_%H}UTC{sufixo}"
+    if metodo.em_utc:
+        return f"{pd.Timestamp(ate).tz_convert(chuva_calc.UTC):%Y%m%d_%H}UTC{'' if metodo.qualquer_hora else sufixo}"
     return f"{ate:%Y%m%d_%H}h"
 
 
@@ -1537,12 +1537,12 @@ def diario_previsto(conjunto: str, modelo: str, rodada: datetime, _horaria: pd.D
 
 def subtitulo_previsto(mapa: previsao.MapaPrevisto, dia: date, hoje: date, metodo: chuva_calc.Metodo) -> str:
     texto = previsao.subtitulo(mapa, dia, hoje)
-    return f"{texto} · {metodo.nome} ({metodo.regra})" if metodo.fixo else texto
+    return f"{texto} · {metodo.nome} ({metodo.regra})" if metodo.em_utc else texto
 
 
 def carimbo_previsto(modelo: str, rodada: datetime, mapa: previsao.MapaPrevisto, dia: date, hoje: date,
                      metodo: chuva_calc.Metodo) -> str:
-    return previsao.carimbo(modelo, rodada, mapa, dia, hoje) + (f"_{metodo.nome}" if metodo.fixo else "")
+    return previsao.carimbo(modelo, rodada, mapa, dia, hoje) + (f"_{metodo.nome}" if metodo.em_utc else "")
 
 
 @st.cache_data(show_spinner=False, max_entries=12)
@@ -3182,7 +3182,8 @@ def barra_da_janela(onde, fins: list, rotulo: str, metodo: chuva_calc.Metodo, fu
              + " A barra vai até o último registro do INMET: com o período da barra lateral chegando a ontem, "
                "até o de hoje."
              + (f" No {metodo.nome}, só os horários em que a janela fecha, em UTC, com a hora de {uf} ao lado."
-                if metodo.fixo else ""))
+                if metodo.fixo
+                else f" No UTC, qualquer hora, em UTC, com a hora de {uf} ao lado." if metodo.em_utc else ""))
     st.session_state["janela_da_barra_chuva"] = chuva_calc.lembranca_da_barra(comeco, fim, fins, rotulo, inicio_m)
     return comeco, fim
 
@@ -3222,13 +3223,14 @@ def pagina_chuva() -> None:
         help=f"Onde o dia vira e onde a janela fecha. **{uf}**: o dia de 00:00 a 24:00 no horário do estado, e a "
              "janela termina em qualquer hora. **INMET**: o dia de 12 a 12 UTC, com a data do fim. **OMM**: o dia "
              "de 00 a 24 UTC. No INMET e na OMM, as janelas de 3, 6 e 12 h fecham nos múltiplos delas, em UTC, e "
-             "as de um dia ou mais, o mensal e o do período na virada do dia do método. Na hora a hora, não muda "
+             "as de um dia ou mais, o mensal e o do período na virada do dia do método. **UTC**: o dia da OMM, mas "
+             f"a janela termina em qualquer hora, como no {uf}, com as horas em UTC. Na hora a hora, não muda "
              "nada.")
     # Hora a hora, a hora é a mesma em qualquer método
     metodo = (chuva_calc.METODOS.get(nome_do_metodo or "", chuva_calc.LOCAL) if modo != "Hora a hora"
               else chuva_calc.LOCAL)
     # O período da barra lateral nos dias do método: no INMET, das 12 UTC da véspera do primeiro dia às
-    # 12 UTC do último; na OMM, das 00 UTC do primeiro às 24 UTC do último. O fim do último dia no
+    # 12 UTC do último; na OMM e no UTC, das 00 UTC do primeiro às 24 UTC do último. O fim do último dia no
     # estado é o teto
     inicio_m = chuva_calc.comeco_do_dia(intervalo[0], metodo, fuso)
     fim_m = min(fim_local, chuva_calc.comeco_do_dia(intervalo[1] + timedelta(days=1), metodo, fuso))
@@ -3314,7 +3316,7 @@ def pagina_chuva() -> None:
         serie_de, serie_ate = comeco, ate
         carimbo, nome_do_arquivo = carimbo_da_chuva(rotulo, comeco, ate_m, metodo), boletim.nome_da_chuva(rotulo)
         quando_no_arquivo = chuva_calc.janela_em_texto(comeco, ate, metodo, fuso, uf, com_ano=True)
-        subtitulo = (chuva_calc.janela_no_boletim(comeco, ate, metodo) if metodo.fixo
+        subtitulo = (chuva_calc.janela_no_boletim(comeco, ate, metodo) if metodo.em_utc
                      else periodo_painel.descrever_janela(comeco, ate))
     else:
         # Hora a hora e por dia respeitam o período escolhido, como as outras páginas. Por dia, os dias
@@ -3341,14 +3343,14 @@ def pagina_chuva() -> None:
             variaveis.por_estacao(produto, variaveis.recorte(dados, tipo, momento))
             for dados in (do_periodo, apoio_periodo, redes_periodo))
         horas = 1.0 if tipo == variaveis.HORA else 24.0
-        quando = chuva_calc.dia_em_texto(momento.date(), metodo, fuso, uf) if metodo.fixo else formatar(momento)
+        quando = chuva_calc.dia_em_texto(momento.date(), metodo, fuso, uf) if metodo.em_utc else formatar(momento)
         legenda = "Chuva na hora" if tipo == variaveis.HORA else "Chuva do dia"
         serie_de, serie_ate = inicio_m, chuva_calc.ate_o_ultimo_registro(fim_m, leituras, das_redes)
-        carimbo = carimbo_do_momento(tipo, momento, intervalo) + (f"_{metodo.nome}" if metodo.fixo else "")
+        carimbo = carimbo_do_momento(tipo, momento, intervalo) + (f"_{metodo.nome}" if metodo.em_utc else "")
         nome_do_arquivo = produto.nome
-        quando_no_arquivo = (quando if metodo.fixo else f"{momento:%d/%m/%Y}" if tipo == variaveis.DIA
+        quando_no_arquivo = (quando if metodo.em_utc else f"{momento:%d/%m/%Y}" if tipo == variaveis.DIA
                              else f"{momento:%d/%m/%Y %H:%M}")
-        subtitulo = (chuva_calc.dia_no_boletim(momento.date(), metodo, fuso) if metodo.fixo
+        subtitulo = (chuva_calc.dia_no_boletim(momento.date(), metodo, fuso) if metodo.em_utc
                      else boletim.subtitulo(tipo, momento, periodo_painel))
         ate = None
         pela_regra, automaticas, com_a_regra = {}, {}, False
@@ -3441,7 +3443,7 @@ def cascata_do_estado(leituras: pd.DataFrame, estacoes: pd.DataFrame, desde, ate
     st.caption(f"**Soma das {len(estacoes)} estações** em cada passo, empilhada no que já tinha caído. É o ritmo da "
                "chuva no período, e **não** quanto choveu num lugar: milímetros de estações diferentes somados não "
                "descrevem ponto nenhum do mapa. " +
-               (f"Um dia por barra{f', no método {metodo.nome}' if metodo.fixo else ''}, de {desde:%d/%m} até "
+               (f"Um dia por barra{f', no método {metodo.nome}' if metodo.em_utc else ''}, de {desde:%d/%m} até "
                 f"{quando}." if por_dia else f"As últimas 24 horas até {quando}."))
 
 
@@ -3500,7 +3502,7 @@ def cascata_das_escolhidas(estacoes: pd.DataFrame, leituras: pd.DataFrame, de, a
                                                  altura=240), width="stretch")
     st.caption("Cada barra é a chuva daquele passo, empilhada no que já tinha caído; a barra escura no fim é o "
                "total. O rótulo só vai onde choveu — num período seco seriam dezenas de zeros cobrindo o desenho. " +
-               (f"Um dia por barra{f', no método {metodo.nome}' if metodo.fixo else ''}." if por_dia
+               (f"Um dia por barra{f', no método {metodo.nome}' if metodo.em_utc else ''}." if por_dia
                 else "As últimas 24 horas do período — uma semana daria 168 barras.")
                + (f" Dados: {mapas.credito(nomes)}." if any(mapas.rede(nome) != "INMET" for nome in nomes) else ""))
 
@@ -4844,7 +4846,7 @@ def previsao_da_estacao(estacoes: pd.DataFrame, nome: str, modelos: list[str],
     horaria = pd.concat([tabela[tabela["ponto"] == codigo] for tabela in tabelas], ignore_index=True)
     rodadas = " · ".join(f"{openmeteo.NOMES[modelo]} {rodada:%d/%m %H} UTC" for modelo, rodada
                          in horaria.groupby("modelo")["rodada_utc"].first().items())
-    dia = (f"No método {metodo.nome}, o dia vai de {metodo.regra}" if metodo.fixo
+    dia = (f"No método {metodo.nome}, o dia vai de {metodo.regra}" if metodo.em_utc
            else "O dia vai da 01:00 à 00:00 do dia seguinte, como no observado")
     st.caption(f"**Rodadas:** {rodadas}. Cada modelo é buscado de novo quando sai uma rodada dele, de 6 em 6 "
                f"horas. {dia}; no modo por dia entram só os dias inteiros. {CREDITO_DA_PREVISAO}")
@@ -4990,7 +4992,7 @@ def pagina_chuva_prevista() -> None:
         help="Acumulado soma a chuva de hoje até o dia escolhido; por dia, a de cada dia; hora a hora, a de cada "
              "hora.") or MODOS_DA_CHUVA[0]
     nome_do_metodo = metodo_tela.segmented_control(
-        "Método", list(chuva_calc.METODOS), default=chuva_calc.LOCAL.nome, key="metodo_chuva_prevista",
+        "Método", chuva_calc.METODOS_DO_DIA, default=chuva_calc.LOCAL.nome, key="metodo_chuva_prevista",
         format_func=lambda nome: previsao.UF if nome == chuva_calc.LOCAL.nome else nome,
         disabled=rotulo_modo == "Hora a hora",
         help=f"Onde o dia vira. **{previsao.UF}**: de 00:00 a 24:00 no horário do estado. **INMET**: de 12 a 12 UTC, "
