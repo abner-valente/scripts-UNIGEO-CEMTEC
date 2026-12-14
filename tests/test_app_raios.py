@@ -73,6 +73,14 @@ def test_onde_a_linha_do_tempo_fica_quando_as_paradas_mudam():
     assert raios.parada_da_linha_do_tempo(comecos, hora("13:00"), pelo_fim=False) == hora("16:00")
 
 
+def test_o_play_volta_ao_comeco_depois_do_ultimo_quadro():
+    hora = lambda texto: pd.Timestamp(f"2026-12-14 {texto}", tz="UTC")
+    paradas = [hora("13:00"), hora("14:00"), hora("15:00")]
+    assert raios.parada_seguinte(paradas, hora("13:00")) == hora("14:00")
+    assert raios.parada_seguinte(paradas, hora("15:00")) == hora("13:00")
+    assert raios.parada_seguinte(paradas[:1], hora("13:00")) == hora("13:00")
+
+
 def test_as_horas_do_grafico_do_agora():
     horas = raios.horas_do_grafico(pd.Timestamp("2026-11-18 17:22", tz="UTC"))
     assert len(horas) == 25 and horas[0] == pd.Timestamp("2026-11-17 18:00", tz="UTC")

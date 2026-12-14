@@ -5620,7 +5620,7 @@ def quadro_do_agora(uf: str, recorte: config.Recorte, alcance: str, navegavel: b
     inicio = fim - timedelta(minutes=minutos)
     ao_vivo = escolhida == paradas[-1]
     rodape = (f"A linha do tempo vai {raios.HORAS_DO_AGORA} h para trás e, no fim, acompanha o tempo real (atualiza "
-              f"sozinha a cada minuto); o ▶ toca de {passo} em {passo}." if navegavel else
+              f"sozinha a cada minuto); o ▶ toca de {passo} em {passo}, em looping, até você pausar." if navegavel else
               f"Arraste a linha do tempo para ver as {raios.HORAS_DO_AGORA} h; no fim, ela acompanha o tempo real "
               "(atualiza sozinha a cada minuto).")
     if alcance == ALCANCES_DO_AGORA[0]:
@@ -6069,20 +6069,16 @@ def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str
         estado[play.mostrado] = paradas[0]
         estado[play.no_fim] = True
         return paradas[0]
-    # O quadro que veio sozinho, e não de um clique no play ou na linha do tempo, anda um passo; no
-    # fim, o play para
+    # O quadro que veio sozinho, e não de um clique no play ou na linha do tempo, anda um passo; depois
+    # do último, volta ao primeiro: o play só para no botão (pedido de 14/12/2026)
     sozinho = not estado.get(play.botao) and estado[play.quando] == estado.get(play.mostrado)
     if tocando and sozinho:
-        seguinte = paradas.index(estado[play.quando]) + 1
-        if seguinte < len(paradas):
-            estado[play.quando] = paradas[seguinte]
-        else:
-            estado[play.tocando] = False
-            st.rerun()
+        estado[play.quando] = raios.parada_seguinte(paradas, estado[play.quando])
     if com_play:
         botao, deslizante, de_quanto, velocidade = st.columns([1, 10, 2.5, 2.5], vertical_alignment="bottom")
         if botao.button("", icon=":material/pause:" if tocando else ":material/play_arrow:", key=play.botao,
-                        help="Pausar" if tocando else "Tocar, um passo atrás do outro (do começo, se estiver no fim)"):
+                        help="Pausar" if tocando else "Tocar em looping: depois do último quadro, volta ao primeiro, "
+                                                      "até você pausar (do começo, se estiver no fim)"):
             if not tocando and estado[play.quando] == paradas[-1]:
                 estado[play.quando] = paradas[0]
             estado[play.tocando] = not tocando
@@ -6153,7 +6149,8 @@ def quadro_dos_pontos(uf: str, recorte: config.Recorte, paradas: list, passo: st
                + (f". Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)}, ficam os {inteiro_br(raios.LIMITE_DE_PONTOS)} "
                   "mais novos" if sobra else "")
                + (". A hora ainda está chegando" if chegando else "")
-               + f". **Passe o mouse** num flash para ver a hora; o ▶ toca de {passo} em {passo}.")
+               + f". **Passe o mouse** num flash para ver a hora; o ▶ toca de {passo} em {passo}, em looping, até "
+                 "você pausar.")
 
 
 def _dias_br(dias) -> str:
@@ -7380,9 +7377,9 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     # seguinte ele só se desenha. Montado na hora, um quadro mais pesado chegava atrasado e o seguinte,
     # colado (de 1,0 a 3,1 s entre um e outro no ritmo de 2 s, 11/12/2026). O último, no tempo real, é o
     # de agora mesmo e se monta na hora. Um erro aqui não apaga o quadro da tela: o seguinte se monta na
-    # hora, e aí o mostra
-    seguinte = quadros[quadros.index(quadro) + 1] if quadro != quadros[-1] else None
-    if tocando and seguinte is not None and not (seguinte == quadros[-1] and tempo_real_da_tela):
+    # hora, e aí o mostra. Depois do último vem o primeiro (o play em looping), montado de antemão também
+    seguinte = raios.parada_seguinte(quadros, quadro)
+    if tocando and not (seguinte == quadros[-1] and tempo_real_da_tela):
         argumentos = (fim_da_tela, tempo_real_da_tela) if seguinte == quadros[-1] else (seguinte, False)
         try:
             st.session_state[QUADRO_SEGUINTE_DAS_CAMADAS] = (chave_do_quadro(*argumentos), montar_quadro(*argumentos))
@@ -7396,7 +7393,7 @@ def pagina_camadas() -> None:
     st.caption(f"Os produtos do painel como camadas de um SIG, em {config.NOME_UF}: ligue e desligue no botão "
                "**Camadas**, acima do mapa. Ele se atualiza sozinho a cada minuto; com uma data e hora escolhidas, "
                "mostra a janela até elas. Na linha do tempo, logo acima do mapa, ele volta até 30 dias: cada quadro "
-               "mostra a janela de tempo inteira até ele, e o ▶ anda de passo em passo."
+               "mostra a janela de tempo inteira até ele, e o ▶ anda de passo em passo, em looping, até você pausar."
                + ("" if com_raios else " Os raios e os rios só vêm do banco: lendo das APIs, as camadas deles não "
                                        "aparecem."))
     # A mesma gaveta das outras páginas (pedido de 26/11/2026), com uma lista por grandeza das camadas:

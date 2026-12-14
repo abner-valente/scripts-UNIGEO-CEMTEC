@@ -275,6 +275,12 @@ def parada_da_linha_do_tempo(paradas: list, atual, pelo_fim: bool, no_fim: bool 
     return antes[-1] if antes else paradas[-1]
 
 
+def parada_seguinte(paradas: list, atual) -> pd.Timestamp:
+    # Um passo do play: a parada depois de `atual` e, depois da última, a primeira. O play fica em
+    # looping e só para no botão (pedido de 14/12/2026)
+    return paradas[(paradas.index(atual) + 1) % len(paradas)]
+
+
 def aneis(centro: tuple[float, float] = config.CENTRO_DOS_RAIOS,
           distancias: tuple[int, ...] = config.ANEIS_DOS_RAIOS_KM) -> pd.DataFrame:
     # Os anéis de distância em volta do centro: o caminho de cada um e onde vai o rótulo (no sul dele,
