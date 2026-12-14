@@ -2063,12 +2063,18 @@ def escala_no_mapa(chave: str, conteudo: str) -> None:
 NA_TELA_CHEIA = ("[class*='st-key-tela_cheia_']:has([data-testid='stFullScreenFrame'] "
                  "button[aria-label='Close fullscreen'])")
 ACIMA_DA_TELA_CHEIA = 1000060
+# Uma caixa por cima do mapa em tela cheia, com o fundo do tema: o inverso da cor das letras (claras no
+# tema escuro, escuras no claro), quase opaco. Num navegador sem essa conta de cores, o fundo do escuro
+CAIXA_NA_TELA_CHEIA = (f"z-index: {ACIMA_DA_TELA_CHEIA}; padding: 8px 12px; border-radius: 8px; "
+                       "background: rgba(14, 17, 23, 0.85); "
+                       "background: rgb(from currentColor calc(255 - r) calc(255 - g) calc(255 - b) / 0.85)")
+LINHA_NA_TELA_CHEIA = ("position: fixed; top: 12px; left: 16px; right: 72px; width: auto !important; "
+                       + CAIXA_NA_TELA_CHEIA)
 ESTILO_DA_TELA_CHEIA = f"""<style>
-{NA_TELA_CHEIA} [class*='st-key-linha_do_tempo_'] {{
-    position: fixed; top: 12px; left: 16px; right: 72px; width: auto !important; z-index: {ACIMA_DA_TELA_CHEIA};
-    padding: 8px 12px; border-radius: 8px; background: rgba(14, 17, 23, 0.85)}}
+{NA_TELA_CHEIA} [class*='st-key-linha_do_tempo_'] {{{LINHA_NA_TELA_CHEIA}}}
 {NA_TELA_CHEIA} [class*='st-key-escala_'] {{z-index: {ACIMA_DA_TELA_CHEIA}}}
-{NA_TELA_CHEIA} [class*='st-key-escala_'] [data-testid='stElementContainer'] {{position: fixed; right: 16px; bottom: 48px}}
+{NA_TELA_CHEIA} [class*='st-key-escala_'] [data-testid='stElementContainer'] {{
+    position: fixed; right: 16px; bottom: 48px}}
 </style>"""
 
 
@@ -6937,6 +6943,17 @@ CURSOR_DO_MAPA_DE_CAMADAS = """<style>
 [class*="st-key-mapa_de_camadas"] canvas { cursor: default !important; }
 [class*="st-key-mapa_de_camadas"] canvas:active { cursor: grabbing !important; }
 </style>"""
+# A tela cheia do Mapa de camadas (pedido de 14/12/2026), como a dos Raios (veja ESTILO_DA_TELA_CHEIA):
+# com o mapa em tela cheia, a linha do tempo vai para o alto e as legendas, para o canto de baixo à
+# esquerda, rolando se não couberem. O sinal é o botão de sair da tela cheia dentro do próprio mapa: a
+# de um gráfico ou de uma foto da ficha, ao lado, não traz nada junto
+CAMADAS_NA_TELA_CHEIA = "body:has([class*='st-key-mapa_de_camadas'] button[aria-label='Close fullscreen'])"
+ESTILO_DA_TELA_CHEIA_DAS_CAMADAS = f"""<style>
+{CAMADAS_NA_TELA_CHEIA} .st-key-linha_do_tempo_camadas {{{LINHA_NA_TELA_CHEIA}}}
+{CAMADAS_NA_TELA_CHEIA} .st-key-legendas_das_camadas {{
+    position: fixed; left: 16px; bottom: 40px; width: auto !important; max-width: 70vw; max-height: 45vh;
+    overflow-y: auto; {CAIXA_NA_TELA_CHEIA}}}
+</style>"""
 
 
 def mascara_de_hoje(hoje: pd.Timestamp) -> str:
@@ -7053,8 +7070,9 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     fim_da_linha = fim_da_tela.floor("min")
     quadros = camadas.quadros_da_linha_do_tempo(fim_da_linha, PLAY_DAS_CAMADAS.passos[passo] // 60)
     duracao = timedelta(hours=chuva_calc.horas_da_janela(fim_da_linha, rotulo))
-    quadro = linha_do_tempo_com_play(quadros, passo, tocando, ritmo, PLAY_DAS_CAMADAS,
-                                     rotulo=lambda fim: f"{fim - duracao:%d/%m %H:%M} a {fim:%d/%m %H:%M}")
+    with st.container(key="linha_do_tempo_camadas"):
+        quadro = linha_do_tempo_com_play(quadros, passo, tocando, ritmo, PLAY_DAS_CAMADAS,
+                                         rotulo=lambda fim: f"{fim - duracao:%d/%m %H:%M} a {fim:%d/%m %H:%M}")
     agora, tempo_real = (fim_da_tela, tempo_real_da_tela) if quadro == quadros[-1] else (quadro, False)
     mapa_tela, ficha_tela = st.columns(PROPORCAO_DO_MAPA_DE_CAMADAS)
     pilha = camadas.empilhadas(ligadas, catalogo)
@@ -7376,14 +7394,15 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     o_que_clicar = " ou ".join(texto for texto, tem in (("num ícone de ocorrência", feito.pontos_dos_servicos),
                                                         ("numa estação de rio", feito.rios_no_mapa)) if tem)
     with mapa_tela:
-        st.html(CURSOR_DO_MAPA_DE_CAMADAS)
+        st.html(CURSOR_DO_MAPA_DE_CAMADAS + ESTILO_DA_TELA_CHEIA_DAS_CAMADAS)
         evento = st.pydeck_chart(deck, key=chave_do_mapa("mapa_de_camadas", imovel=imovel),
                                  height=ALTURA_DO_MAPA_DE_CAMADAS, on_select="rerun", selection_mode="single-object")
         if feito.legendas:
             # Uma ao lado da outra, na ordem do catálogo, e quebrando a linha quando não cabem
-            st.html('<div style="display:flex;flex-wrap:wrap;column-gap:2.5rem;row-gap:0.5rem;'
-                    'align-items:flex-start">' + "".join(feito.legendas[camada.chave] for camada in catalogo
-                                                         if camada.chave in feito.legendas) + "</div>")
+            st.container(key="legendas_das_camadas").html(
+                '<div style="display:flex;flex-wrap:wrap;column-gap:2.5rem;row-gap:0.5rem;align-items:flex-start">'
+                + "".join(feito.legendas[camada.chave] for camada in catalogo if camada.chave in feito.legendas)
+                + "</div>")
         st.caption((("No mapa: " + "; ".join(reversed(feito.resumo)) + ".") if feito.resumo
                     else "Nenhuma camada ligada.")
                    + "".join(feito.notas) + " **Passe o mouse** num ponto ou numa célula para ver o que ela tem"
