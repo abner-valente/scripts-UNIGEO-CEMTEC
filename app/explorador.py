@@ -2041,7 +2041,8 @@ def escala_no_mapa(chave: str, conteudo: str) -> None:
     # A escala no canto de baixo à direita do mapa interativo, por cima dele e acima dos créditos do
     # mapa de fundo. É um bloco de altura zero logo depois do mapa, com o conteúdo puxado para cima
     # (medido no Streamlit 1.64: o pé da escala fica uns 48 px acima do pé do mapa); não recebe o
-    # mouse, para o mapa continuar respondendo embaixo. Na tela cheia do mapa ela não aparece
+    # mouse, para o mapa continuar respondendo embaixo. Na tela cheia do mapa, só aparece num bloco
+    # tela_cheia_* (veja ESTILO_DA_TELA_CHEIA)
     with st.container(key=chave):
         st.markdown(
             f"<style>.st-key-{chave} {{position: relative; height: 0; margin-bottom: -1rem; z-index: 3}}"
@@ -2049,6 +2050,26 @@ def escala_no_mapa(chave: str, conteudo: str) -> None:
             f"bottom: calc(1rem + 64px); width: auto !important; pointer-events: none}}</style>"
             f"<div style='background: rgba(14, 17, 23, 0.72); border-radius: 6px; padding: 6px 8px'>"
             f"{conteudo}</div>", unsafe_allow_html=True)
+
+
+# A tela cheia dos mapas dos Raios (pedido de 14/12/2026). O botão de tela cheia do Streamlit não usa a
+# do navegador: só prende o mapa por cima da página (position: fixed e z-index 1000050, medidos no
+# Streamlit 1.64), e o resto fica atrás dele. Num bloco tela_cheia_*, com o mapa dele em tela cheia, a
+# linha do tempo (o bloco linha_do_tempo_*) vai para o alto do mapa e a escala (escala_no_mapa), para
+# o canto de baixo, acima dos créditos do mapa de fundo; fora da tela cheia, nada muda. O Streamlit não
+# marca o elemento em tela cheia: o sinal é o botão de sair dela, que só existe aí. Se um Streamlit
+# novo o mudar, a linha do tempo e a escala só deixam de aparecer na tela cheia. Num bloco desses, só
+# o mapa pode ter tela cheia: a de uma tabela ou de uma imagem traria a linha do tempo junto
+NA_TELA_CHEIA = ("[class*='st-key-tela_cheia_']:has([data-testid='stFullScreenFrame'] "
+                 "button[aria-label='Close fullscreen'])")
+ACIMA_DA_TELA_CHEIA = 1000060
+ESTILO_DA_TELA_CHEIA = f"""<style>
+{NA_TELA_CHEIA} [class*='st-key-linha_do_tempo_'] {{
+    position: fixed; top: 12px; left: 16px; right: 72px; width: auto !important; z-index: {ACIMA_DA_TELA_CHEIA};
+    padding: 8px 12px; border-radius: 8px; background: rgba(14, 17, 23, 0.85)}}
+{NA_TELA_CHEIA} [class*='st-key-escala_'] {{z-index: {ACIMA_DA_TELA_CHEIA}}}
+{NA_TELA_CHEIA} [class*='st-key-escala_'] [data-testid='stElementContainer'] {{position: fixed; right: 16px; bottom: 48px}}
+</style>"""
 
 
 def barra_no_mapa(chave: str, paleta: str, niveis: tuple, unidade: str) -> None:
@@ -5598,7 +5619,9 @@ def raios_agora(uf: str, recorte: config.Recorte) -> None:
     tocando = bool(st.session_state.get(PLAY_DO_AGORA.tocando))
     quadro = st.fragment(quadro_do_agora,
                          run_every=PLAY_DO_AGORA.ritmos[passo][ritmo] if tocando else ATUALIZACAO_DOS_RAIOS)
-    quadro(uf, recorte, alcance, navegavel, passo, tocando, ritmo, com_aneis, com_municipios)
+    # O boletim fica fora da tela cheia dos Raios: a do PNG traria a linha do tempo junto
+    with st.container(key="tela_cheia_raios_agora" if navegavel else None):
+        quadro(uf, recorte, alcance, navegavel, passo, tocando, ritmo, com_aneis, com_municipios)
     grafico_do_agora(uf, recorte)
 
 
@@ -5615,7 +5638,8 @@ def quadro_do_agora(uf: str, recorte: config.Recorte, alcance: str, navegavel: b
         return
     minutos = PLAY_DO_AGORA.passos[passo]
     paradas = [quadro.tz_convert(recorte.fuso) for quadro in raios.quadros_do_agora(raios.fim_do_agora(ultimo), minutos)]
-    escolhida = linha_do_tempo_com_play(paradas, passo, tocando, ritmo, PLAY_DO_AGORA, com_play=navegavel)
+    with st.container(key="linha_do_tempo_raios_agora"):
+        escolhida = linha_do_tempo_com_play(paradas, passo, tocando, ritmo, PLAY_DO_AGORA, com_play=navegavel)
     fim = escolhida.tz_convert("UTC").to_pydatetime()
     inicio = fim - timedelta(minutes=minutos)
     ao_vivo = escolhida == paradas[-1]
@@ -5837,9 +5861,13 @@ def raios_por_municipio(uf: str, inicio: datetime, fim: datetime, quando: str, s
         st.info(f"A conta por município sai dos flashes um a um, e os de {_dias_br(sem_pontos)} não estão no banco: "
                 "esses dias ficam de fora. Buscados de novo na NOAA (o botão logo acima), eles entram.")
     if navegavel:
-        st.pydeck_chart(mapa_navegavel_dos_municipios(uf, tabela), key="mapa_raios_municipios", height=ALTURA_MAPA)
-        escala_no_mapa("escala_raios_municipios", camadas.legenda(raios.legenda_dos_municipios(tabela["Flashes"]),
-                                                                  raios.UNIDADE_MUNICIPIO, sobre_o_mapa=True))
+        # A tela cheia só com o mapa: o ranking, que também tem a dele, fica fora do bloco
+        with st.container(key="tela_cheia_raios_municipios"):
+            st.pydeck_chart(mapa_navegavel_dos_municipios(uf, tabela), key="mapa_raios_municipios",
+                            height=ALTURA_MAPA)
+            escala_no_mapa("escala_raios_municipios",
+                           camadas.legenda(raios.legenda_dos_municipios(tabela["Flashes"]), raios.UNIDADE_MUNICIPIO,
+                                           sobre_o_mapa=True))
         st.caption(f"{quando}: quantos flashes caíram em cada município de {uf}, contados um a um ({inteiro_br(total)} "
                    "ao todo). **Passe o mouse** num município para ver a posição dele no ranking e os flashes por km².")
     else:
@@ -5967,9 +5995,12 @@ def periodo_de_raios(uf: str, recorte: config.Recorte) -> None:
         return
     if mapa == MAPAS_DO_PERIODO[1]:
         camada = camadas.quadradinhos(raios.celulas_do_mapa(por_celula), "celulas")
-        st.pydeck_chart(mapa_dos_raios(uf, [camada], por_cima=False), key="mapa_raios_densidade", height=ALTURA_MAPA)
-        classes = list(zip(raios.CORES_DENSIDADE, raios.rotulos_das_classes()))[::-1]
-        escala_no_mapa("escala_raios_densidade", camadas.legenda(classes, raios.UNIDADE_DENSIDADE, sobre_o_mapa=True))
+        with st.container(key="tela_cheia_raios_densidade"):
+            st.pydeck_chart(mapa_dos_raios(uf, [camada], por_cima=False), key="mapa_raios_densidade",
+                            height=ALTURA_MAPA)
+            classes = list(zip(raios.CORES_DENSIDADE, raios.rotulos_das_classes()))[::-1]
+            escala_no_mapa("escala_raios_densidade",
+                           camadas.legenda(classes, raios.UNIDADE_DENSIDADE, sobre_o_mapa=True))
         st.caption(f"{quando}: os flashes por km² em cada célula de 0,1° (~10 km), de {uf} e de até ~1° em volta; a "
                    "célula sem flash fica sem cor. **Passe o mouse** numa célula para ver quantos flashes ela teve.")
     else:
@@ -6048,7 +6079,8 @@ def pontos_do_periodo(uf: str, recorte: config.Recorte, inicio: datetime, fim: d
     tocando = bool(st.session_state.get(PLAY_DOS_PONTOS.tocando)) and len(paradas) > 1
     ritmo = st.session_state.get(PLAY_DOS_PONTOS.ritmo) or "Normal"
     quadro = st.fragment(quadro_dos_pontos, run_every=PLAY_DOS_PONTOS.ritmos[passo][ritmo] if tocando else None)
-    quadro(uf, recorte, paradas, passo, cobertura, agora, tocando, ritmo)
+    with st.container(key="tela_cheia_raios_pontos"):
+        quadro(uf, recorte, paradas, passo, cobertura, agora, tocando, ritmo)
 
 
 def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str, play: Play,
@@ -6108,7 +6140,8 @@ def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str
 
 def quadro_dos_pontos(uf: str, recorte: config.Recorte, paradas: list, passo: str, cobertura: pd.DataFrame,
                       agora: datetime, tocando: bool, ritmo: str) -> None:
-    comeco = linha_do_tempo_com_play(paradas, passo, tocando, ritmo, PLAY_DOS_PONTOS)
+    with st.container(key="linha_do_tempo_raios_pontos"):
+        comeco = linha_do_tempo_com_play(paradas, passo, tocando, ritmo, PLAY_DOS_PONTOS)
     minutos = PASSOS_DO_PLAY[passo]
     inicio_da_hora = comeco.floor("h")
     hora = (inicio_da_hora + pd.Timedelta(hours=1)).tz_convert("UTC")
@@ -6288,6 +6321,7 @@ def vigia_dos_pedidos_de_raios() -> None:
 
 def pagina_raios() -> None:
     st.title("Raios (GOES-19)")
+    st.html(ESTILO_DA_TELA_CHEIA)
     # Só MS (pedido de 04/12/2026): sem o estado na barra lateral, e o período fica dentro do Período
     uf, recorte = config.UF, config.recorte_de(config.UF)
     with st.sidebar:
