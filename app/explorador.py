@@ -6946,14 +6946,18 @@ CURSOR_DO_MAPA_DE_CAMADAS = """<style>
 </style>"""
 # A tela cheia do Mapa de camadas (pedido de 14/12/2026), como a dos Raios (veja ESTILO_DA_TELA_CHEIA):
 # com o mapa em tela cheia, a linha do tempo vai para o alto e as legendas, para o canto de baixo à
-# esquerda, rolando se não couberem. O sinal é o botão de sair da tela cheia dentro do próprio mapa: a
-# de um gráfico ou de uma foto da ficha, ao lado, não traz nada junto
+# esquerda. O sinal é o botão de sair da tela cheia dentro do próprio mapa: a de um gráfico ou de uma
+# foto da ficha, ao lado, não traz nada junto. O expansor das legendas perde a borda, que a caixa já faz
+# o papel, e rola só o corpo dele, se não couber: o título, que o recolhe, fica sempre à vista
 CAMADAS_NA_TELA_CHEIA = "body:has([class*='st-key-mapa_de_camadas'] button[aria-label='Close fullscreen'])"
 ESTILO_DA_TELA_CHEIA_DAS_CAMADAS = f"""<style>
 {CAMADAS_NA_TELA_CHEIA} .st-key-linha_do_tempo_camadas {{{LINHA_NA_TELA_CHEIA}}}
 {CAMADAS_NA_TELA_CHEIA} .st-key-legendas_das_camadas {{
-    position: fixed; left: 16px; bottom: 40px; width: auto !important; max-width: 70vw; max-height: 45vh;
-    overflow-y: auto; {CAIXA_NA_TELA_CHEIA}}}
+    position: fixed; left: 16px; bottom: 40px; width: auto !important; max-width: 70vw; {CAIXA_NA_TELA_CHEIA};
+    padding: 0}}
+{CAMADAS_NA_TELA_CHEIA} .st-key-legendas_das_camadas details {{border: none}}
+{CAMADAS_NA_TELA_CHEIA} .st-key-legendas_das_camadas [data-testid='stExpanderDetails'] {{
+    max-height: 40vh; overflow-y: auto; padding: 4px 12px 10px}}
 </style>"""
 
 
@@ -7399,11 +7403,16 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         evento = st.pydeck_chart(deck, key=chave_do_mapa("mapa_de_camadas", imovel=imovel),
                                  height=ALTURA_DO_MAPA_DE_CAMADAS, on_select="rerun", selection_mode="single-object")
         if feito.legendas:
-            # Uma ao lado da outra, na ordem do catálogo, e quebrando a linha quando não cabem
-            st.container(key="legendas_das_camadas").html(
-                '<div style="display:flex;flex-wrap:wrap;column-gap:2.5rem;row-gap:0.5rem;align-items:flex-start">'
-                + "".join(feito.legendas[camada.chave] for camada in catalogo if camada.chave in feito.legendas)
-                + "</div>")
+            # Uma ao lado da outra, na ordem do catálogo, e quebrando a linha quando não cabem. Num expansor,
+            # como as gavetas das retiradas, para recolher e liberar o mapa (pedido de 14/12/2026), aberto
+            # de início; com a chave, ele fica como a pessoa o deixou enquanto o play passa os quadros
+            with st.container(key="legendas_das_camadas"):
+                st.expander("Legendas", expanded=True, icon=":material/legend_toggle:",
+                            key="expansor_legendas_das_camadas").html(
+                    '<div style="display:flex;flex-wrap:wrap;column-gap:2.5rem;row-gap:0.5rem;'
+                    'align-items:flex-start">'
+                    + "".join(feito.legendas[camada.chave] for camada in catalogo if camada.chave in feito.legendas)
+                    + "</div>")
         st.caption((("No mapa: " + "; ".join(reversed(feito.resumo)) + ".") if feito.resumo
                     else "Nenhuma camada ligada.")
                    + "".join(feito.notas) + " **Passe o mouse** num ponto ou numa célula para ver o que ela tem"
