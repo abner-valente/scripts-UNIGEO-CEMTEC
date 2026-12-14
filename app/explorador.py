@@ -1159,6 +1159,9 @@ def carimbo_da_chuva(rotulo: str, comeco, ate, metodo: chuva_calc.Metodo = chuva
     # e, nas outras janelas, a hora em UTC
     sufixo = f"_{metodo.nome}" if metodo.fixo else ""
     if rotulo == chuva_calc.PERIODO:
+        # O começo trazido para uma hora dentro do dia (no horário do estado) leva a hora também
+        if comeco.hour != 0:
+            return f"{comeco:%Y%m%d_%H}h_a_{ate:%Y%m%d_%H}h{sufixo}"
         return (f"{comeco:%Y%m%d}_a_{ate - timedelta(days=1):%Y%m%d}{sufixo}" if ate.hour == 0
                 else f"{comeco:%Y%m%d}_a_{ate:%Y%m%d_%H}h{sufixo}")
     if metodo.fixo:
@@ -3173,12 +3176,14 @@ def barra_da_janela(onde, fins: list, rotulo: str, metodo: chuva_calc.Metodo, fu
         format_func=lambda marca: chuva_calc.hora(marca, metodo, fuso, uf),
         help="Os dois marcadores são o começo e o fim da janela"
              + (", e andam juntos: arraste qualquer um deles." if fixa
-                else ". Arraste o do fim: o começo fica no dia 1º do mês, ou no primeiro dia do período.")
+                else ". Arraste os dois, dentro do período da barra lateral: o acumulado é a chuva entre eles."
+                if rotulo == chuva_calc.PERIODO
+                else ". Arraste o do fim: o começo fica no dia 1º do mês.")
              + " A barra vai até o último registro do INMET: com o período da barra lateral chegando a ontem, "
                "até o de hoje."
              + (f" No {metodo.nome}, só os horários em que a janela fecha, em UTC, com a hora de {uf} ao lado."
                 if metodo.fixo else ""))
-    st.session_state["janela_da_barra_chuva"] = (comeco, fim, fim == fins[-1])
+    st.session_state["janela_da_barra_chuva"] = chuva_calc.lembranca_da_barra(comeco, fim, fins, rotulo, inicio_m)
     return comeco, fim
 
 
@@ -3282,19 +3287,22 @@ def pagina_chuva() -> None:
             gaveta()
             st.warning(f"A janela de {rotulo} ainda não fechou no método {metodo.nome} dentro do período.")
             return
-        _, ate = barra_da_janela(ate_tela, fins, rotulo, metodo, fuso, inicio_m, uf)
-        # As contas no relógio do método: é nele que o mês e o período começam à 00:00
+        comeco_marcado, ate = barra_da_janela(ate_tela, fins, rotulo, metodo, fuso, inicio_m, uf)
+        # As contas no relógio do método: é nele que o mês e o período começam à 00:00. No do período, o
+        # começo é o marcador da barra, que a pessoa pode trazer para dentro do período
         ate_m = ate.tz_convert(metodo.relogio(fuso))
-        if not chuva_calc.cobre(leituras, ate_m, rotulo, inicio_m):
+        inicio_da_janela = (comeco_marcado.tz_convert(metodo.relogio(fuso)) if rotulo == chuva_calc.PERIODO
+                            else inicio_m)
+        if not chuva_calc.cobre(leituras, ate_m, rotulo, inicio_da_janela):
             gaveta(com_a_regra=chuva_calc.validada(rotulo))
             st.warning(f"Não há dado que alcance o começo da janela de {rotulo}: o acumulado mostraria menos chuva do "
                        "que caiu.")
             return
         produto = variaveis.por_nome("Chuva acumulada")
-        valores, valores_apoio, valores_das_redes = (chuva_calc.acumulado(dados, ate_m, rotulo, inicio_m)
+        valores, valores_apoio, valores_das_redes = (chuva_calc.acumulado(dados, ate_m, rotulo, inicio_da_janela)
                                                      for dados in (leituras, apoio, das_redes))
-        horas = chuva_calc.horas_da_janela(ate_m, rotulo, inicio_m)
-        comeco, _ = chuva_calc.janela(ate_m, rotulo, inicio_m)
+        horas = chuva_calc.horas_da_janela(ate_m, rotulo, inicio_da_janela)
+        comeco, _ = chuva_calc.janela(ate_m, rotulo, inicio_da_janela)
         # A regra da chuva, nas janelas de 96 h, mensal e do período: o INMET e a ANA dos vizinhos (com o
         # estado), e as outras redes do estado. Saem do mapa as que a equipe não devolveu na gaveta
         com_a_regra = chuva_calc.validada(rotulo)

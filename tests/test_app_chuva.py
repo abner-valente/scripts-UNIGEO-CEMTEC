@@ -345,55 +345,118 @@ def test_a_barra_comeca_no_comeco_da_primeira_janela_e_vai_ate_o_ultimo_registro
 
 
 def test_arrastando_o_fim_o_comeco_vai_junto():
-    antes = (instante("2026-12-07 09:00"), instante("2026-12-08 09:00"), True)
+    antes = (instante("2026-12-07 09:00"), instante("2026-12-08 09:00"), True, None)
 
     assert na_barra((antes[0], instante("2026-12-08 03:00")), antes) == "07/12 03:00 a 08/12 03:00"
 
 
 def test_arrastando_o_comeco_o_fim_vai_junto_e_nao_passa_do_ultimo_registro():
-    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False)
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False, None)
 
     assert na_barra((instante("2026-12-06 20:00"), antes[1]), antes) == "06/12 20:00 a 07/12 20:00"
     assert na_barra((instante("2026-12-07 12:00"), antes[1]), antes) == "07/12 09:00 a 08/12 09:00"
 
 
 def test_o_fim_arrastado_para_antes_do_periodo_para_na_primeira_hora():
-    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False)
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False, None)
 
     assert na_barra((antes[0], instante("2026-12-06 10:00")), antes) == "06/12 01:00 a 07/12 01:00"
 
 
-def test_no_mensal_e_no_periodo_o_comeco_fica_preso():
-    antes = (instante("2026-12-07 00:00"), instante("2026-12-08 03:00"), False)
+def test_no_mensal_o_comeco_fica_preso_no_dia_1():
+    antes = (instante("2026-12-01 00:00"), instante("2026-12-08 03:00"), False, None)
 
-    assert na_barra((instante("2026-12-07 05:00"), antes[1]), antes, chuva.PERIODO) == "07/12 00:00 a 08/12 03:00"
-    assert na_barra((instante("2026-12-07 05:00"), instante("2026-12-08 06:00")), antes,
-                    chuva.PERIODO) == "07/12 00:00 a 08/12 06:00"
+    assert na_barra((instante("2026-12-07 05:00"), antes[1]), antes, chuva.MENSAL) == "01/12 00:00 a 08/12 03:00"
+
+
+# No do período, os dois marcadores andam livres dentro dele (pedido de 14/12/2026)
+def livre(comeco: str):
+    return (date(2026, 12, 7), instante(comeco))
+
+
+def test_no_periodo_o_comeco_arrastado_fica_e_o_fim_nao_sai_do_lugar():
+    antes = (INICIO_07_12, instante("2026-12-08 03:00"), False, None)
+
+    assert na_barra((instante("2026-12-07 05:00"), antes[1]), antes, chuva.PERIODO) == "07/12 05:00 a 08/12 03:00"
+
+
+def test_no_periodo_arrastando_o_fim_o_comeco_escolhido_fica():
+    antes = (instante("2026-12-07 05:00"), instante("2026-12-08 03:00"), False, livre("2026-12-07 05:00"))
+
+    assert na_barra((antes[0], instante("2026-12-08 06:00")), antes, chuva.PERIODO) == "07/12 05:00 a 08/12 06:00"
+    assert na_barra(antes[:2], antes, chuva.PERIODO) == "07/12 05:00 a 08/12 03:00"
+
+
+def test_no_periodo_com_o_fim_no_ultimo_registro_o_comeco_fica_quando_chega_a_hora_nova():
+    antes = (instante("2026-12-07 05:00"), instante("2026-12-08 09:00"), True, livre("2026-12-07 05:00"))
+    com_a_hora_nova = FINS + [instante("2026-12-08 10:00")]
+
+    assert na_barra(antes[:2], antes, chuva.PERIODO, fins=com_a_hora_nova) == "07/12 05:00 a 08/12 10:00"
+
+
+def test_no_periodo_o_comeco_nao_alcanca_o_fim():
+    # Os marcadores encostados: o começo fica uma hora antes do fim
+    antes = (instante("2026-12-07 05:00"), instante("2026-12-08 03:00"), False, livre("2026-12-07 05:00"))
+
+    assert na_barra((antes[1], antes[1]), antes, chuva.PERIODO) == "08/12 02:00 a 08/12 03:00"
+    assert na_barra((antes[0], antes[0]), antes, chuva.PERIODO) == "07/12 04:00 a 07/12 05:00"
+
+
+def test_no_periodo_outro_periodo_na_barra_lateral_volta_o_comeco_ao_dele():
+    antes = (instante("2026-12-07 05:00"), instante("2026-12-08 03:00"), False,
+             (date(2026, 12, 1), instante("2026-12-07 05:00")))
+
+    assert na_barra(antes[:2], antes, chuva.PERIODO) == "07/12 00:00 a 08/12 03:00"
+
+
+def test_trocando_para_o_periodo_a_janela_comeca_no_comeco_dele():
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False, None)   # estava no de 24 h
+
+    assert na_barra(antes[:2], antes, chuva.PERIODO) == "07/12 00:00 a 08/12 03:00"
+
+
+def test_no_periodo_trocando_para_o_inmet_o_comeco_vai_a_virada_do_dia_dele():
+    inicio_inmet = chuva.comeco_do_dia(date(2026, 12, 7), chuva.INMET, FUSO)   # 06/12 12 UTC: 08:00 em MS
+    fins = [fim for fim in chuva.fechamentos(FINS, chuva.PERIODO, chuva.INMET, FUSO) if fim > inicio_inmet]
+    antes = (instante("2026-12-07 10:00"), instante("2026-12-08 09:00"), True, livre("2026-12-07 10:00"))
+
+    comeco, fim = chuva.janela_na_barra(antes[:2], antes, fins, chuva.PERIODO, chuva.INMET, FUSO, inicio_inmet)
+
+    assert (comeco, fim) == (instante("2026-12-07 08:00"), instante("2026-12-08 08:00"))
+
+
+def test_a_barra_so_lembra_o_comeco_escolhido_no_periodo():
+    fim = instante("2026-12-08 09:00")
+
+    assert chuva.lembranca_da_barra(instante("2026-12-07 05:00"), fim, FINS, chuva.PERIODO, INICIO_07_12) == (
+        instante("2026-12-07 05:00"), fim, True, livre("2026-12-07 05:00"))
+    assert chuva.lembranca_da_barra(INICIO_07_12, fim, FINS, chuva.PERIODO, INICIO_07_12)[3] is None
+    assert chuva.lembranca_da_barra(instante("2026-12-07 09:00"), fim, FINS, "24 h", INICIO_07_12)[3] is None
 
 
 def test_a_janela_que_estava_no_ultimo_registro_anda_com_ele():
-    antes = (instante("2026-12-07 09:00"), instante("2026-12-08 09:00"), True)
+    antes = (instante("2026-12-07 09:00"), instante("2026-12-08 09:00"), True, None)
     com_a_hora_nova = FINS + [instante("2026-12-08 10:00")]
 
     assert na_barra(antes[:2], antes, fins=com_a_hora_nova) == "07/12 10:00 a 08/12 10:00"
 
 
 def test_a_janela_que_voltou_no_tempo_fica_onde_esta_quando_chega_a_hora_nova():
-    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False)
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False, None)
     com_a_hora_nova = FINS + [instante("2026-12-08 10:00")]
 
     assert na_barra(antes[:2], antes, fins=com_a_hora_nova) == "07/12 03:00 a 08/12 03:00"
 
 
 def test_trocando_a_janela_o_fim_fica_e_o_comeco_muda():
-    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False)
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False, None)
 
     assert na_barra(antes[:2], antes, "96 h") == "04/12 03:00 a 08/12 03:00"
 
 
 def test_no_metodo_do_inmet_o_fim_vai_ao_ultimo_fechamento_ate_ele():
     fins = chuva.fechamentos(FINS, "24 h", chuva.INMET, FUSO)   # as 12 UTC: 08:00 em MS
-    antes = (instante("2026-12-06 09:00"), instante("2026-12-07 09:00"), False)
+    antes = (instante("2026-12-06 09:00"), instante("2026-12-07 09:00"), False, None)
 
     assert na_barra(antes[:2], antes, fins=fins, metodo=chuva.INMET) == "06/12 08:00 a 07/12 08:00"
     assert na_barra(None, None, fins=fins, metodo=chuva.INMET) == "07/12 08:00 a 08/12 08:00"

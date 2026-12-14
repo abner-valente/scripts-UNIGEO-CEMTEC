@@ -168,7 +168,8 @@ def fechamentos(instantes, rotulo: str, metodo: Metodo, fuso) -> list:
 # =====================================================
 # Pedido da equipe, 08/12/2026: a barra mostra a janela inteira, com um marcador no começo e outro no
 # fim, que andam juntos (arrastando um, o outro vai atrás, a janela sempre do mesmo tamanho; no mensal
-# e no do período o começo fica preso no dia 1º e no começo do período). Ela vai até o último registro,
+# o começo fica preso no dia 1º, e no do período os dois andam livres dentro dele, pedido de
+# 14/12/2026). Ela vai até o último registro,
 # e não até o fim do dia, e a janela que estava no último registro anda com ele quando chega a hora nova.
 # `fins` são os instantes em que a janela pode terminar, em ordem: os fechamentos do método dentro do
 # período, até o último registro
@@ -211,15 +212,15 @@ def marcas_da_barra(fins: list, rotulo: str, metodo: Metodo, fuso, inicio_period
 def janela_na_barra(escolhida, antes, fins: list, rotulo: str, metodo: Metodo, fuso,
                     inicio_periodo=None) -> tuple[pd.Timestamp, pd.Timestamp]:
     # O (começo, fim) que a barra mostra. `escolhida` é o par que ela tem agora (depois de a pessoa
-    # arrastar um marcador), ou None; `antes`, o (começo, fim, estava_no_fim) da execução anterior, ou
-    # None. O marcador que andou manda: o fim arrastado fica, e o começo arrastado leva o fim junto
-    # (no mensal e no do período o começo não anda: volta ao lugar). Sem arrastar, a janela fica onde
-    # estava, ou anda com o último registro, se estava nele
-    arrastou = False
+    # arrastar um marcador), ou None; `antes`, o que `lembranca_da_barra` guardou na execução anterior,
+    # ou None. O marcador que andou manda: o fim arrastado fica, e o começo arrastado leva o fim junto
+    # (no mensal o começo não anda: volta ao dia 1º; no do período ele fica onde a pessoa o deixou).
+    # Sem arrastar, a janela fica onde estava, ou anda com o último registro, se estava nele
+    arrastou, comeco, livre = False, None, None
     if antes is None:
         fim = fins[-1]
     else:
-        comeco_antes, fim_antes, estava_no_fim = antes
+        comeco_antes, fim_antes, estava_no_fim, livre = antes
         comeco, fim_escolhido = escolhida if escolhida is not None else (comeco_antes, fim_antes)
         if fim_escolhido != fim_antes:
             fim, arrastou = fim_escolhido, True
@@ -231,7 +232,33 @@ def janela_na_barra(escolhida, antes, fins: list, rotulo: str, metodo: Metodo, f
     # lá; se não (outro período, mais adiante), o último, como na primeira vez
     ate_ele = [opcao for opcao in fins if opcao <= fim]
     fim = ate_ele[-1] if ate_ele else (fins[0] if arrastou else fins[-1])
-    return comeco_na_barra(fim, rotulo, metodo, fuso, inicio_periodo), fim
+    if rotulo != PERIODO:
+        return comeco_na_barra(fim, rotulo, metodo, fuso, inicio_periodo), fim
+    # No do período, os dois marcadores andam livres dentro dele (pedido de 14/12/2026): o começo
+    # arrastado fica; sem arrastar, fica o que a pessoa escolheu antes, ou o começo do período
+    if antes is None or comeco == comeco_antes:
+        comeco = livre[1] if livre is not None and livre[0] == pd.Timestamp(inicio_periodo).date() else None
+    return comeco_no_periodo(comeco, fim, fins, metodo, fuso, inicio_periodo), fim
+
+
+def comeco_no_periodo(comeco, fim, fins: list, metodo: Metodo, fuso, inicio_periodo) -> pd.Timestamp:
+    # O começo do acumulado do período numa marca da barra, antes do fim (a janela tem ao menos um passo:
+    # uma hora no horário do estado, um dia no INMET e na OMM). Sem começo escolhido, ou com um de antes
+    # do período, o começo do período
+    marcas = [marca for marca in marcas_da_barra(fins, PERIODO, metodo, fuso, inicio_periodo) if marca < fim]
+    if comeco is None:
+        return marcas[0]
+    ate_ele = [marca for marca in marcas if marca <= comeco]
+    return ate_ele[-1] if ate_ele else marcas[0]
+
+
+def lembranca_da_barra(comeco, fim, fins: list, rotulo: str, inicio_periodo=None) -> tuple:
+    # O `antes` da execução seguinte: o par, se o fim estava no último registro (para andar com ele) e,
+    # no do período, o começo que a pessoa escolheu, com o primeiro dia do período (outro período na
+    # barra lateral volta o começo ao dele; outro método mantém o dia)
+    livre = ((pd.Timestamp(inicio_periodo).date(), comeco)
+             if rotulo == PERIODO and comeco > pd.Timestamp(inicio_periodo) else None)
+    return comeco, fim, fim == fins[-1], livre
 
 
 def hora(instante, metodo: Metodo, fuso, uf: str, com_ano: bool = False) -> str:
