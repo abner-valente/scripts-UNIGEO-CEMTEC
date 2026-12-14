@@ -7,6 +7,7 @@ local: nenhuma camada pede mapa de fundo à internet.
 """
 import io
 import json
+import math
 from dataclasses import dataclass
 from urllib.parse import quote
 
@@ -60,6 +61,49 @@ def balao(corpo: str) -> dict:
 
 BALAO = balao("<b style='color: #ffffff; font-size: 14px'>{titulo}</b>"
               "<div style='white-space: pre-line'>{detalhe}</div>")
+
+# O zoom dos mapas navegáveis em passos menores (pedido de 14/12/2026). No padrão do deck.gl, um clique
+# da roda do mouse aproximava 0,55 nível de uma vez, e os botões + e − do Streamlit, um nível inteiro (o
+# mapa dobrava). Agora a roda anda ~0,32 nível por clique, deslizando, e os botões e as teclas + e −,
+# meio nível. O deck.gl multiplica a escala do mapa por 2/(1 + e^(−|roda × velocidade|)), entre 1 e 2
+VELOCIDADE_DA_RODA = 0.005      # a do deck.gl é 0,01
+PASSO_DO_ZOOM = 0.5             # níveis, nos botões e no teclado
+CONTROLE = {"scrollZoom": {"speed": VELOCIDADE_DA_RODA, "smooth": True},
+            "keyboard": {"zoomSpeed": 2 ** PASSO_DO_ZOOM}}
+LINHA_DA_RODA = 40              # px de cada "linha" de roda, para o deck.gl
+
+
+def roda_do_passo(passo: float = PASSO_DO_ZOOM, velocidade: float = VELOCIDADE_DA_RODA) -> float:
+    # Os px de roda que o deck.gl converte em `passo` níveis de zoom (passo < 1)
+    return -math.log(2 / 2 ** passo - 1) / velocidade
+
+
+# Os botões + e − são do Streamlit, que não deixa mudar o passo deles: o script os intercepta antes e,
+# no lugar, gira a roda no meio do mapa o bastante para meio nível. Em linhas, e não em px, porque o
+# deck.gl divide os px pela densidade da tela no Firefox. Se o Streamlit mudar os botões, o script não
+# os acha mais, e eles voltam ao nível inteiro
+ZOOM_DOS_BOTOES = """<style>
+[data-testid="stLayoutWrapper"]:has(> .st-key-zoom_dos_botoes), .st-key-zoom_dos_botoes {display: none}
+</style>
+<script>
+(() => {
+  if (window.zoomDosBotoes) return;
+  window.zoomDosBotoes = true;
+  addEventListener("click", (evento) => {
+    const botao = evento.target.closest?.("[data-testid='stDeckGlJsonChartZoomButton'] button");
+    const mais = botao?.classList.contains("mapboxgl-ctrl-zoom-in");
+    if (!botao || (!mais && !botao.classList.contains("mapboxgl-ctrl-zoom-out"))) return;
+    const tela = botao.closest("[data-testid='stDeckGlJsonChart']")?.querySelector("canvas#deckgl-overlay");
+    if (!tela) return;
+    evento.stopPropagation();
+    evento.preventDefault();
+    const caixa = tela.getBoundingClientRect();
+    tela.dispatchEvent(new WheelEvent("wheel", {
+      deltaY: (mais ? -1 : 1) * LINHAS, deltaMode: WheelEvent.DOM_DELTA_LINE, bubbles: true, cancelable: true,
+      clientX: caixa.x + caixa.width / 2, clientY: caixa.y + caixa.height / 2}));
+  }, true);
+})();
+</script>""".replace("LINHAS", f"{roda_do_passo() / LINHA_DA_RODA:.4f}")
 # As três medidas da regra, na ordem de risco_fogo.condicoes_atendidas, com o limiar de cada uma
 MEDIDAS_DO_RISCO = {
     "TEM_MAX": ("Temperatura máxima", "°C", config.LIMIAR_TEMP_MAX),

@@ -614,3 +614,24 @@ def test_no_risco_da_hora_os_tres_sinais_somam_o_nivel_da_celula():
     assert list(celulas["nivel"]) == [3, 2, 2, 3]
     assert celulas.loc[1, "detalhe"] == ("Na hora: Risco médio (2 de 3, interpolado)\n✔ Temperatura: 35,0 °C\n"
                                          "✔ Umidade: 20 %\n✘ Rajada: 29,96 km/h\nGFS")
+
+
+def escala_do_deckgl(roda_px: float, velocidade: float) -> float:
+    # O que o deck.gl (controller._onWheel) faz com a roda: multiplica a escala do mapa por isto
+    return 2 / (1 + np.exp(-abs(roda_px * velocidade)))
+
+
+def test_a_roda_anda_menos_que_no_padrao_do_deckgl_e_os_botoes_meio_nivel():
+    um_clique = 100   # px de roda de um clique do mouse no Chrome
+
+    assert np.log2(escala_do_deckgl(um_clique, 0.01)) == pytest.approx(0.55, abs=0.01)
+    assert np.log2(escala_do_deckgl(um_clique, interativo.VELOCIDADE_DA_RODA)) == pytest.approx(0.32, abs=0.01)
+    assert np.log2(escala_do_deckgl(interativo.roda_do_passo(), interativo.VELOCIDADE_DA_RODA)) == pytest.approx(0.5)
+
+
+def test_o_script_dos_botoes_gira_a_roda_em_linhas_do_tamanho_do_passo():
+    linhas = interativo.roda_do_passo() / interativo.LINHA_DA_RODA
+
+    assert f"deltaY: (mais ? -1 : 1) * {linhas:.4f}," in interativo.ZOOM_DOS_BOTOES
+    assert "LINHAS" not in interativo.ZOOM_DOS_BOTOES
+    assert "DOM_DELTA_LINE" in interativo.ZOOM_DOS_BOTOES and ".st-key-zoom_dos_botoes" in interativo.ZOOM_DOS_BOTOES

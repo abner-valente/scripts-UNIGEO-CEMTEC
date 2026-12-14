@@ -65,10 +65,18 @@ def test_o_deck_vai_ao_navegador_sem_os_espacos_do_pydeck_e_com_o_mesmo_conteudo
 
     compacto = camadas.deck(pilha, VISAO, com_fundo=False).to_json()
     do_pydeck = pdk.Deck(layers=pilha, map_provider=None, map_style=interativo.ESTILO_SEM_FUNDO,
-                         initial_view_state=VISAO, tooltip=interativo.BALAO).to_json()
+                         initial_view_state=VISAO, tooltip=interativo.BALAO,
+                         views=[pdk.View(type="MapView", controller=interativo.CONTROLE)]).to_json()
 
     assert "\n" not in compacto and len(compacto) < len(do_pydeck) / 2
     assert json.loads(compacto) == json.loads(do_pydeck)
+
+
+def test_todo_mapa_navegavel_vai_com_o_zoom_em_passos_menores():
+    for com_fundo in (True, False):
+        visao, = json.loads(camadas.deck([], VISAO, com_fundo).to_json())["views"]
+        assert visao == {"@@type": "MapView", "controller": {
+            "scrollZoom": {"speed": 0.005, "smooth": True}, "keyboard": {"zoomSpeed": pytest.approx(2 ** 0.5)}}}
 
 
 def test_os_limites_sao_os_municipios_e_o_estado_com_a_borda_clara_por_baixo():

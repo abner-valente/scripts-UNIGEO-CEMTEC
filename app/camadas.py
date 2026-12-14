@@ -248,7 +248,12 @@ def arquivo_estatico(dados: dict, pasta: Path, prefixo: str) -> str:
 class Deck(pdk.Deck):
     # O deck vai ao navegador como um texto JSON a cada vez que o mapa se refaz, e o do pydeck sai
     # indentado: cada número numa linha, atrás de dezenas de espaços. Nos contornos, a indentação era
-    # dois terços do peso. Este é o mesmo JSON, sem os espaços
+    # dois terços do peso. Este é o mesmo JSON, sem os espaços. E com o zoom em passos menores
+    # (interativo.CONTROLE), em todos os mapas navegáveis
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("views", [pdk.View(type="MapView", controller=interativo.CONTROLE)])
+        super().__init__(*args, **kwargs)
+
     def to_json(self) -> str:
         return json.dumps(self, sort_keys=True, default=json_tools.default_serialize, separators=(",", ":"))
 

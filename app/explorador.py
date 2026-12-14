@@ -7505,6 +7505,14 @@ def brasao_na_barra() -> None:
     st.html(ESTILO_DO_BRASAO)
 
 
+def zoom_dos_botoes() -> None:
+    # O script que deixa os botões + e − dos mapas em meio nível (interativo.ZOOM_DOS_BOTOES), uma vez
+    # por página, num contêiner escondido, com o invólucro dele: um script ocuparia uma linha vazia no
+    # alto da página
+    with st.container(key="zoom_dos_botoes"):
+        st.html(interativo.ZOOM_DOS_BOTOES, unsafe_allow_javascript=True)
+
+
 # A previsão não usa nenhum filtro do observado (estado, período, estações), e numa aba ela ficaria
 # atrás deles; como página, ela só consulta o Open-Meteo quando alguém a abre. Desde a v0.4.5, uma
 # página por assunto nos dois (veja PÁGINAS DO OBSERVADO e PÁGINAS DA PREVISÃO): no observado, o
@@ -7543,6 +7551,7 @@ if getattr(pagina, "url_path", "") != "raios":
 if getattr(pagina, "url_path", "") != "cicoe-camadas":
     st.session_state[PLAY_DAS_CAMADAS.tocando] = False
 brasao_na_barra()
+zoom_dos_botoes()
 pagina.run()
 # Embaixo da página, onde o trecho vazio não empurra nada; só para quem tem dia na fila
 if st.session_state.get(PEDIDOS_DA_SESSAO):
