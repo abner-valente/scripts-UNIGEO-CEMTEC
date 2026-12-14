@@ -30,6 +30,7 @@ from matplotlib import colormaps
 from matplotlib.cm import ScalarMappable
 from matplotlib.colors import BoundaryNorm, Normalize
 from matplotlib.figure import Figure
+from PIL import Image
 
 from app import animacao
 from app import boletim
@@ -7467,6 +7468,43 @@ def pagina_camadas() -> None:
     corpo(com_raios, servicos.camadas_dos_servicos() + camadas.disponiveis(com_raios), imovel, passo, tocando, ritmo)
 
 
+# O brasão do estado com o nome dele no topo da barra lateral, acima do menu das páginas (pedido de
+# 14/12/2026, no lugar das logos do IMASUL e da SEMADESC). É o lado direito da logo da SEMADESC dos
+# boletins (img/brasao_ms.png). Só o st.logo fica acima do menu, mas o maior tamanho dele é pequeno
+# demais para o nome do estado se ler: o estilo o aumenta. Num cartão branco, porque as letras
+# azul-escuras sumiriam no fundo do tema escuro. No meio da barra: o botão de recolhê-la fica solto no
+# canto, sem empurrar o brasão. Com a barra recolhida, o canto da página mostra só o brasão. Vão
+# reduzidos ao dobro do tamanho em que aparecem, para as telas de alta densidade
+BRASAO = config.PASTA_IMG / "brasao_ms.png"
+ALTURA_DO_BRASAO = 110          # px, com o nome do estado
+ALTURA_DO_ICONE = 32            # px, só o brasão, com a barra recolhida
+ESTILO_DO_BRASAO = f"""<style>
+[data-testid="stSidebarHeader"] {{height: auto; align-items: flex-start; justify-content: center; position: relative}}
+[data-testid="stSidebarCollapseButton"] {{position: absolute; top: 0; right: 0}}
+[data-testid="stSidebarLogo"] {{height: {ALTURA_DO_BRASAO}px; max-width: none; padding: 6px 10px; border-radius: 8px;
+    background: #fff; box-sizing: content-box}}
+[data-testid="stHeaderLogo"] {{height: {ALTURA_DO_ICONE}px; max-width: none}}
+</style>"""
+
+
+@st.cache_data(show_spinner=False)
+def brasao(altura: int, com_nome: bool) -> bytes:
+    # O PNG no dobro de `altura`; sem o nome, só o brasão, que vai até a faixa vazia acima do nome
+    with Image.open(BRASAO) as imagem:
+        if not com_nome:
+            imagem = imagem.crop(imagem.crop((0, 0, imagem.width, 300)).getbbox())
+        largura = round(imagem.width * 2 * altura / imagem.height)
+        reduzida = imagem.resize((largura, 2 * altura), Image.LANCZOS)
+    buffer = io.BytesIO()
+    reduzida.save(buffer, "PNG", optimize=True)
+    return buffer.getvalue()
+
+
+def brasao_na_barra() -> None:
+    st.logo(brasao(ALTURA_DO_BRASAO, True), size="large", icon_image=brasao(ALTURA_DO_ICONE, False))
+    st.html(ESTILO_DO_BRASAO)
+
+
 # A previsão não usa nenhum filtro do observado (estado, período, estações), e numa aba ela ficaria
 # atrás deles; como página, ela só consulta o Open-Meteo quando alguém a abre. Desde a v0.4.5, uma
 # página por assunto nos dois (veja PÁGINAS DO OBSERVADO e PÁGINAS DA PREVISÃO): no observado, o
@@ -7504,6 +7542,7 @@ if getattr(pagina, "url_path", "") != "raios":
     st.session_state[TOCANDO_OS_RAIOS] = st.session_state[PLAY_DO_AGORA.tocando] = False
 if getattr(pagina, "url_path", "") != "cicoe-camadas":
     st.session_state[PLAY_DAS_CAMADAS.tocando] = False
+brasao_na_barra()
 pagina.run()
 # Embaixo da página, onde o trecho vazio não empurra nada; só para quem tem dia na fila
 if st.session_state.get(PEDIDOS_DA_SESSAO):
