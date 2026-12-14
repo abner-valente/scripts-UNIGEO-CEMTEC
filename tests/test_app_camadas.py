@@ -306,8 +306,8 @@ def test_o_catalogo_abre_com_a_selecao_da_equipe():
     desligadas = [camada.nome for camada in camadas.CATALOGO if not camada.ligada]
 
     assert desligadas == ["Estações (temperatura máxima)", "Estações (umidade mínima)", "Estações (rajada máxima)",
-                          "Rios (cota em 24 h)", "Densidade de raios", "Temperatura máxima", "Umidade mínima", "Rajada máxima",
-                          "Risco de fogo (pior nível)"]
+                          "Rios (cota em 24 h)", "Rios sem as usinas (cota em 24 h)", "Densidade de raios",
+                          "Temperatura máxima", "Umidade mínima", "Rajada máxima", "Risco de fogo (pior nível)"]
     assert camadas.CATALOGO[-1].nome == "Chuva acumulada"
 
 
@@ -320,7 +320,7 @@ def test_a_lista_do_botao_vem_em_tres_grupos_na_ordem_do_catalogo():
     assert grupos["Ocorrências e raios"] == ["cicoe", "raios_recentes", "densidade_raios"]
     # Os limites ficam sempre no mapa, fora da lista (pedido de 30/11/2026)
     assert grupos["Referência"] == ["estacoes_chuva", "estacoes_temperatura_maxima", "estacoes_umidade_minima",
-                                    "estacoes_rajada_maxima", "rios", "valor_no_ponto"]
+                                    "estacoes_rajada_maxima", "rios", "rios_sem_usinas", "valor_no_ponto"]
     assert grupos["Variáveis"] == ["temperatura_maxima", "umidade_minima", "rajada_maxima", "risco_de_fogo", "chuva"]
 
 

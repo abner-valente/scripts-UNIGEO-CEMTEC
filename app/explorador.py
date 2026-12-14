@@ -7301,11 +7301,16 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         # A situação dos rios desenhada, para a ficha da estação clicada
         rios_no_mapa: dict = {}
 
-        def dos_rios(opacidade: float) -> list[pdk.Layer]:
+        def dos_rios(opacidade: float, sem_usinas: bool = False) -> list[pdk.Layer]:
             # As fluviométricas da ANA na cor da tendência da cota nas 24 h até a última leitura de cada uma,
             # como o "Agora" da página Rios (pedido de 07/12/2026), com a variação escrita embaixo. No tempo
             # real, a mesma consulta da página, que fica no cache das duas; num quadro de antes, ou com a
-            # data e hora escolhidas, a linha do tempo inteira vem de uma vez e cada quadro recorta a sua
+            # data e hora escolhidas, a linha do tempo inteira vem de uma vez e cada quadro recorta a sua.
+            # Sem as usinas, a mesma consulta e o mesmo desenho, só sem as estações delas
+            chave, fora = ("rios_sem_usinas", " fora das usinas") if sem_usinas else ("rios", "")
+            cadastro = fluviometricas()
+            if sem_usinas:
+                cadastro = cadastro[~cadastro["Estação"].map(rios.de_usina)].reset_index(drop=True)
             if tempo_real:
                 ate_dos_rios = pd.Timestamp.now(tz=config.FUSO_UTC).floor("10min")
                 leituras = carregar_rios(_em_utc(ate_dos_rios - AGORA_DOS_RIOS), _em_utc(ate_dos_rios))
@@ -7313,16 +7318,17 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                 ate_dos_rios = agora
                 leituras = rios.recortadas(carregar_rios(*carga_dos_rios(fim_da_linha)), agora)
             ate_dos_rios = ate_dos_rios.tz_convert(recorte.fuso)
-            tabela = rios.situacao(leituras, fluviometricas(), ate_dos_rios)
+            tabela = rios.situacao(leituras, cadastro, ate_dos_rios)
             if tabela.empty:
                 horas = AGORA_DOS_RIOS.total_seconds() / 3600
-                avisos.append(f"Nenhuma fluviométrica da ANA mandou leitura nas {horas:.0f} h até "
+                avisos.append(f"Nenhuma fluviométrica da ANA{fora} mandou leitura nas {horas:.0f} h até "
                               f"{ate_dos_rios:%d/%m %H:%M}: o mapa sai sem os rios.")
                 return []
             rios_no_mapa.update(tabela=tabela, ate=ate_dos_rios)
-            legendas["rios"] = legenda_dos_rios(rios.contagem(tabela), "Rios: a cota em 24 h", sobre_o_mapa=False)
-            resumo.append(f"rios: a cota de {inteiro_br(len(tabela))} fluviométricas da ANA nas 24 h até a última "
-                          f"leitura antes de {ate_dos_rios:%d/%m %H:%M}")
+            legendas[chave] = legenda_dos_rios(rios.contagem(tabela), f"Rios{' sem as usinas' if sem_usinas else ''}: "
+                                               "a cota em 24 h", sobre_o_mapa=False)
+            resumo.append(f"rios: a cota de {inteiro_br(len(tabela))} fluviométricas da ANA{fora} nas 24 h até a "
+                          f"última leitura antes de {ate_dos_rios:%d/%m %H:%M}")
             pontos = rios.pontos(tabela, "Variação 24 h")
             escritas = pontos[tabela["Variação 24 h (cm)"].notna().to_numpy()]
             escritas = escritas.assign(rotulo=escritas["rotulo"] + " cm")
@@ -7368,6 +7374,10 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             construtores |= {"densidade_raios": da_densidade, "raios_recentes": dos_raios_recentes}
         if fonte.tem_ana():
             construtores["rios"] = dos_rios
+            # Com as duas ligadas, a de todos os rios já traz as de fora das usinas: desenhá-las de novo
+            # dobraria os pontos e os números. As duas desenham com os mesmos ids, e o clique abre a ficha
+            if not any(camada.chave == "rios" for camada, _ in pilha):
+                construtores["rios_sem_usinas"] = lambda opacidade: dos_rios(opacidade, sem_usinas=True)
         return QuadroDasCamadas(pecas=camadas.montar(pilha, construtores), chuva=chuva, automaticas=automaticas,
                                 pela_regra=pela_regra, quando=quando, resumo=resumo, notas=notas, avisos=avisos,
                                 legendas=legendas, pontos_dos_servicos=pontos_dos_servicos, rios_no_mapa=rios_no_mapa)

@@ -350,6 +350,10 @@ CATALOGO = (
     Camada("estacoes_rajada_maxima", "Estações (rajada máxima)", ligada=False, grupo=REFERENCIA, icone="location_on"),
     # As fluviométricas da ANA com a tendência da cota, como na página Rios (pedido de 07/12/2026)
     Camada("rios", "Rios (cota em 24 h)", ligada=False, do_banco=True, grupo=REFERENCIA, icone="water"),
+    # As mesmas sem as das usinas (rios.de_usina), quatro de cada cinco, cujos números enchiam o mapa
+    # (pedido de 14/12/2026)
+    Camada("rios_sem_usinas", "Rios sem as usinas (cota em 24 h)", ligada=False, do_banco=True, grupo=REFERENCIA,
+           icone="water"),
     Camada("limites", "Limites (estado e municípios)", grupo=REFERENCIA, icone="border_outer", sempre=True),
     Camada("densidade_raios", "Densidade de raios", opacidade=80, ligada=False, do_banco=True, grupo=OCORRENCIAS,
            icone="grid_on"),
