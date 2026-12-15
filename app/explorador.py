@@ -6948,16 +6948,26 @@ CURSOR_DO_MAPA_DE_CAMADAS = """<style>
 # com o mapa em tela cheia, a linha do tempo vai para o alto e as legendas, para o canto de baixo à
 # esquerda. O sinal é o botão de sair da tela cheia dentro do próprio mapa: a de um gráfico ou de uma
 # foto da ficha, ao lado, não traz nada junto. O expansor das legendas perde a borda, que a caixa já faz
-# o papel, e rola só o corpo dele, se não couber: o título, que o recolhe, fica sempre à vista
+# o papel, e rola só o corpo dele, se não couber: o título, que o recolhe, fica sempre à vista. A ficha
+# do ponto clicado vai junto (pedido de 15/12/2026), numa caixa igual à direita, embaixo da linha do
+# tempo, e as legendas deixam o lado dela livre
 CAMADAS_NA_TELA_CHEIA = "body:has([class*='st-key-mapa_de_camadas'] button[aria-label='Close fullscreen'])"
+LARGURA_DA_FICHA_NA_TELA_CHEIA = 360
 ESTILO_DA_TELA_CHEIA_DAS_CAMADAS = f"""<style>
 {CAMADAS_NA_TELA_CHEIA} .st-key-linha_do_tempo_camadas {{{LINHA_NA_TELA_CHEIA}}}
 {CAMADAS_NA_TELA_CHEIA} .st-key-legendas_das_camadas {{
     position: fixed; left: 16px; bottom: 40px; width: auto !important; max-width: 70vw; {CAIXA_NA_TELA_CHEIA};
     padding: 0}}
-{CAMADAS_NA_TELA_CHEIA} .st-key-legendas_das_camadas details {{border: none}}
+{CAMADAS_NA_TELA_CHEIA} .st-key-ficha_das_camadas {{
+    position: fixed; top: 108px; right: 72px; width: {LARGURA_DA_FICHA_NA_TELA_CHEIA}px !important;
+    {CAIXA_NA_TELA_CHEIA}; padding: 0}}
+{CAMADAS_NA_TELA_CHEIA}:has(.st-key-ficha_das_camadas) .st-key-legendas_das_camadas {{
+    max-width: min(70vw, calc(100vw - {LARGURA_DA_FICHA_NA_TELA_CHEIA + 120}px))}}
+{CAMADAS_NA_TELA_CHEIA} :is(.st-key-legendas_das_camadas, .st-key-ficha_das_camadas) details {{border: none}}
 {CAMADAS_NA_TELA_CHEIA} .st-key-legendas_das_camadas [data-testid='stExpanderDetails'] {{
     max-height: 40vh; overflow-y: auto; padding: 4px 12px 10px}}
+{CAMADAS_NA_TELA_CHEIA} .st-key-ficha_das_camadas [data-testid='stExpanderDetails'] {{
+    max-height: calc(100vh - 200px); overflow-y: auto; padding: 4px 12px 10px}}
 </style>"""
 
 
@@ -6996,21 +7006,28 @@ QUADRO_SEGUINTE_DAS_CAMADAS = "quadro_seguinte_camadas"
 
 def ficha_das_camadas(aberto: tuple | None, feito: QuadroDasCamadas, duracao: timedelta) -> bool:
     # A ficha do ponto clicado (um relato ou uma estação de rio), se ele está no quadro: some com a
-    # camada desligada ou fora da janela. Diz se desenhou
+    # camada desligada ou fora da janela. Diz se desenhou. Num expansor, como as legendas, para recolher
+    # e liberar o mapa; na tela cheia, ele vira uma caixa à direita (pedido de 15/12/2026). A chave muda
+    # com o ponto: a ficha de outro ponto abre aberta e do começo, mesmo com a anterior recolhida
     if not aberto:
         return False
-    if aberto[0] == "rios":
+    do_rio = aberto[0] == "rios"
+    if do_rio:
         tabela = feito.rios_no_mapa.get("tabela")
         escolhido = tabela[tabela["Estação"] == aberto[1]] if tabela is not None else None
-        if escolhido is None or escolhido.empty:
-            return False
-        ficha_do_rio(escolhido.iloc[0], feito.rios_no_mapa["ate"], max(timedelta(days=DIAS_DA_FICHA_DO_RIO), duracao))
-        return True
-    pontos = feito.pontos_dos_servicos.get(aberto[0])
-    escolhido = pontos[pontos["objectid"] == aberto[1]] if pontos is not None else None
+    else:
+        pontos = feito.pontos_dos_servicos.get(aberto[0])
+        escolhido = pontos[pontos["objectid"] == aberto[1]] if pontos is not None else None
     if escolhido is None or escolhido.empty:
         return False
-    ficha_do_ponto(servicos.por_chave(aberto[0]), escolhido.iloc[0], tuple(sorted(feito.automaticas)))
+    linha = escolhido.iloc[0]
+    with st.container(key="ficha_das_camadas"):
+        with st.expander(f"Ficha: {linha['Estação'] if do_rio else linha['titulo']}", expanded=True,
+                         icon=":material/description:", key=f"expansor_da_ficha_{aberto[0]}_{aberto[1]}"):
+            if do_rio:
+                ficha_do_rio(linha, feito.rios_no_mapa["ate"], max(timedelta(days=DIAS_DA_FICHA_DO_RIO), duracao))
+            else:
+                ficha_do_ponto(servicos.por_chave(aberto[0]), linha, tuple(sorted(feito.automaticas)))
     return True
 
 
@@ -7433,14 +7450,19 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             quadro_do_imovel_nas_camadas(imovel, chuva, legenda_da_chuva, quando, uf)
     # O ponto clicado fica aberto até outro clique num ponto de serviço ou o botão de fechar. A seleção
     # do mapa continua marcada depois de fechar a ficha: abre-se só quando ela muda, senão a ficha
-    # fechada voltaria na execução seguinte
-    objetos = evento.selection.get("objects", {}) if evento is not None else {}
+    # fechada voltaria na execução seguinte. O clique se vê pela posição marcada em cada camada, e não
+    # pelo ponto: quando os dados mudam (o play, a volta do minuto), o Streamlit troca o ponto marcado
+    # pelo que ficou na mesma posição, sem clique nenhum, e a ficha pulava para outro relato ou outra
+    # estação (visto em 15/12/2026, com a ficha na tela cheia)
+    selecao = evento.selection if evento is not None else {}
+    objetos = selecao.get("objects", {})
+    marcado = sorted((camada, tuple(posicoes)) for camada, posicoes in selecao.get("indices", {}).items())
     clicado = next(((servico.chave, int(objetos[servico.chave][0]["objectid"])) for servico in servicos.SERVICOS
                     if objetos.get(servico.chave)), None)
     if clicado is None and objetos.get("rios"):
         clicado = ("rios", str(objetos["rios"][0]["Estação"]))
-    if clicado != st.session_state.get("ponto_visto"):
-        st.session_state["ponto_visto"] = clicado
+    if marcado != st.session_state.get("ponto_visto"):
+        st.session_state["ponto_visto"] = marcado
         if clicado is not None:
             st.session_state["ponto_aberto"] = clicado
     with ficha_tela:
