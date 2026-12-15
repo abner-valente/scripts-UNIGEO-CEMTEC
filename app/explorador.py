@@ -6377,6 +6377,30 @@ SOBRE_OS_RIOS = (f"A cota (cm) e a vazão (m³/s) das estações fluviométricas
                  "compara é quanto ela mudou.")
 AJUDA_DAS_USINAS = ("As estações das usinas hidrelétricas (PCH, UHE e CGH), quatro de cada cinco. Ali o rio sobe "
                     "e desce com a operação da usina, e a régua do barramento mede o reservatório.")
+# A tela cheia do mapa dos rios (pedido de 15/12/2026), como a do Mapa de camadas: com o mapa em tela
+# cheia, as caixas das situações vão para o alto, a legenda para o canto de baixo à direita e o quadro
+# "Nível dos rios", no expansor que o recolhe, para o canto de baixo à esquerda, deixando a legenda
+# livre. Aberto, o quadro tem a largura da tabela, sem a explicação embaixo dela, para tomar menos do
+# mapa; recolhido, só a do título. O sinal é o botão de sair da tela cheia dentro do próprio mapa: a
+# tela cheia do quadro não traz nada junto
+RIOS_NA_TELA_CHEIA = "body:has(.st-key-mapa_rios button[aria-label='Close fullscreen'])"
+LARGURA_DO_QUADRO_NA_TELA_CHEIA = 1010
+# O que fica acima do corpo do quadro aberto: as caixas, o título dele e o pé do mapa. Na tela de 1366 x
+# 768 as caixas vão até 258 px do alto (15/12/2026); com menos, o quadro as cobria
+ACIMA_DO_QUADRO_NA_TELA_CHEIA = 370
+ESTILO_DA_TELA_CHEIA_DOS_RIOS = f"""<style>
+{RIOS_NA_TELA_CHEIA} .st-key-faixa_dos_rios {{{LINHA_NA_TELA_CHEIA}}}
+{RIOS_NA_TELA_CHEIA} .st-key-escala_rios {{z-index: {ACIMA_DA_TELA_CHEIA}}}
+{RIOS_NA_TELA_CHEIA} .st-key-escala_rios [data-testid='stElementContainer'] {{position: fixed; right: 16px; bottom: 48px}}
+{RIOS_NA_TELA_CHEIA} .st-key-nivel_dos_rios {{
+    position: fixed; left: 16px; bottom: 40px;
+    width: min({LARGURA_DO_QUADRO_NA_TELA_CHEIA}px, calc(100vw - 280px)) !important; {CAIXA_NA_TELA_CHEIA}; padding: 0}}
+{RIOS_NA_TELA_CHEIA} .st-key-nivel_dos_rios:has(details:not([open])) {{width: auto !important}}
+{RIOS_NA_TELA_CHEIA} .st-key-nivel_dos_rios details {{border: none}}
+{RIOS_NA_TELA_CHEIA} .st-key-nivel_dos_rios [data-testid='stCaptionContainer'] {{display: none}}
+{RIOS_NA_TELA_CHEIA} .st-key-nivel_dos_rios [data-testid='stExpanderDetails'] {{
+    max-height: calc(100vh - {ACIMA_DO_QUADRO_NA_TELA_CHEIA}px); overflow-y: auto; padding: 4px 12px 10px}}
+</style>"""
 
 
 def fluviometricas() -> pd.DataFrame:
@@ -6472,8 +6496,10 @@ def situacao_dos_rios(tabela: pd.DataFrame, uf: str, recorte: config.Recorte, at
     referencias = cotas_de_referencia()
     com_referencia = rios.com_referencia(tabela, referencias)
     sem_simbolo = com_referencia["Situação"] == ""
+    st.html(ESTILO_DA_TELA_CHEIA_DOS_RIOS)
     if not rios.com_marca(referencias).empty:
-        st.html(rios.faixa(com_referencia, referencias, fluviometricas()))
+        with st.container(key="faixa_dos_rios"):
+            st.html(rios.faixa(com_referencia, referencias, fluviometricas()))
     valor = st.segmented_control("Número no mapa", list(rios.VALORES_NO_MAPA), default=list(rios.VALORES_NO_MAPA)[0],
                                  key="rios_valor") or list(rios.VALORES_NO_MAPA)[0]
     simbolos = rios.simbolos(com_referencia, valor)
@@ -6507,8 +6533,14 @@ def situacao_dos_rios(tabela: pd.DataFrame, uf: str, recorte: config.Recorte, at
 def niveis_dos_rios(com_referencia: pd.DataFrame, referencias: pd.DataFrame, ate: pd.Timestamp) -> None:
     # O quadro "Nível dos rios", como a planilha que a equipe preenchia à mão (pedidos de 07 e 08/12/2026):
     # a cota máxima dos três dias antes de hoje, a última, e a média, a máxima e a mínima das 24 h até
-    # ela, com as células na cor da marca alcançada
-    st.subheader("Nível dos rios")
+    # ela, com as células na cor da marca alcançada. Num expansor, aberto de início, para ir junto na
+    # tela cheia do mapa e ali recolher e liberar o mapa (pedido de 15/12/2026)
+    with st.container(key="nivel_dos_rios"):
+        with st.expander("Nível dos rios", expanded=True, icon=":material/table_chart:", key="expansor_nivel_dos_rios"):
+            quadro_dos_niveis(com_referencia, referencias, ate)
+
+
+def quadro_dos_niveis(com_referencia: pd.DataFrame, referencias: pd.DataFrame, ate: pd.Timestamp) -> None:
     codigos = tuple(sorted(rios.com_marca(referencias)["CD_ESTACAO"]))
     leituras = carregar_rios_por_codigo(codigos, _em_utc(rios.inicio_do_quadro(ate)), _em_utc(ate))
     quadro = rios.quadro(leituras, com_referencia, referencias, fluviometricas(), ate)
