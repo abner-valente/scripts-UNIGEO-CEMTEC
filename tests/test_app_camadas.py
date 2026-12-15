@@ -1,7 +1,7 @@
 """O mapa de camadas: as peças de pydeck dos mapas navegáveis, as legendas e o quadro que liga, desliga,
 dá a opacidade e empilha as camadas."""
 import json
-from datetime import datetime
+from datetime import date
 
 import numpy as np
 import pandas as pd
@@ -400,25 +400,54 @@ FUSO_MS = "America/Campo_Grande"
 AGORA = pd.Timestamp("2026-11-30 10:42", tz=FUSO_MS)
 
 
-def test_sem_data_escolhida_a_janela_termina_agora():
-    assert camadas.fim_da_janela(None, AGORA) == (AGORA, True)
+def em_ms(texto: str) -> pd.Timestamp:
+    return pd.Timestamp(texto, tz=FUSO_MS)
 
 
-def test_a_data_escolhida_vira_o_fim_da_janela_no_fuso_do_estado():
-    fim, tempo_real = camadas.fim_da_janela(datetime(2026, 11, 20, 15, 0), AGORA)
-
-    assert (fim, tempo_real) == (pd.Timestamp("2026-11-20 15:00", tz=FUSO_MS), False)
-
-
-def test_um_momento_que_ainda_nao_chegou_vale_agora():
-    assert camadas.fim_da_janela(datetime(2026, 11, 30, 23, 0), AGORA) == (AGORA, True)
+def test_sem_datas_a_linha_do_tempo_e_os_30_dias_ate_agora():
+    assert camadas.linha_do_tempo_escolhida(None, None, AGORA) == camadas.LinhaDoTempo(
+        AGORA - pd.Timedelta(days=30), AGORA, True)
 
 
-def test_a_hora_que_o_horario_de_verao_pulou_vai_para_a_seguinte():
+def test_as_datas_escolhidas_sao_dias_inteiros_no_fuso_do_estado():
+    linha = camadas.linha_do_tempo_escolhida(date(2026, 11, 13), date(2026, 11, 20), AGORA)
+
+    assert linha == camadas.LinhaDoTempo(em_ms("2026-11-13 00:00"), em_ms("2026-11-21 00:00"), False)
+
+
+def test_so_com_a_data_fim_a_linha_do_tempo_volta_30_dias():
+    linha = camadas.linha_do_tempo_escolhida(None, date(2026, 11, 20), AGORA)
+
+    assert linha == camadas.LinhaDoTempo(em_ms("2026-10-22 00:00"), em_ms("2026-11-21 00:00"), False)
+
+
+@pytest.mark.parametrize("fim", [None, date(2026, 11, 30)])
+def test_sem_a_data_fim_ou_com_ela_hoje_a_linha_do_tempo_vai_ate_agora(fim):
+    # O pedido de 15/12/2026: tocar em looping do dia 13 até hoje, com o fim andando no tempo real
+    linha = camadas.linha_do_tempo_escolhida(date(2026, 11, 28), fim, AGORA)
+
+    assert linha == camadas.LinhaDoTempo(em_ms("2026-11-28 00:00"), AGORA, True)
+
+
+def test_a_linha_do_tempo_mais_longa_que_30_dias_fica_nos_30_dias_a_partir_do_inicio():
+    linha = camadas.linha_do_tempo_escolhida(date(2026, 9, 1), None, AGORA)
+
+    assert (linha.inicio, linha.fim, linha.tempo_real) == (em_ms("2026-09-01 00:00"), em_ms("2026-10-01 00:00"), False)
+    assert "termina em 01/10/2026 00:00" in linha.aviso
+
+
+def test_com_o_inicio_depois_do_fim_a_linha_do_tempo_fica_nos_30_dias_ate_o_fim():
+    linha = camadas.linha_do_tempo_escolhida(date(2026, 11, 25), date(2026, 11, 20), AGORA)
+
+    assert (linha.inicio, linha.fim, linha.tempo_real) == (em_ms("2026-10-22 00:00"), em_ms("2026-11-21 00:00"), False)
+    assert "depois da data fim" in linha.aviso
+
+
+def test_a_meia_noite_que_o_horario_de_verao_pulou_vai_para_a_01h():
     # 04/11/2018: em MS, o relógio pulou da meia-noite para a 01:00
-    fim, _ = camadas.fim_da_janela(datetime(2018, 11, 4, 0, 0), AGORA)
+    linha = camadas.linha_do_tempo_escolhida(date(2018, 11, 4), date(2018, 11, 10), AGORA)
 
-    assert fim == pd.Timestamp("2018-11-04 01:00", tz=FUSO_MS)
+    assert linha == camadas.LinhaDoTempo(em_ms("2018-11-04 01:00"), em_ms("2018-11-11 00:00"), False)
 
 
 @pytest.mark.parametrize("horas, quantos, primeiro, penultimo", [
@@ -438,13 +467,29 @@ def test_os_quadros_da_linha_do_tempo_seguem_o_relogio_do_estado_e_terminam_agor
     assert {depois - antes for antes, depois in zip(quadros[:-2], quadros[1:-1])} == {pd.Timedelta(hours=horas)}
 
 
-def test_a_data_escolhida_na_hora_do_passo_nao_sai_duas_vezes_na_linha_do_tempo():
+def test_o_fim_na_hora_do_passo_nao_sai_duas_vezes_na_linha_do_tempo():
     fim = pd.Timestamp("2026-11-20 18:00", tz=FUSO_MS)
 
     quadros = camadas.quadros_da_linha_do_tempo(fim, 6)
 
-    assert quadros[0] == pd.Timestamp("2026-10-21 18:00", tz=FUSO_MS)   # os 30 dias inteiros
+    assert quadros[0] == pd.Timestamp("2026-10-22 00:00", tz=FUSO_MS)   # o primeiro que termina depois do começo
     assert quadros[-2:] == [pd.Timestamp("2026-11-20 12:00", tz=FUSO_MS), fim]
+
+
+@pytest.mark.parametrize("horas, quantos, primeiro", [
+    (1, 59, "2026-12-13 01:00"),
+    (24, 3, "2026-12-14 00:00"),
+])
+def test_do_dia_13_a_hoje_os_quadros_vao_do_inicio_ate_agora(horas, quantos, primeiro):
+    # O pedido de 15/12/2026: de 24 em 24 h, com a janela de 24 h, o dia 13, o 14 e hoje até agora
+    agora = pd.Timestamp("2026-12-15 10:42", tz=FUSO_MS)
+    linha = camadas.linha_do_tempo_escolhida(date(2026, 12, 13), date(2026, 12, 15), agora)
+
+    quadros = camadas.quadros_da_linha_do_tempo(linha.fim, horas, linha.inicio)
+
+    assert len(quadros) == quantos
+    assert quadros[0] == pd.Timestamp(primeiro, tz=FUSO_MS)
+    assert quadros[-1] == agora
 
 
 def test_na_linha_do_tempo_a_meia_noite_que_o_horario_de_verao_pulou_vai_para_a_01h():

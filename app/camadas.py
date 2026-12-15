@@ -372,34 +372,63 @@ def disponiveis(com_o_banco: bool, catalogo: tuple[Camada, ...] = CATALOGO) -> t
     return tuple(camada for camada in catalogo if com_o_banco or not camada.do_banco)
 
 
-def fim_da_janela(escolhido, agora: pd.Timestamp) -> tuple[pd.Timestamp, bool]:
-    # Onde a janela de tempo termina: na data e hora escolhidas (sem fuso, as de `agora`) ou, com o
-    # campo vazio ou num momento que ainda não chegou, agora. O segundo valor diz se é o tempo real
-    # (pedido de 30/11/2026). Antes de 2019 MS tinha horário de verão: a hora que não existiu vai para a
-    # seguinte e a que se repetiu fica com a segunda
-    if escolhido is None:
-        return agora, True
-    fixo = pd.Timestamp(escolhido).tz_localize(agora.tz, nonexistent="shift_forward", ambiguous=False)
-    return (agora, True) if fixo >= agora else (fixo, False)
-
-
-# A linha do tempo do mapa (pedido de 04/12/2026): os últimos 30 dias até a data e hora escolhidas, ou
-# até agora, com a janela de tempo inteira terminando em cada quadro, andando de 1, 3, 6 ou 24 h (os de
-# 12 e 48 h da primeira versão confundiam)
+# A linha do tempo do mapa (pedido de 04/12/2026): até 30 dias, com a janela de tempo inteira
+# terminando em cada quadro, andando de 1, 3, 6 ou 24 h (os de 12 e 48 h da primeira versão confundiam)
 DIAS_DA_LINHA_DO_TEMPO = 30
 PASSOS_DA_LINHA_DO_TEMPO = (1, 3, 6, 24)
 
 
-def quadros_da_linha_do_tempo(fim: pd.Timestamp, horas: int,
+@dataclass(frozen=True)
+class LinhaDoTempo:
+    inicio: pd.Timestamp
+    fim: pd.Timestamp
+    tempo_real: bool      # o fim é agora, e o mapa anda com ele
+    aviso: str = ""       # por que a linha do tempo não ficou nas datas escolhidas
+
+
+def _meia_noite(dia, fuso) -> pd.Timestamp:
+    # Antes de 2019 MS tinha horário de verão, que começava à meia-noite: a hora que não existiu vai
+    # para a seguinte
+    return pd.Timestamp(dia).tz_localize(fuso, nonexistent="shift_forward", ambiguous=False)
+
+
+def linha_do_tempo_escolhida(inicio, fim, agora: pd.Timestamp,
+                             dias: int = DIAS_DA_LINHA_DO_TEMPO) -> LinhaDoTempo:
+    # Da data início à data fim escolhidas (pedido de 15/12/2026, no lugar da data e hora de 30/11), em
+    # dias inteiros no relógio do estado: da meia-noite do início à meia-noite depois do fim. Sem a data
+    # fim, ou com um fim que ainda não acabou (hoje), até agora, no tempo real; sem a data início, os
+    # `dias` até o fim. Mais longa que `dias`, a linha fica nos `dias` a partir do início; com o início
+    # depois do fim, nos `dias` até o fim
+    limite = pd.Timedelta(days=dias)
+    comeco = _meia_noite(inicio, agora.tz) if inicio is not None else None
+    termino = _meia_noite(pd.Timestamp(fim) + pd.Timedelta(days=1), agora.tz) if fim is not None else agora
+    aviso = ""
+    if comeco is not None and comeco >= min(termino, agora):
+        aviso = (f"A data início ({inicio:%d/%m/%Y}) é depois da data fim: a linha do tempo ficou nos {dias} dias "
+                 "até a data fim.")
+        comeco = None
+    if comeco is not None and termino - comeco > limite:
+        termino = comeco + limite
+        aviso = (f"A linha do tempo vai até {dias} dias: com a data início em {inicio:%d/%m/%Y}, ela termina em "
+                 f"{termino:%d/%m/%Y %H:%M}.")
+    tempo_real = termino >= agora
+    if tempo_real:
+        termino = agora
+    return LinhaDoTempo(comeco if comeco is not None else termino - limite, termino, tempo_real, aviso)
+
+
+def quadros_da_linha_do_tempo(fim: pd.Timestamp, horas: int, inicio: pd.Timestamp | None = None,
                               dias: int = DIAS_DA_LINHA_DO_TEMPO) -> list[pd.Timestamp]:
-    # O fim de cada quadro: as horas do relógio do estado múltiplas do passo nos últimos `dias` (de 6
-    # em 6 h, a meia-noite, as 06:00, as 12:00 e as 18:00; de 24 em 24 h, a meia-noite) e, por último,
-    # o próprio `fim`. Os quadros não mudam com o passar das horas, e a carga deles fica no cache; só o
-    # último anda com o agora. Antes de 2019, a hora que o horário de verão pulou vai para a seguinte,
-    # como em fim_da_janela
+    # O fim de cada quadro: as horas do relógio do estado múltiplas do passo depois do `inicio` (sem
+    # ele, nos últimos `dias`) até o `fim` (de 6 em 6 h, a meia-noite, as 06:00, as 12:00 e as 18:00; de
+    # 24 em 24 h, a meia-noite) e, por último, o próprio `fim`. O primeiro é o que termina depois do
+    # início: do dia 13 a hoje, de 24 em 24 h com a janela de 24 h, o dia 13, o 14 e hoje até agora. Os
+    # quadros não mudam com o passar das horas, e a carga deles fica no cache; só o último anda com o
+    # agora. Antes de 2019, a hora que o horário de verão pulou vai para a seguinte, como em _meia_noite
     relogio = fim.tz_localize(None)
+    comeco = inicio.tz_localize(None) if inicio is not None else relogio - pd.Timedelta(days=dias)
     passo = f"{horas}h"
-    marcas = pd.date_range((relogio - pd.Timedelta(days=dias)).ceil(passo), relogio.floor(passo), freq=passo)
+    marcas = pd.date_range(comeco.floor(passo) + pd.Timedelta(hours=horas), relogio.floor(passo), freq=passo)
     quadros = [marca.tz_localize(fim.tz, nonexistent="shift_forward", ambiguous=False) for marca in marcas]
     if not quadros or quadros[-1] != fim:
         quadros.append(fim)

@@ -6646,17 +6646,18 @@ GRANDEZAS_DAS_CAMADAS = ["Chuva", "Temperatura", "Umidade", "Vento", "Risco de F
 # O mapa com 82% da largura e a ficha da ocorrência clicada com 18% ao lado; a altura é a de 720 px
 # do protótipo com mais 40% (pedidos de 26/11/2026)
 PROPORCAO_DO_MAPA_DE_CAMADAS = [0.82, 0.18]
-# A linha acima do mapa (pedido de 30/11/2026): a data e hora, a janela de tempo, os raios, o mapa de
-# fundo e o botão "Camadas"
-PROPORCAO_DOS_CONTROLES = [1.3, 1, 1.3, 0.9, 0.9]
+# A linha acima do mapa (pedido de 30/11/2026): as datas início e fim (de 15/12/2026, no lugar da data
+# e hora), a janela de tempo, os raios, o mapa de fundo e o botão "Camadas"
+PROPORCAO_DOS_CONTROLES = [0.75, 0.75, 0.85, 1.3, 0.9, 1.2]
 ALTURA_DO_MAPA_DE_CAMADAS = 1008
 LEGENDA_DAS_ESTACOES = [("rgb({}, {}, {})".format(*interativo.COR_DA_ESTACAO[:3]), "Estação do INMET"),
                         ("rgb({}, {}, {})".format(*interativo.COR_DO_CEMADEN), "Pluviômetro do CEMADEN"),
                         ("rgb({}, {}, {})".format(*interativo.COR_DA_ANA), "Telemétrica da ANA")]
-# A linha do tempo com play, como as da página Raios (pedido de 04/12/2026): os 30 dias até a data e
-# hora escolhidas, ou até agora (camadas.quadros_da_linha_do_tempo). Cada quadro mostra a janela de
-# tempo inteira terminando nele, e o passo é de quanto a linha anda. As leituras dos 30 dias vêm de uma
-# vez (chuva_das_camadas): um quadro novo só recorta, interpola e desenha
+# A linha do tempo com play, como as da página Raios (pedido de 04/12/2026): da data início à data fim
+# escolhidas, ou os 30 dias até agora (camadas.linha_do_tempo_escolhida, quadros_da_linha_do_tempo).
+# Cada quadro mostra a janela de tempo inteira terminando nele, e o passo é de quanto a linha anda. As
+# leituras da linha inteira vêm de uma vez (chuva_das_camadas): um quadro novo só recorta, interpola e
+# desenha
 RITMOS_DAS_CAMADAS = {"Lento": 3.0, "Normal": 2.0, "Rápido": 1.5}
 PLAY_DAS_CAMADAS = Play(
     tocando="camadas_tocando", quando="quando_camadas", mostrado="camadas_mostrado", passo="passo_camadas",
@@ -6665,7 +6666,7 @@ PLAY_DAS_CAMADAS = Play(
     ritmos={f"{horas} h": RITMOS_DAS_CAMADAS for horas in camadas.PASSOS_DA_LINHA_DO_TEMPO}, padrao="24 h",
     ajuda_do_passo="De quanto a linha do tempo anda de um quadro para o outro. Cada quadro mostra a janela de tempo "
                    "inteira terminando nele: com a janela de 24 h e o passo de 6 h, as 24 h até as 00:00, até as "
-                   "06:00, até as 12:00... O último quadro é o da data e hora escolhidas, ou o de agora.",
+                   "06:00, até as 12:00... O último quadro é o do fim da data fim ou, sem ela, o de agora.",
     pelo_fim=True)
 
 
@@ -6673,21 +6674,21 @@ def _em_utc(momento) -> datetime:
     return pd.Timestamp(momento).tz_convert(config.FUSO_UTC).to_pydatetime()
 
 
-def carga_das_camadas(fim_da_linha: pd.Timestamp, rotulo: str) -> tuple[datetime, datetime]:
-    # O trecho das leituras que vem do banco de uma vez: a janela do primeiro quadro da linha do tempo,
-    # com a folga de 3 h de chuva_das_camadas, até a hora cheia do último. Custa o mesmo que só 24 h
-    # (~1,5 s, quase tudo para abrir o cache de cada estação), e a chave muda de hora em hora
-    fim = fim_da_linha.floor("h")
-    comeco, _ = chuva_calc.janela(fim - timedelta(days=camadas.DIAS_DA_LINHA_DO_TEMPO), rotulo)
-    return _em_utc(comeco - timedelta(hours=3)), _em_utc(fim)
+def carga_das_camadas(inicio_da_linha: pd.Timestamp, fim_da_linha: pd.Timestamp,
+                      rotulo: str) -> tuple[datetime, datetime]:
+    # O trecho das leituras que vem do banco de uma vez: a janela do primeiro quadro da linha do tempo
+    # (que termina depois do início dela), com a folga de 3 h de chuva_das_camadas, até a hora cheia do
+    # último. Os 30 dias custam o mesmo que só 24 h (~1,5 s, quase tudo para abrir o cache de cada
+    # estação), e a chave muda de hora em hora
+    comeco, _ = chuva_calc.janela(inicio_da_linha.floor("h"), rotulo)
+    return _em_utc(comeco - timedelta(hours=3)), _em_utc(fim_da_linha.floor("h"))
 
 
-def carga_dos_rios(fim_da_linha: pd.Timestamp) -> tuple[datetime, datetime]:
+def carga_dos_rios(inicio_da_linha: pd.Timestamp, fim_da_linha: pd.Timestamp) -> tuple[datetime, datetime]:
     # Os rios da linha do tempo inteira, de uma vez, como a chuva (carga_das_camadas): o que a situação
     # do primeiro quadro precisa para trás dele até a hora cheia depois do último. Uns 2,4 s para as
-    # ~250 mil leituras (07/12/2026); a chave muda de hora em hora
-    fim = fim_da_linha.ceil("h")
-    return _em_utc(fim - timedelta(days=camadas.DIAS_DA_LINHA_DO_TEMPO) - AGORA_DOS_RIOS), _em_utc(fim)
+    # ~250 mil leituras dos 30 dias (07/12/2026); a chave muda de hora em hora
+    return _em_utc(inicio_da_linha.floor("h") - AGORA_DOS_RIOS), _em_utc(fim_da_linha.ceil("h"))
 
 
 def chuva_das_camadas(rotulo: str, hora: pd.Timestamp, carga: tuple[datetime, datetime]) -> dict | None:
@@ -6971,15 +6972,20 @@ ESTILO_DA_TELA_CHEIA_DAS_CAMADAS = f"""<style>
 </style>"""
 
 
-def mascara_de_hoje(hoje: pd.Timestamp) -> str:
-    # O campo da data e hora vazio mostra a data de hoje, em cinza, no lugar de "dd/mm/yyyy" (pedido de
-    # 30/11/2026); a hora fica "--:--". É só a máscara: o campo continua vazio, no agora. Os pedaços do
-    # campo são do react-aria, que marca o pedaço vazio com data-placeholder
-    vazio = '.st-key-momento_camadas [data-placeholder="true"][data-type="{}"]'
-    return "<style>" + "".join(
-        f'{vazio.format(pedaco)} {{ font-size: 0; }} {vazio.format(pedaco)}::after {{ content: "{texto}"; '
-        "font-size: 0.875rem; }"
-        for pedaco, texto in (("day", f"{hoje:%d}"), ("month", f"{hoje:%m}"), ("year", f"{hoje:%Y}"))) + "</style>"
+def mascara_das_datas(inicio, fim) -> str:
+    # As datas início e fim vazias mostram, em cinza, no lugar de "dd/mm/yyyy", as datas que valem sem
+    # elas: 30 dias atrás e hoje (como a data de hoje no campo da data e hora, pedido de 30/11/2026). É
+    # só a máscara: o campo continua vazio. Os pedaços do campo são do react-aria, que marca o pedaço
+    # vazio com data-placeholder
+    regras = []
+    for chave, dia in (("inicio_camadas", inicio), ("fim_camadas", fim)):
+        if dia is None:
+            continue
+        vazio = f'.st-key-{chave} [data-placeholder="true"][data-type="{{}}"]'
+        regras += [f'{vazio.format(pedaco)} {{ font-size: 0; }} {vazio.format(pedaco)}::after {{ content: "{texto}"; '
+                   "font-size: 0.875rem; }"
+                   for pedaco, texto in (("day", f"{dia:%d}"), ("month", f"{dia:%m}"), ("year", f"{dia:%Y}"))]
+    return "<style>" + "".join(regras) + "</style>"
 
 
 @dataclass
@@ -7044,32 +7050,42 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     # A gaveta das retiradas flutua por cima da página; ela sai depois da chuva da janela escolhida,
     # com as que a regra da chuva tirar, mas aqui no começo
     lugar_da_gaveta = st.container()
-    momento_tela, janela_tela, raios_tela, fundo_tela, camadas_tela = st.columns(PROPORCAO_DOS_CONTROLES,
-                                                                                  vertical_alignment="bottom")
-    # A data e hora (pedido de 30/11/2026): vazia, é o agora, que se atualiza sozinho
-    st.html(mascara_de_hoje(pd.Timestamp.now(tz=recorte.fuso)))
-    escolhido = momento_tela.datetime_input(
-        "Data e hora", value=None, step=timedelta(hours=1), format="DD/MM/YYYY", key="momento_camadas",
-        help="Para pesquisar um evento: a janela de tempo" + (" e os raios terminam" if com_raios else " termina")
-             + " na data e hora escolhidas, e a linha do tempo volta 30 dias a partir delas. Vazio, com a data de "
-               "hoje em cinza, o mapa fica no agora e se atualiza sozinho a cada minuto.")
+    inicio_tela, fim_tela, janela_tela, raios_tela, fundo_tela, camadas_tela = st.columns(
+        PROPORCAO_DOS_CONTROLES, vertical_alignment="bottom")
+    # As datas início e fim, os extremos da linha do tempo (pedido de 15/12/2026, para tocar em looping
+    # só os dias de um evento). Vazias, são os 30 dias até agora, que anda sozinho a cada minuto; elas
+    # mostram as datas desses extremos em cinza (mascara_das_datas)
+    agora_da_tela = pd.Timestamp.now(tz=recorte.fuso)
+    hoje = agora_da_tela.date()
+    inicio_escolhido = inicio_tela.date_input(
+        "Data início", value=None, max_value=hoje, format="DD/MM/YYYY", key="inicio_camadas",
+        help="O começo da linha do tempo, à meia-noite. Vazia, ela começa 30 dias antes do fim. A linha do tempo vai "
+             "até 30 dias.")
+    fim_escolhido = fim_tela.date_input(
+        "Data fim", value=None, max_value=hoje, format="DD/MM/YYYY", key="fim_camadas",
+        help="O fim da linha do tempo, com o dia inteiro. Vazia ou hoje, ela vai até agora, e o mapa se atualiza "
+             "sozinho a cada minuto.")
+    linha = camadas.linha_do_tempo_escolhida(inicio_escolhido, fim_escolhido, agora_da_tela)
+    # A data fim que vale sem ela é o último dia inteiro da linha do tempo: hoje, no tempo real
+    ultimo_dia = hoje if linha.tempo_real else (linha.fim - timedelta(minutes=1)).date()
+    st.html(mascara_das_datas(None if inicio_escolhido else linha.inicio, None if fim_escolhido else ultimo_dia))
     escolha = janela_tela.selectbox(
         "Janela de tempo", list(JANELAS_DAS_CAMADAS), index=list(JANELAS_DAS_CAMADAS).index("24 h"),
         key="janela_camadas",
         help="A chuva" + (" e a densidade de raios contam" if com_raios else " conta")
              + " para trás a partir da última hora com leitura do INMET; os relatos do CICOE, a partir de agora, "
-               "pela data e horário da observação. Com a data e hora escolhidas, tudo conta a partir delas. Os "
-               "30 dias são as últimas 720 h, e não o mês do calendário, como o Mensal da página Chuva. Na linha "
-               "do tempo, cada quadro mostra a janela inteira terminando nele.")
+               "pela data e horário da observação. Num quadro de antes na linha do tempo, tudo conta a partir do "
+               "fim dele. Os 30 dias são as últimas 720 h, e não o mês do calendário, como o Mensal da página "
+               "Chuva. Na linha do tempo, cada quadro mostra a janela inteira terminando nele.")
     rotulo = JANELAS_DAS_CAMADAS[escolha]
-    fim_da_tela, tempo_real_da_tela = camadas.fim_da_janela(escolhido, pd.Timestamp.now(tz=recorte.fuso))
+    fim_da_tela, tempo_real_da_tela = linha.fim, linha.tempo_real
     janela_raios = None
     if com_raios:
         janela_raios = raios_tela.segmented_control(
             "Raios", raios.JANELAS_DO_AGORA, default=raios.JANELAS_DO_AGORA[-1],
             format_func=lambda minutos: f"{minutos} min", key="raios_camadas",
-            help="Os flashes dos últimos minutos até a data e hora escolhidas, ou até agora com o campo vazio, "
-                 "com a cor pela idade.") or raios.JANELAS_DO_AGORA[-1]
+            help="Os flashes dos últimos minutos até o fim do quadro da linha do tempo (no último, sem a data fim, "
+                 "até agora), com a cor pela idade.") or raios.JANELAS_DO_AGORA[-1]
     fundo_tela.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
                         help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado "
                              "e dos municípios.")
@@ -7086,11 +7102,13 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             st.caption(f"**{grupo}**")
             for camada in do_grupo:
                 st.toggle(f":material/{camada.icone}: {camada.nome}", value=camada.ligada, key=f"camada_{camada.chave}")
-    # A linha do tempo: o último quadro é o da data e hora escolhidas, ou o agora, que anda a cada
-    # minuto (sem os segundos, para a linha não mudar a cada passo do play); os de antes são horas
-    # cheias, e neles tudo conta até o fim do quadro, como com uma data e hora escolhidas
-    fim_da_linha = fim_da_tela.floor("min")
-    quadros = camadas.quadros_da_linha_do_tempo(fim_da_linha, PLAY_DAS_CAMADAS.passos[passo] // 60)
+    if linha.aviso:
+        st.warning(linha.aviso, icon=":material/date_range:")
+    # A linha do tempo: o último quadro é o do fim da data fim, ou o agora, que anda a cada minuto (sem
+    # os segundos, para a linha não mudar a cada passo do play, nem o começo dela, sem a data início);
+    # os de antes são horas cheias, e neles tudo conta até o fim do quadro
+    fim_da_linha, inicio_da_linha = fim_da_tela.floor("min"), linha.inicio.floor("min")
+    quadros = camadas.quadros_da_linha_do_tempo(fim_da_linha, PLAY_DAS_CAMADAS.passos[passo] // 60, inicio_da_linha)
     duracao = timedelta(hours=chuva_calc.horas_da_janela(fim_da_linha, rotulo))
     with st.container(key="linha_do_tempo_camadas"):
         quadro = linha_do_tempo_com_play(quadros, passo, tocando, ritmo, PLAY_DAS_CAMADAS,
@@ -7106,7 +7124,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         # trecho) saem daqui do mesmo jeito
         hora = agora.floor("h")
         # Com o imóvel do CAR, a chuva vem mesmo com as camadas dela desligadas: o resumo do imóvel a usa
-        chuva = (chuva_das_camadas(rotulo, hora, carga_das_camadas(fim_da_linha, rotulo))
+        chuva = (chuva_das_camadas(rotulo, hora, carga_das_camadas(inicio_da_linha, fim_da_linha, rotulo))
                  if ligadas & DAS_LEITURAS or imovel is not None else None)
         automaticas = chuva["automaticas"] if chuva is not None else {}
         pela_regra = chuva["pela_regra"] if chuva is not None else {}
@@ -7285,8 +7303,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
 
         def dos_raios_recentes(opacidade: float) -> list[pdk.Layer]:
             # Como o Agora da página Raios: um a um, e acima de raios.LIMITE_DE_PONTOS os mais velhos em
-            # quadradinhos. Com a data e hora escolhidas, ou num quadro de antes na linha do tempo, os
-            # minutos contam até elas, e só eles vêm do banco, como num quadro do Agora
+            # quadradinhos. Num quadro de antes na linha do tempo, ou no fim da data fim, os minutos contam
+            # até o fim dele, e só eles vêm do banco, como num quadro do Agora
             try:
                 if tempo_real:
                     minuto = datetime.now(config.FUSO_UTC)
@@ -7321,8 +7339,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         def dos_rios(opacidade: float, sem_usinas: bool = False) -> list[pdk.Layer]:
             # As fluviométricas da ANA na cor da tendência da cota nas 24 h até a última leitura de cada uma,
             # como o "Agora" da página Rios (pedido de 07/12/2026), com a variação escrita embaixo. No tempo
-            # real, a mesma consulta da página, que fica no cache das duas; num quadro de antes, ou com a
-            # data e hora escolhidas, a linha do tempo inteira vem de uma vez e cada quadro recorta a sua.
+            # real, a mesma consulta da página, que fica no cache das duas; num quadro de antes, ou no fim
+            # da data fim, a linha do tempo inteira vem de uma vez e cada quadro recorta a sua.
             # Sem as usinas, a mesma consulta e o mesmo desenho, só sem as estações delas
             chave, fora = ("rios_sem_usinas", " fora das usinas") if sem_usinas else ("rios", "")
             cadastro = fluviometricas()
@@ -7333,7 +7351,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                 leituras = carregar_rios(_em_utc(ate_dos_rios - AGORA_DOS_RIOS), _em_utc(ate_dos_rios))
             else:
                 ate_dos_rios = agora
-                leituras = rios.recortadas(carregar_rios(*carga_dos_rios(fim_da_linha)), agora)
+                leituras = rios.recortadas(carregar_rios(*carga_dos_rios(inicio_da_linha, fim_da_linha)), agora)
             ate_dos_rios = ate_dos_rios.tz_convert(recorte.fuso)
             tabela = rios.situacao(leituras, cadastro, ate_dos_rios)
             if tabela.empty:
@@ -7354,7 +7372,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                                                  id="rotulos_rios")]
 
         # Os pontos de cada serviço desenhado, para a ficha do que for clicado. A janela da barra lateral
-        # vale também para eles, contada a partir de agora (ou da data e hora escolhidas) pela data da
+        # vale também para eles, contada a partir de agora (ou do fim do quadro) pela data da
         # observação (pedido de 26/11/2026): um relato das 07:00 ficaria de fora da janela da chuva, que
         # termina na última hora do INMET
         pontos_dos_servicos: dict[str, pd.DataFrame] = {}
@@ -7406,8 +7424,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         estado = st.session_state
         retiradas = tuple(sorted((grandeza, tuple(sorted(map(str, lista))))
                                  for grandeza, lista in estado.get("retiradas", {}).items()))
-        return (agora, tempo_real, escolha, rotulo, fim_da_linha, uf, tocando, janela_raios, tuple(pilha),
-                frozenset(ligadas), imovel.chave if imovel is not None else None,
+        return (agora, tempo_real, escolha, rotulo, inicio_da_linha, fim_da_linha, uf, tocando, janela_raios,
+                tuple(pilha), frozenset(ligadas), imovel.chave if imovel is not None else None,
                 frozenset(estado.get("devolvidas", set())), retiradas)
 
     pronto = st.session_state.pop(QUADRO_SEGUINTE_DAS_CAMADAS, None)
@@ -7486,8 +7504,8 @@ def pagina_camadas() -> None:
     st.title("Mapa de camadas")
     com_raios = fonte.tem_raios()
     st.caption(f"Os produtos do painel como camadas de um SIG, em {config.NOME_UF}: ligue e desligue no botão "
-               "**Camadas**, acima do mapa. Ele se atualiza sozinho a cada minuto; com uma data e hora escolhidas, "
-               "mostra a janela até elas. Na linha do tempo, logo acima do mapa, ele volta até 30 dias: cada quadro "
+               "**Camadas**, acima do mapa. Ele se atualiza sozinho a cada minuto. A linha do tempo, logo acima do "
+               "mapa, vai da data início à data fim, até 30 dias; sem elas, são os 30 dias até agora. Cada quadro "
                "mostra a janela de tempo inteira até ele, e o ▶ anda de passo em passo, em looping, até você pausar."
                + ("" if com_raios else " Os raios e os rios só vêm do banco: lendo das APIs, as camadas deles não "
                                        "aparecem."))
