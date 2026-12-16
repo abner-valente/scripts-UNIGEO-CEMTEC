@@ -7,11 +7,12 @@ pelo main.py, e nada aqui altera o que eles produzem.
 Para abrir:  streamlit run app/explorador.py
 """
 import base64
+import html
 import io
 import math
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -6780,13 +6781,48 @@ ALTURA_DO_GRAFICO_DA_FICHA = 200
 # As camadas que precisam das leituras das estações na janela
 DAS_LEITURAS = {"chuva", "estacoes_chuva", "risco_de_fogo", *VARIAVEIS_DAS_CAMADAS, *ESTACOES_DAS_VARIAVEIS}
 GRANDEZAS_DAS_CAMADAS = ["Chuva", "Temperatura", "Umidade", "Vento", "Risco de Fogo"]
-# O mapa com 82% da largura e a ficha da ocorrência clicada com 18% ao lado; a altura é a de 720 px
-# do protótipo com mais 40% (pedidos de 26/11/2026)
-PROPORCAO_DO_MAPA_DE_CAMADAS = [0.82, 0.18]
-# A linha acima do mapa (pedido de 30/11/2026): as datas início e fim (de 15/12/2026, no lugar da data
-# e hora), a janela de tempo, os raios, o mapa de fundo e o botão "Camadas"
-PROPORCAO_DOS_CONTROLES = [0.75, 0.75, 0.85, 1.3, 0.9, 1.2]
-ALTURA_DO_MAPA_DE_CAMADAS = 1008
+# O layout de 16/12/2026, como o do painel de clima da Aprosoja/MS: o mapa à esquerda, com os filtros e
+# a linha do tempo em cima dele, e as informações num painel à direita. Os dois lados com a altura da
+# tela: a página não rola, o mapa ocupa o que sobra embaixo da linha do tempo e o painel rola sozinho.
+# Os contêineres do Streamlit são itens flex com `flex: 1 1 0%`, que ignoram a altura: sem o
+# `flex: none`, os dois lados ficavam com a altura do conteúdo
+PROPORCAO_DO_PAINEL_DAS_CAMADAS = [0.65, 0.35]
+ESTILO_DO_PAINEL_DAS_CAMADAS = """<style>
+.stMainBlockContainer {padding-top: 3.4rem; padding-bottom: 0}
+.st-key-painel_das_camadas .st-key-gaveta_retiradas_camadas {position: static; width: auto !important;
+    max-height: none; overflow: visible; padding: 0; z-index: auto}
+.st-key-painel_das_camadas .st-key-gaveta_retiradas_camadas details {box-shadow: none}
+.st-key-lado_do_mapa_das_camadas, .st-key-painel_das_camadas {flex: none !important;
+    height: calc(100dvh - 4.4rem) !important; min-height: 620px}
+.st-key-lado_do_mapa_das_camadas {flex-wrap: nowrap}
+.st-key-lado_do_mapa_das_camadas > div:has(> .st-key-caixa_do_mapa_das_camadas),
+.st-key-caixa_do_mapa_das_camadas {flex: 1 1 0; min-height: 380px}
+.st-key-painel_das_camadas {overflow-y: auto; overflow-x: hidden; padding-right: 0.5rem; scrollbar-width: thin;
+    flex-wrap: nowrap}
+.cab-camadas {background: linear-gradient(135deg, #0d3b5e 0%, #12507a 100%); color: #fff; border-radius: 10px;
+    padding: 14px 18px 14px}
+.cab-camadas .cab-sobre {font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: #9fd0f0;
+    font-weight: 600}
+.cab-camadas .cab-titulo {font-size: 1.45rem; font-weight: 700; line-height: 1.25; margin-top: 2px}
+.cab-camadas .cab-quando {font-size: 0.86rem; margin-top: 8px; display: flex; align-items: center; gap: 8px}
+.cab-camadas .cab-janela {font-size: 0.82rem; color: #cfe6f5; margin-top: 2px}
+.cab-camadas .cab-ponto {width: 9px; height: 9px; border-radius: 50%; background: #9fb3c2; flex: none}
+.cab-camadas .cab-ponto.ao-vivo {background: #4ade80; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7);
+    animation: pulso-camadas 2s infinite}
+@keyframes pulso-camadas {70% {box-shadow: 0 0 0 7px rgba(74, 222, 128, 0)} 100% {box-shadow: 0 0 0 0 rgba(74, 222, 128, 0)}}
+.num-camadas-titulo {font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;
+    opacity: 0.65; margin: 2px 0 6px}
+.num-camadas {display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    border: 1px solid rgba(128, 128, 128, 0.28); border-radius: 10px; overflow: hidden}
+.num-camadas .num {padding: 10px 14px; border-right: 1px solid rgba(128, 128, 128, 0.2);
+    border-bottom: 1px solid rgba(128, 128, 128, 0.2); margin: 0 -1px -1px 0}
+.num-camadas .num-rotulo {font-size: 0.78rem; opacity: 0.7}
+.num-camadas .num-valor {font-size: 1.45rem; font-weight: 700; line-height: 1.3}
+.num-camadas .num-valor small {font-size: 0.85rem; font-weight: 600; opacity: 0.8}
+.num-camadas .num-sub {font-size: 0.74rem; opacity: 0.6; line-height: 1.25}
+.dica-camadas {border: 1px dashed rgba(128, 128, 128, 0.45); border-radius: 10px; padding: 12px 14px;
+    font-size: 0.86rem; opacity: 0.8}
+</style>"""
 LEGENDA_DAS_ESTACOES = [("rgb({}, {}, {})".format(*interativo.COR_DA_ESTACAO[:3]), "Estação do INMET"),
                         ("rgb({}, {}, {})".format(*interativo.COR_DO_CEMADEN), "Pluviômetro do CEMADEN"),
                         ("rgb({}, {}, {})".format(*interativo.COR_DA_ANA), "Telemétrica da ANA")]
@@ -7141,10 +7177,35 @@ class QuadroDasCamadas:
     legendas: dict[str, str]
     pontos_dos_servicos: dict[str, pd.DataFrame]
     rios_no_mapa: dict
+    # Os números do quadro, nos cartões do painel à direita: (rótulo, valor em HTML, complemento)
+    numeros: list[tuple[str, str, str]] = field(default_factory=list)
 
 
 # Na Session State, o quadro seguinte do play do Mapa de camadas, montado de antemão, com a chave dele
 QUADRO_SEGUINTE_DAS_CAMADAS = "quadro_seguinte_camadas"
+
+
+def cabecalho_do_painel(tempo_real: bool, agora: pd.Timestamp, escolha: str, quando: str) -> str:
+    # O cartão do alto do painel, no lugar do título da página: ao vivo ou o quadro da linha do tempo,
+    # com a janela
+    if tempo_real:
+        estado = '<span class="cab-ponto ao-vivo"></span>Ao vivo · atualiza sozinho a cada minuto'
+    else:
+        estado = f'<span class="cab-ponto"></span>Quadro da linha do tempo · até {agora:%d/%m/%Y %H:%M}'
+    return (f'<div class="cab-camadas"><div class="cab-sobre">CICOE · {html.escape(config.NOME_UF)}</div>'
+            '<div class="cab-titulo">Mapa de camadas</div>'
+            f'<div class="cab-quando">{estado}</div>'
+            f'<div class="cab-janela">Janela de {html.escape(escolha)}: {html.escape(quando)}</div></div>')
+
+
+def numeros_do_painel(numeros: list[tuple[str, str, str]]) -> str:
+    # Os cartões dos números do quadro, em grade, como os da Aprosoja/MS. O valor já vem em HTML (com a
+    # unidade em <small>); o rótulo e o complemento, que trazem nomes de estações, são escapados
+    cartoes = "".join(f'<div class="num"><div class="num-rotulo">{html.escape(rotulo)}</div>'
+                      f'<div class="num-valor">{valor}</div>'
+                      f'<div class="num-sub" title="{html.escape(sub)}">{html.escape(sub)}</div></div>'
+                      for rotulo, valor, sub in numeros)
+    return f'<div class="num-camadas-titulo">Neste quadro</div><div class="num-camadas">{cartoes}</div>'
 
 
 def ficha_das_camadas(aberto: tuple | None, feito: QuadroDasCamadas, duracao: timedelta) -> bool:
@@ -7181,34 +7242,43 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     # mexer neles refaz só este trecho. Cada camada só é carregada se estiver ligada
     # (camadas.montar). Pedidos de 26/11/2026: ao lado do mapa, só a ficha da ocorrência clicada;
     # embaixo, as legendas lado a lado. De 30/11/2026: os filtros numa linha só acima do mapa e, no
-    # lugar do quadro de camadas, o botão "Camadas" com a lista (a alternativa C do protótipo)
+    # lugar do quadro de camadas, o botão "Camadas" com a lista (a alternativa C do protótipo). De
+    # 16/12/2026, como o painel de clima da Aprosoja/MS: à esquerda, os filtros, a linha do tempo e o
+    # mapa; à direita, o painel das informações, de cima para baixo: o cartão do quadro com os números,
+    # a ficha, as legendas e o resto, e as gavetas das retiradas. Elas saem depois da chuva da janela
+    # escolhida, com as que a regra da chuva tirar, mas o lugar delas é reservado aqui; no painel, elas
+    # não flutuam como nas outras páginas (cobririam o cartão)
     uf = config.UF
     recorte = config.recorte_de(uf)
-    # A gaveta das retiradas flutua por cima da página; ela sai depois da chuva da janela escolhida,
-    # com as que a regra da chuva tirar, mas aqui no começo
-    lugar_da_gaveta = st.container()
-    inicio_tela, fim_tela, janela_tela, raios_tela, fundo_tela, camadas_tela = st.columns(
-        PROPORCAO_DOS_CONTROLES, vertical_alignment="bottom")
+    st.html(ESTILO_DO_PAINEL_DAS_CAMADAS + CURSOR_DO_MAPA_DE_CAMADAS + ESTILO_DA_TELA_CHEIA_DAS_CAMADAS)
+    esquerda, direita = st.columns(PROPORCAO_DO_PAINEL_DAS_CAMADAS, gap="medium")
+    lado = esquerda.container(key="lado_do_mapa_das_camadas", gap="small")
+    painel = direita.container(key="painel_das_camadas")
+    lugar_do_alto, lugar_da_ficha, lugar_do_resto = painel.container(), painel.container(), painel.container()
+    lugar_da_gaveta = painel.container(key="retiradas_no_painel")
+    # Os filtros lado a lado, cada um com a largura dele, quebrando a linha numa tela estreita
+    filtros = lado.container(horizontal=True, gap="small", vertical_alignment="bottom", key="filtros_das_camadas")
+    inicio_tela = fim_tela = janela_tela = raios_tela = camadas_tela = filtros
     # As datas início e fim, os extremos da linha do tempo (pedido de 15/12/2026, para tocar em looping
     # só os dias de um evento). Vazias, são os 30 dias até agora, que anda sozinho a cada minuto; elas
     # mostram as datas desses extremos em cinza (mascara_das_datas)
     agora_da_tela = pd.Timestamp.now(tz=recorte.fuso)
     hoje = agora_da_tela.date()
     inicio_escolhido = inicio_tela.date_input(
-        "Data início", value=None, max_value=hoje, format="DD/MM/YYYY", key="inicio_camadas",
+        "Data início", value=None, max_value=hoje, format="DD/MM/YYYY", key="inicio_camadas", width=140,
         help="O começo da linha do tempo, à meia-noite. Vazia, ela começa 30 dias antes do fim. A linha do tempo vai "
              "até 30 dias.")
     fim_escolhido = fim_tela.date_input(
-        "Data fim", value=None, max_value=hoje, format="DD/MM/YYYY", key="fim_camadas",
+        "Data fim", value=None, max_value=hoje, format="DD/MM/YYYY", key="fim_camadas", width=140,
         help="O fim da linha do tempo, com o dia inteiro. Vazia ou hoje, ela vai até agora, e o mapa se atualiza "
              "sozinho a cada minuto.")
     linha = camadas.linha_do_tempo_escolhida(inicio_escolhido, fim_escolhido, agora_da_tela)
     # A data fim que vale sem ela é o último dia inteiro da linha do tempo: hoje, no tempo real
     ultimo_dia = hoje if linha.tempo_real else (linha.fim - timedelta(minutes=1)).date()
-    st.html(mascara_das_datas(None if inicio_escolhido else linha.inicio, None if fim_escolhido else ultimo_dia))
+    lado.html(mascara_das_datas(None if inicio_escolhido else linha.inicio, None if fim_escolhido else ultimo_dia))
     escolha = janela_tela.selectbox(
         "Janela de tempo", list(JANELAS_DAS_CAMADAS), index=list(JANELAS_DAS_CAMADAS).index("24 h"),
-        key="janela_camadas",
+        key="janela_camadas", width=140,
         help="A chuva" + (" e a densidade de raios contam" if com_raios else " conta")
              + " para trás a partir da última hora com leitura do INMET; os relatos do CICOE, a partir de agora, "
                "pela data e horário da observação. Num quadro de antes na linha do tempo, tudo conta a partir do "
@@ -7220,38 +7290,40 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     if com_raios:
         janela_raios = raios_tela.segmented_control(
             "Raios", raios.JANELAS_DO_AGORA, default=raios.JANELAS_DO_AGORA[-1],
-            format_func=lambda minutos: f"{minutos} min", key="raios_camadas",
+            format_func=lambda minutos: f"{minutos} min", key="raios_camadas", width="content",
             help="Os flashes dos últimos minutos até o fim do quadro da linha do tempo (no último, sem a data fim, "
                  "até agora), com a cor pela idade.") or raios.JANELAS_DO_AGORA[-1]
-    fundo_tela.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
-                        help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado "
-                             "e dos municípios.")
     # O botão diz quantas estão ligadas antes de a lista ser desenhada: a conta vem do estado das
     # chaves (o clique já está nele quando o trecho se refaz) ou, na primeira vez, do catálogo
     ligadas = {camada.chave for camada in catalogo
                if not camada.sempre and st.session_state.get(f"camada_{camada.chave}", camada.ligada)}
     with camadas_tela.popover(f"Camadas · {len(ligadas)} ligada{'' if len(ligadas) == 1 else 's'}",
-                              icon=":material/layers:", width="stretch",
+                              icon=":material/layers:", width="content",
                               help="Liga e desliga as camadas do mapa; os limites do estado e dos municípios ficam "
                                    "sempre. Os relatos, os raios, as estações e os rios ficam por cima das "
                                    "variáveis; entre as variáveis, a de cima na lista fica por cima no mapa."):
+        # O mapa de fundo veio da linha dos filtros para cá (16/12/2026), para eles caberem numa linha só
+        st.caption("**Fundo**")
+        st.toggle(":material/public: Mapa de fundo", value=True, key="fundo_interativo",
+                  help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado e dos "
+                       "municípios.")
         for grupo, do_grupo in camadas.por_grupo(catalogo):
             st.caption(f"**{grupo}**")
             for camada in do_grupo:
                 st.toggle(f":material/{camada.icone}: {camada.nome}", value=camada.ligada, key=f"camada_{camada.chave}")
     if linha.aviso:
-        st.warning(linha.aviso, icon=":material/date_range:")
+        lado.warning(linha.aviso, icon=":material/date_range:")
     # A linha do tempo: o último quadro é o do fim da data fim, ou o agora, que anda a cada minuto (sem
     # os segundos, para a linha não mudar a cada passo do play, nem o começo dela, sem a data início);
     # os de antes são horas cheias, e neles tudo conta até o fim do quadro
     fim_da_linha, inicio_da_linha = fim_da_tela.floor("min"), linha.inicio.floor("min")
     quadros = camadas.quadros_da_linha_do_tempo(fim_da_linha, PLAY_DAS_CAMADAS.passos[passo] // 60, inicio_da_linha)
     duracao = timedelta(hours=chuva_calc.horas_da_janela(fim_da_linha, rotulo))
-    with st.container(key="linha_do_tempo_camadas"):
+    with lado.container(key="linha_do_tempo_camadas"):
         quadro = linha_do_tempo_com_play(quadros, passo, tocando, ritmo, PLAY_DAS_CAMADAS,
                                          rotulo=lambda fim: f"{fim - duracao:%d/%m %H:%M} a {fim:%d/%m %H:%M}")
     agora, tempo_real = (fim_da_tela, tempo_real_da_tela) if quadro == quadros[-1] else (quadro, False)
-    mapa_tela, ficha_tela = st.columns(PROPORCAO_DO_MAPA_DE_CAMADAS)
+    caixa_do_mapa = lado.container(key="caixa_do_mapa_das_camadas")
     pilha = camadas.empilhadas(ligadas, catalogo)
     produto, legenda_da_chuva = variaveis.por_nome("Chuva acumulada"), chuva_calc.legenda(escolha)
 
@@ -7271,6 +7343,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         # O que cada camada desenhou (sob o mapa, de cima para baixo), as frases que vêm depois (o crédito
         # do CEMADEN, as estações retiradas), os avisos e a legenda de cada camada
         resumo, notas, avisos, legendas = [], [], [], {}
+        # Os números dos cartões do painel, por camada (veja o fim deste trecho)
+        numeros: dict[str, tuple[str, str, str]] = {}
         if ligadas & DAS_LEITURAS and chuva is None:
             avisos.append(f"Nenhuma estação do INMET mandou leitura na janela de {escolha}: o mapa sai sem as camadas "
                           "das estações.")
@@ -7461,6 +7535,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             pontos, resto = raios.um_a_um_e_o_resto(flashes, instante, janela_raios, recorte.fuso, ao_vivo=tempo_real)
             dos_minutos = (f"raios dos últimos {janela_raios} min" if tempo_real
                            else f"raios dos {janela_raios} min até {agora:%d/%m %H:%M}")
+            numeros["raios_recentes"] = ("Raios", inteiro_br(len(pontos) + len(resto)),
+                                         f"flashes nos {janela_raios} min até {agora:%H:%M}")
             resumo.append(f"{dos_minutos}: {inteiro_br(len(pontos) + len(resto))} flashes"
                           + (f", os {inteiro_br(len(resto))} mais velhos em quadradinhos" if not resto.empty else ""))
             pecas = camadas.flashes_por_tempo(pontos, opacidade, com_balao=not tocando)
@@ -7524,6 +7600,8 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                 return []
             pontos = servicos.desde(todos, inicio_dos_pontos, None if tempo_real else agora)
             pontos_dos_servicos[servico.chave] = pontos
+            numeros[servico.chave] = (servico.plural[:1].upper() + servico.plural[1:], inteiro_br(len(pontos)),
+                                      f"na janela, de {inteiro_br(len(todos))} no serviço")
             legendas[servico.chave] = servicos.legenda_dos_tipos(servico, nomes_dos_tipos(servico.chave))
             resumo.append(f"{inteiro_br(len(pontos))} {servico.plural} observados {desde_quando} "
                           f"({inteiro_br(len(todos))} no serviço)")
@@ -7550,9 +7628,33 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             # dobraria os pontos e os números. As duas desenham com os mesmos ids, e o clique abre a ficha
             if not any(camada.chave == "rios" for camada, _ in pilha):
                 construtores["rios_sem_usinas"] = lambda opacidade: dos_rios(opacidade, sem_usinas=True)
-        return QuadroDasCamadas(pecas=camadas.montar(pilha, construtores), chuva=chuva, automaticas=automaticas,
+        pecas = camadas.montar(pilha, construtores)
+        # Os números da chuva, dos rios e das variáveis desenhadas, com o que as camadas já contaram: a
+        # chuva sem as estações retiradas, como no mapa, e as variáveis só com as do estado
+        if chuva is not None and ligadas & {"chuva", "estacoes_chuva"}:
+            valores = pd.concat([chuva["do_inmet"], chuva["redes"]]).dropna()
+            if not valores.empty:
+                numeros["chuva"] = (f"Maior chuva ({escolha})",
+                                    f"{numero_br(valores.max(), produto.decimais)} <small>{produto.unidade}</small>",
+                                    str(valores.idxmax()))
+                numeros["chuva_estacoes"] = ("Estações com chuva", inteiro_br(int((valores >= 1).sum())),
+                                             f"de {inteiro_br(len(valores))}, com 1 mm ou mais")
+        if rios_no_mapa:
+            contagem = rios.contagem(rios_no_mapa["tabela"])
+            numeros["rios"] = ("Rios subindo", inteiro_br(contagem[rios.SUBINDO]),
+                               f"de {inteiro_br(len(rios_no_mapa['tabela']))} fluviométricas · "
+                               f"{inteiro_br(contagem[rios.DESCENDO])} descendo")
+        for chave, (variavel, _, valores, _) in calculadas.items():
+            if not valores.empty:
+                estacao = valores.idxmin() if chave == "umidade_minima" else valores.idxmax()
+                numeros[chave] = (variavel.nome, f"{numero_br(valores[estacao], variavel.decimais)} "
+                                                 f"<small>{variavel.unidade}</small>", str(estacao))
+        ordem = [*(servico.chave for servico in servicos.SERVICOS), "raios_recentes", "chuva", "chuva_estacoes", "rios",
+                 *VARIAVEIS_DAS_CAMADAS]
+        return QuadroDasCamadas(pecas=pecas, chuva=chuva, automaticas=automaticas,
                                 pela_regra=pela_regra, quando=quando, resumo=resumo, notas=notas, avisos=avisos,
-                                legendas=legendas, pontos_dos_servicos=pontos_dos_servicos, rios_no_mapa=rios_no_mapa)
+                                legendas=legendas, pontos_dos_servicos=pontos_dos_servicos, rios_no_mapa=rios_no_mapa,
+                                numeros=[numeros[chave] for chave in ordem if chave in numeros])
 
     def chave_do_quadro(agora: pd.Timestamp, tempo_real: bool) -> tuple:
         # Tudo o que montar_quadro lê: o quadro montado de antemão (veja o fim deste trecho) só vale se o
@@ -7580,10 +7682,15 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     # O que abre a ficha ao lado do mapa: os relatos e, com a camada dos rios, as estações dela
     o_que_clicar = " ou ".join(texto for texto, tem in (("num ícone de ocorrência", feito.pontos_dos_servicos),
                                                         ("numa estação de rio", feito.rios_no_mapa)) if tem)
-    with mapa_tela:
-        st.html(CURSOR_DO_MAPA_DE_CAMADAS + ESTILO_DA_TELA_CHEIA_DAS_CAMADAS)
+    with caixa_do_mapa:
+        # O mapa ocupa a caixa, que fica com o que sobra da altura da tela
         evento = st.pydeck_chart(deck, key=chave_do_mapa("mapa_de_camadas", imovel=imovel),
-                                 height=ALTURA_DO_MAPA_DE_CAMADAS, on_select="rerun", selection_mode="single-object")
+                                 height="stretch", on_select="rerun", selection_mode="single-object")
+    with lugar_do_alto:
+        st.html(cabecalho_do_painel(tempo_real, agora, escolha, quando))
+        if feito.numeros:
+            st.html(numeros_do_painel(feito.numeros))
+    with lugar_do_resto:
         if feito.legendas:
             # Uma ao lado da outra, na ordem do catálogo, e quebrando a linha quando não cabem. Num expansor,
             # como as gavetas das retiradas, para recolher e liberar o mapa (pedido de 14/12/2026), aberto
@@ -7595,14 +7702,22 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
                     'align-items:flex-start">'
                     + "".join(feito.legendas[camada.chave] for camada in catalogo if camada.chave in feito.legendas)
                     + "</div>")
-        st.caption((("No mapa: " + "; ".join(reversed(feito.resumo)) + ".") if feito.resumo
-                    else "Nenhuma camada ligada.")
-                   + "".join(feito.notas) + " **Passe o mouse** num ponto ou numa célula para ver o que ela tem"
-                   + ((f"; **clique {o_que_clicar}** para abrir a ficha.") if o_que_clicar else "."))
         for aviso in feito.avisos:
             st.warning(aviso)
         if imovel is not None:
             quadro_do_imovel_nas_camadas(imovel, chuva, legenda_da_chuva, quando, uf)
+        with st.expander("O que está no mapa", icon=":material/info:", key="expansor_resumo_das_camadas"):
+            st.caption((("No mapa: " + "; ".join(reversed(feito.resumo)) + ".") if feito.resumo
+                        else "Nenhuma camada ligada.")
+                       + "".join(feito.notas) + " **Passe o mouse** num ponto ou numa célula para ver o que ela tem"
+                       + ((f"; **clique {o_que_clicar}** para abrir a ficha.") if o_que_clicar else "."))
+            st.caption(f"Os produtos do painel como camadas de um SIG, em {config.NOME_UF}: ligue e desligue no botão "
+                       "**Camadas**, acima do mapa. Ele se atualiza sozinho a cada minuto. A linha do tempo, logo acima "
+                       "do mapa, vai da data início à data fim, até 30 dias; sem elas, são os 30 dias até agora. Cada "
+                       "quadro mostra a janela de tempo inteira até ele, e o ▶ anda de passo em passo, em looping, até "
+                       "você pausar."
+                       + ("" if com_raios else " Os raios e os rios só vêm do banco: lendo das APIs, as camadas deles "
+                                               "não aparecem."))
     # O ponto clicado fica aberto até outro clique num ponto de serviço ou o botão de fechar. A seleção
     # do mapa continua marcada depois de fechar a ficha: abre-se só quando ela muda, senão a ficha
     # fechada voltaria na execução seguinte. O clique se vê pela posição marcada em cada camada, e não
@@ -7620,9 +7735,9 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         st.session_state["ponto_visto"] = marcado
         if clicado is not None:
             st.session_state["ponto_aberto"] = clicado
-    with ficha_tela:
+    with lugar_da_ficha:
         if not ficha_das_camadas(st.session_state.get("ponto_aberto"), feito, duracao) and o_que_clicar:
-            st.caption(f"**Clique {o_que_clicar}** no mapa para ver a ficha aqui.")
+            st.html(f'<div class="dica-camadas">Clique {html.escape(o_que_clicar)} no mapa para ver a ficha aqui.</div>')
     # Tocando, o quadro seguinte se monta agora, com este já na tela, e fica na Session State: no passo
     # seguinte ele só se desenha. Montado na hora, um quadro mais pesado chegava atrasado e o seguinte,
     # colado (de 1,0 a 3,1 s entre um e outro no ritmo de 2 s, 11/12/2026). O último, no tempo real, é o
@@ -7638,14 +7753,9 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
 
 
 def pagina_camadas() -> None:
-    st.title("Mapa de camadas")
+    # O título e a explicação ficam no painel à direita (16/12/2026): o cartão do alto e "O que está no
+    # mapa"
     com_raios = fonte.tem_raios()
-    st.caption(f"Os produtos do painel como camadas de um SIG, em {config.NOME_UF}: ligue e desligue no botão "
-               "**Camadas**, acima do mapa. Ele se atualiza sozinho a cada minuto. A linha do tempo, logo acima do "
-               "mapa, vai da data início à data fim, até 30 dias; sem elas, são os 30 dias até agora. Cada quadro "
-               "mostra a janela de tempo inteira até ele, e o ▶ anda de passo em passo, em looping, até você pausar."
-               + ("" if com_raios else " Os raios e os rios só vêm do banco: lendo das APIs, as camadas deles não "
-                                       "aparecem."))
     # A mesma gaveta das outras páginas (pedido de 26/11/2026), com uma lista por grandeza das camadas:
     # a lista é da sessão e vale em todas as páginas; a ficha dos relatos pula as da lista da chuva. Ela
     # sai no corpo, que sabe a janela escolhida e as que a regra da chuva tirou
