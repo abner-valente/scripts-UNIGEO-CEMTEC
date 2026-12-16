@@ -49,7 +49,7 @@ def test_a_variacao_e_a_cota_da_ultima_leitura_menos_a_de_24_h_antes():
 
     linha = tabela.iloc[0]
     assert linha["Última leitura"] == FIM
-    assert linha["Cota (cm)"] == 325.0 and linha["Variação 24 h (cm)"] == 24.0
+    assert linha["Cota (cm)"] == 325.0 and linha["Variação (cm)"] == 24.0
     assert linha["Vazão (m³/s)"] == 450.0 and linha["Tendência"] == rios.SUBINDO
     assert (linha["Rio"], linha["Município"], linha["UF"], linha["CD_ESTACAO"]) == ("Rio Miranda", "Miranda", "MS",
                                                                                     "66945000")
@@ -60,14 +60,71 @@ def test_sem_leitura_a_ate_2_h_das_24_h_antes_nao_ha_variacao():
     dados = leituras("Miranda", "2026-12-01 15:00", [300.0] * 22, passo="h")
     linha = rios.situacao(dados, cadastro(MIRANDA), FIM).iloc[0]
 
-    assert pd.isna(linha["Variação 24 h (cm)"]) and linha["Tendência"] == rios.SEM_VARIACAO
+    assert pd.isna(linha["Variação (cm)"]) and linha["Tendência"] == rios.SEM_VARIACAO
 
 
 def test_a_leitura_perdida_e_trocada_pela_mais_perto_das_24_h_antes():
     dados = leituras("Miranda", "2026-12-01 13:30", [280.0] + [290.0] * 22, passo="h")
     linha = rios.situacao(dados, cadastro(MIRANDA), FIM).iloc[0]
 
-    assert linha["Variação 24 h (cm)"] == 10.0   # contra a das 13:30, a 2 h das 24 h antes da última (11:30)
+    assert linha["Variação (cm)"] == 10.0   # contra a das 13:30, a 2 h das 24 h antes da última (11:30)
+
+
+# =====================================================
+# AS JANELAS
+# =====================================================
+def oito_dias() -> pd.DataFrame:
+    # De hora em hora, subindo 1 cm por hora, nos 8 dias até o fim
+    return leituras("Miranda", "2026-11-24 12:00", [300.0 + hora for hora in range(8 * 24 + 1)], passo="h")
+
+
+@pytest.mark.parametrize("janela, variacao", [("1 h", 1.0), ("6 h", 6.0), ("12 h", 12.0), ("24 h", 24.0),
+                                              ("48 h", 48.0), ("72 h", 72.0), ("7 dias", 168.0)])
+def test_a_variacao_e_contra_a_leitura_do_comeco_da_janela(janela, variacao):
+    linha = rios.situacao(oito_dias(), cadastro(MIRANDA), FIM, rios.JANELAS[janela]).iloc[0]
+    # Até 2 cm é estável, em qualquer janela: na de 1 h, o rio subiu 1 cm
+    assert linha["Variação (cm)"] == variacao
+    assert linha["Tendência"] == (rios.ESTAVEL if variacao <= rios.ESTAVEL_CM else rios.SUBINDO)
+
+
+def test_a_folga_e_de_2_h_e_nas_janelas_curtas_um_quarto_delas():
+    assert [rios.folga(rios.JANELAS[nome]) for nome in ("1 h", "6 h", "12 h", "7 dias")] == [
+        pd.Timedelta(minutes=15), pd.Timedelta(minutes=90), pd.Timedelta(hours=2), pd.Timedelta(hours=2)]
+
+
+def test_na_janela_de_1_h_a_leitura_a_mais_de_15_min_do_comeco_dela_nao_conta():
+    hora = rios.JANELAS["1 h"]
+    # A das 10:40 fica a 20 min das 11:00, e a das 11:50, a 50 min: sem a variação
+    dados = pd.concat([leituras("Miranda", "2026-12-02 10:40", [300.0]),
+                       leituras("Miranda", "2026-12-02 11:50", [305.0, 310.0], passo="10min")])
+    linha = rios.situacao(dados, cadastro(MIRANDA), FIM, hora).iloc[0]
+    assert pd.isna(linha["Variação (cm)"]) and linha["Tendência"] == rios.SEM_VARIACAO
+    # A das 10:50, a 10 min, conta
+    dados = pd.concat([leituras("Miranda", "2026-12-02 10:50", [300.0]), leituras("Miranda", "2026-12-02 12:00", [310.0])])
+    assert rios.situacao(dados, cadastro(MIRANDA), FIM, hora).iloc[0]["Variação (cm)"] == 10.0
+
+
+def test_na_janela_de_7_dias_a_situacao_recebe_os_7_dias_com_a_folga():
+    semana = rios.JANELAS["7 dias"]
+    recortadas = rios.recortadas(oito_dias(), FIM, semana)
+
+    assert recortadas["dt_local"].min() == FIM - rios.para_tras(semana) + pd.Timedelta(hours=1)
+    assert rios.para_tras(semana) == pd.Timedelta(days=7, hours=8)
+    assert rios.situacao(recortadas, cadastro(MIRANDA), FIM, semana).iloc[0]["Variação (cm)"] == 168.0
+
+
+def test_os_nomes_na_tela_dizem_a_janela():
+    seis, semana = rios.JANELAS["6 h"], rios.JANELAS["7 dias"]
+    assert rios.nome_da_tendencia(rios.SEM_VARIACAO, seis) == "Sem a leitura de 6 h antes"
+    assert rios.nome_da_tendencia(rios.SEM_VARIACAO) == rios.SEM_VARIACAO
+    assert rios.nome_da_tendencia(rios.SUBINDO, seis) == rios.SUBINDO
+    assert rios.coluna_da_variacao(semana) == "Variação 7 dias (cm)" and rios.coluna_do_quadro(seis) == "Em 6 h"
+    assert (rios.na_janela(seis), rios.na_janela(semana)) == ("nas 6 h", "nos 7 dias")
+
+
+def test_as_leituras_vem_desde_os_tres_dias_do_quadro_ou_desde_o_comeco_da_janela_maior():
+    assert rios.inicio_das_leituras(FIM, rios.JANELAS["6 h"]) == rios.inicio_do_quadro(FIM)
+    assert rios.inicio_das_leituras(FIM, rios.JANELAS["7 dias"]) == FIM - rios.para_tras(rios.JANELAS["7 dias"])
 
 
 def test_a_estacao_sem_leitura_fica_fora_e_a_ordem_e_a_do_rio_sem_acento():
@@ -105,7 +162,7 @@ def test_do_trecho_maior_a_situacao_recebe_so_as_leituras_de_que_precisa():
     assert recortadas["dt_local"].max() == quadro
     assert recortadas["dt_local"].min() == quadro - rios.PARA_TRAS + pd.Timedelta(hours=1)
     linha = rios.situacao(recortadas, cadastro(MIRANDA), quadro).iloc[0]
-    assert linha["Cota (cm)"] == 342.0 and linha["Variação 24 h (cm)"] == 24.0
+    assert linha["Cota (cm)"] == 342.0 and linha["Variação (cm)"] == 24.0
     assert rios.recortadas(dados.iloc[:0], quadro).empty
 
 
@@ -122,7 +179,7 @@ def test_o_ponto_tem_a_cor_da_tendencia_o_valor_escolhido_e_tudo_no_balao():
     dados = leituras("Miranda", "2026-12-01 12:00", [300.0] + [312.0] * 2, [450.4] * 3, passo="12h")
     tabela = rios.situacao(dados, cadastro(MIRANDA), FIM)
 
-    pontos = rios.pontos(tabela, "Variação 24 h")
+    pontos = rios.pontos(tabela, "Variação")
     assert list(pontos.columns) == interativo.COLUNAS_DOS_PONTOS
     assert pontos.at[0, "cor"] == [*rios.CORES[rios.SUBINDO], 235]
     assert pontos.at[0, "rotulo"] == "+12"
@@ -130,6 +187,14 @@ def test_o_ponto_tem_a_cor_da_tendencia_o_valor_escolhido_e_tudo_no_balao():
                                        "Vazão: 450,4 m³/s\nÚltima leitura: 02/12 12:00")
     assert rios.pontos(tabela, "Cota").at[0, "rotulo"] == "312"
     assert rios.pontos(tabela, "Vazão").at[0, "rotulo"] == "450,4"
+
+
+def test_o_balao_diz_a_janela_da_variacao():
+    seis = rios.JANELAS["6 h"]
+    tabela = rios.situacao(oito_dias(), cadastro(MIRANDA), FIM, seis)
+    assert "Cota: 492 cm (+6 cm em 6 h)" in rios.pontos(tabela, "Variação", seis).at[0, "detalhe"]
+    sem = rios.situacao(leituras("Miranda", "2026-12-02 11:00", [300.0]), cadastro(MIRANDA), FIM, seis)
+    assert "\nSem a leitura de 6 h antes\n" in rios.pontos(sem, "Cota", seis).at[0, "detalhe"]
 
 
 def test_sem_o_valor_o_ponto_escreve_um_traco():
@@ -353,6 +418,21 @@ def test_o_quadro_tem_a_maxima_dos_tres_dias_antes_de_hoje_e_as_24_h_ate_a_ultim
     assert (coxim["Rio"], coxim["Estação"], coxim["30/11"], coxim["01/12"]) == ("Rio Taquari", "Coxim", 410.0, 450.0)
     assert pd.isna(coxim["29/11"]) and coxim["Última"] == 460.0 and coxim["Em 24 h"] == "↑ +30"
     assert (coxim["Máx."], coxim["Mín."], coxim["Média"], coxim["Situação"]) == (460.0, 430.0, 445.0, rios.ALERTA)
+
+
+def test_na_janela_de_7_dias_o_quadro_compara_e_resume_os_7_dias():
+    semana = rios.JANELAS["7 dias"]
+    dados = oito_dias()
+    tabela = rios.com_referencia(rios.situacao(dados, cadastro(MIRANDA), FIM, semana), referencias(MIRANDA_NA_PLANILHA))
+    feito = rios.quadro(dados, tabela, referencias(MIRANDA_NA_PLANILHA), cadastro(MIRANDA), FIM, semana)
+
+    assert "Em 7 dias" in feito.columns and "Em 24 h" not in feito.columns
+    miranda = feito.iloc[0]
+    # Às 12:00 de 02/12, a última é 492; 7 dias antes, 324
+    assert (miranda["Última"], miranda["Em 7 dias"]) == (492.0, "↑ +168")
+    assert (miranda["Máx."], miranda["Mín."], miranda["Média"]) == (492.0, 324.0, 408.0)
+    # Os três dias continuam os máximos de cada dia
+    assert (miranda["29/11"], miranda["30/11"], miranda["01/12"]) == (431.0, 455.0, 479.0)
 
 
 @pytest.mark.parametrize("ate, dias", [("2026-12-02 06:50", ["29/11", "30/11", "01/12"]),

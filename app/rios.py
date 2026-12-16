@@ -1,8 +1,8 @@
 """Os rios: a cota e a vazão das estações fluviométricas telemétricas da ANA.
 
 A página Rios (pedido de 02/12/2026) mostra onde o rio está subindo ou descendo, e quanto. Daqui
-saem a situação de cada estação no fim do período (a última leitura, a cota, a variação em 24 h, a
-vazão e a tendência), os pontos do mapa, coloridos pela tendência, e as séries dos gráficos, hora a
+saem a situação de cada estação num momento (a última leitura, a cota, a variação na janela, de 1 h
+a 7 dias, a vazão e a tendência), os pontos do mapa, coloridos pela tendência, e as séries dos gráficos, hora a
 hora ou por dia. As leituras vêm de `fonte.rio_ana`, só as que a ANA dá como boas: a cota em
 centímetros, na régua da estação (não é profundidade nem altitude: a de uma estação não se compara
 com a de outra), e a vazão em m³/s.
@@ -20,21 +20,53 @@ import pandas as pd
 from app import interativo, servicos, variaveis
 from modulos import retiradas
 
-# A cota de 24 h antes é a leitura mais perto desse instante, a até 2 h dele (a estação de hora em hora
-# ou com uma leitura perdida ainda tem com que comparar)
-VARIACAO = pd.Timedelta(hours=24)
+# As janelas da variação (pedido de 16/12/2026, para a equipe avaliar a conta em cada uma): a cota da
+# última leitura contra a do começo da janela e, no quadro "Nível dos rios", a média, a máxima e a
+# mínima dela. A de 24 h é a de antes, e continua a do mapa de camadas
+JANELAS = {"1 h": pd.Timedelta(hours=1), "6 h": pd.Timedelta(hours=6), "12 h": pd.Timedelta(hours=12),
+           "24 h": pd.Timedelta(hours=24), "48 h": pd.Timedelta(hours=48), "72 h": pd.Timedelta(hours=72),
+           "7 dias": pd.Timedelta(days=7)}
+VARIACAO = JANELAS["24 h"]
+MAIOR_JANELA = max(JANELAS.values())
+# A cota do começo da janela é a leitura mais perto desse instante, a até 2 h dele (a estação de hora
+# em hora ou com uma leitura perdida ainda tem com que comparar); nas janelas curtas, a até um quarto
+# dela: na de 1 h, a folga de 2 h deixaria a variação ser contra a própria última leitura
 FOLGA_DA_VARIACAO = pd.Timedelta(hours=2)
 # A estação cuja última leitura tem mais que isso, contado do fim do período, fica "sem leitura
 # recente": a leitura mais nova no banco já tem umas 3 h (02/12/2026), e há estação de hora em hora
 RECENTE = pd.Timedelta(hours=6)
-# Até esta variação em 24 h, para cima ou para baixo, o rio está estável: a régua é lida em centímetros,
-# e o vento e a onda mexem um ou dois
+# Até esta variação, para cima ou para baixo, o rio está estável, em qualquer janela: a régua é lida em
+# centímetros, e o vento e a onda mexem um ou dois
 ESTAVEL_CM = 2.0
-# Para trás do fim, o que a situação precisa: a estação com a última leitura de até 6 h antes ainda tem
-# a de 24 h antes dela, com a folga
-PARA_TRAS = VARIACAO + RECENTE + FOLGA_DA_VARIACAO
+
+
+def folga(janela: pd.Timedelta) -> pd.Timedelta:
+    return min(FOLGA_DA_VARIACAO, janela / 4)
+
+
+def para_tras(janela: pd.Timedelta = VARIACAO) -> pd.Timedelta:
+    # Para trás do fim, o que a situação precisa: a estação com a última leitura de até 6 h antes ainda
+    # tem a do começo da janela dela, com a folga
+    return janela + RECENTE + folga(janela)
+
+
+PARA_TRAS = para_tras(VARIACAO)
+
+
+def rotulo_da_janela(janela: pd.Timedelta) -> str:
+    # "24 h", "7 dias"
+    return next((nome for nome, valor in JANELAS.items() if valor == janela),
+                f"{janela.total_seconds() / 3600:g} h")
+
+
+def na_janela(janela: pd.Timedelta) -> str:
+    # "nas 24 h", "nos 7 dias"
+    rotulo = rotulo_da_janela(janela)
+    return f"{'nos' if rotulo.endswith('dias') else 'nas'} {rotulo}"
+
 
 SUBINDO, DESCENDO, ESTAVEL = "Subindo", "Descendo", "Estável"
+# A estação sem a leitura do começo da janela: na tela, com a janela escolhida (nome_da_tendencia)
 SEM_VARIACAO, SEM_LEITURA = "Sem a leitura de 24 h antes", "Sem leitura recente"
 TENDENCIAS = [SUBINDO, ESTAVEL, DESCENDO, SEM_VARIACAO, SEM_LEITURA]
 # Subindo em vermelho (é o que pede atenção), descendo em verde-azulado; sem dado, cinza claro e branco
@@ -43,8 +75,9 @@ CORES = {SUBINDO: [229, 57, 53], ESTAVEL: [144, 164, 174], DESCENDO: [0, 137, 12
 
 COTA, VAZAO = "COTA", "VAZAO"
 COLUNAS_DA_SITUACAO = ["Estação", "CD_ESTACAO", "Rio", "Município", "UF", "Latitude", "Longitude",
-                       "Última leitura", "Cota (cm)", "Variação 24 h (cm)", "Vazão (m³/s)", "Tendência"]
-VALORES_NO_MAPA = {"Variação 24 h": ("Variação 24 h (cm)", 0, "cm", True), "Cota": ("Cota (cm)", 0, "cm", False),
+                       "Última leitura", "Cota (cm)", "Variação (cm)", "Vazão (m³/s)", "Tendência"]
+# A variação é a da janela: na tela, com ela no nome (coluna_da_variacao)
+VALORES_NO_MAPA = {"Variação": ("Variação (cm)", 0, "cm", True), "Cota": ("Cota (cm)", 0, "cm", False),
                    "Vazão": ("Vazão (m³/s)", 1, "m³/s", False)}
 SERIES = {COTA: "Cota (cm)", VAZAO: "Vazão (m³/s)"}
 COLUNAS_DAS_LEITURAS = ["Estação", "dt_utc", "dt_local", COTA, VAZAO]
@@ -77,7 +110,7 @@ def tendencia(variacao: float, ultima, ate) -> str:
     return SUBINDO if variacao > 0 else DESCENDO
 
 
-def _da_estacao(dela: pd.DataFrame, ate) -> dict:
+def _da_estacao(dela: pd.DataFrame, ate, janela: pd.Timedelta) -> dict:
     # `dela` vem em ordem de hora. Em numpy: com o pandas, cada estação levava uns 4 ms, e o quadro da
     # linha do tempo do mapa de camadas, com as 180 da faixa, 0,8 s
     cotas, vazoes = dela[COTA].to_numpy(dtype=float), dela[VAZAO].to_numpy(dtype=float)
@@ -88,18 +121,19 @@ def _da_estacao(dela: pd.DataFrame, ate) -> dict:
     if com_cota.any():
         horas, valores = dela["dt_local"].to_numpy(dtype="datetime64[ns]")[com_cota], cotas[com_cota]
         cota = float(valores[-1])
-        distancia = np.abs(horas - (horas[-1] - VARIACAO.to_timedelta64()))
+        distancia = np.abs(horas - (horas[-1] - janela.to_timedelta64()))
         mais_perto = int(distancia.argmin())
-        if distancia[mais_perto] <= FOLGA_DA_VARIACAO.to_timedelta64():
+        if distancia[mais_perto] <= folga(janela).to_timedelta64():
             variacao = cota - float(valores[mais_perto])
     vazao = float(vazoes[com_vazao][-1]) if com_vazao.any() else float("nan")
-    return {"Última leitura": ultima, "Cota (cm)": cota, "Variação 24 h (cm)": variacao, "Vazão (m³/s)": vazao,
+    return {"Última leitura": ultima, "Cota (cm)": cota, "Variação (cm)": variacao, "Vazão (m³/s)": vazao,
             "Tendência": tendencia(variacao, ultima, ate)}
 
 
-def situacao(leituras: pd.DataFrame, cadastro: pd.DataFrame, ate) -> pd.DataFrame:
-    # Uma linha por estação do cadastro com alguma leitura até `ate`, do rio e da estação em ordem.
-    # `leituras`: "Estação", "dt_local", COTA e VAZAO; `cadastro`: as colunas de fonte.estacoes_ana
+def situacao(leituras: pd.DataFrame, cadastro: pd.DataFrame, ate, janela: pd.Timedelta = VARIACAO) -> pd.DataFrame:
+    # Uma linha por estação do cadastro com alguma leitura até `ate`, do rio e da estação em ordem, com a
+    # variação na `janela`. `leituras`: "Estação", "dt_local", COTA e VAZAO; `cadastro`: as colunas de
+    # fonte.estacoes_ana
     ate = pd.Timestamp(ate)
     ate_aqui = leituras[leituras["dt_local"] <= ate] if not leituras.empty else leituras
     # Em ordem de hora e separadas por estação de uma vez, e não com uma máscara para cada uma
@@ -113,7 +147,7 @@ def situacao(leituras: pd.DataFrame, cadastro: pd.DataFrame, ate) -> pd.DataFram
         linhas.append({"Estação": estacao["Estação"], "CD_ESTACAO": estacao["CD_ESTACAO"],
                        "Rio": estacao.get("RIO"), "Município": estacao.get("MUNICIPIO"), "UF": estacao["SG_ESTADO"],
                        "Latitude": float(estacao["VL_LATITUDE"]), "Longitude": float(estacao["VL_LONGITUDE"]),
-                       **_da_estacao(dela, ate)})
+                       **_da_estacao(dela, ate, janela)})
     if not linhas:
         return pd.DataFrame(columns=COLUNAS_DA_SITUACAO)
     tabela = pd.DataFrame(linhas)[COLUNAS_DA_SITUACAO]
@@ -121,13 +155,23 @@ def situacao(leituras: pd.DataFrame, cadastro: pd.DataFrame, ate) -> pd.DataFram
                               kind="stable").reset_index(drop=True)
 
 
-def recortadas(leituras: pd.DataFrame, ate) -> pd.DataFrame:
-    # As leituras que a situação em `ate` usa, de um trecho maior (a linha do tempo do mapa de camadas):
-    # (ate - PARA_TRAS, ate], como as que o "Agora" da página Rios lê
+def recortadas(leituras: pd.DataFrame, ate, janela: pd.Timedelta = VARIACAO) -> pd.DataFrame:
+    # As leituras que a situação em `ate` usa, de um trecho maior (as linhas do tempo da página Rios e do
+    # mapa de camadas): (ate - para_tras(janela), ate]
     if leituras.empty:
         return leituras
     ate = pd.Timestamp(ate)
-    return leituras[(leituras["dt_local"] > ate - PARA_TRAS) & (leituras["dt_local"] <= ate)]
+    return leituras[(leituras["dt_local"] > ate - para_tras(janela)) & (leituras["dt_local"] <= ate)]
+
+
+def nome_da_tendencia(nome: str, janela: pd.Timedelta = VARIACAO) -> str:
+    # O nome que a tela mostra: o da estação sem a leitura do começo da janela diz qual janela
+    return f"Sem a leitura de {rotulo_da_janela(janela)} antes" if nome == SEM_VARIACAO else nome
+
+
+def coluna_da_variacao(janela: pd.Timedelta = VARIACAO) -> str:
+    # "Variação 24 h (cm)", o nome da coluna na tabela da tela e no CSV
+    return f"Variação {rotulo_da_janela(janela)} (cm)"
 
 
 def contagem(tabela: pd.DataFrame) -> dict[str, int]:
@@ -145,9 +189,9 @@ def _onde(rio, municipio, uf) -> str:
                       if isinstance(parte, str) and parte)
 
 
-def pontos(tabela: pd.DataFrame, valor: str) -> pd.DataFrame:
+def pontos(tabela: pd.DataFrame, valor: str, janela: pd.Timedelta = VARIACAO) -> pd.DataFrame:
     # Os pontos do mapa, na cor da tendência, com o valor escolhido escrito ao lado (VALORES_NO_MAPA) e
-    # tudo no balão
+    # tudo no balão, com a variação na `janela` de situacao()
     if tabela.empty:
         return pd.DataFrame(columns=interativo.COLUNAS_DOS_PONTOS)
     coluna, casas, _, com_sinal = VALORES_NO_MAPA[valor]
@@ -156,13 +200,14 @@ def pontos(tabela: pd.DataFrame, valor: str) -> pd.DataFrame:
     pontos["rotulo"] = [_numero(numero, casas, com_sinal) for numero in pontos[coluna]]
     pontos["titulo"] = pontos["Estação"]
     onde = [_onde(rio, municipio, uf) for rio, municipio, uf in zip(pontos["Rio"], pontos["Município"], pontos["UF"])]
-    variacao = [f" ({_numero(numero, 0, True)} cm em 24 h)" if pd.notna(numero) else ""
-                for numero in pontos["Variação 24 h (cm)"]]
+    variacao = [f" ({_numero(numero, 0, True)} cm em {rotulo_da_janela(janela)})" if pd.notna(numero) else ""
+                for numero in pontos["Variação (cm)"]]
     pontos["detalhe"] = [
         f"{lugar}{interativo.QUEBRA}{nome}{interativo.QUEBRA}Cota: {_numero(cota, 0)} cm{mudou}{interativo.QUEBRA}"
         f"Vazão: {_numero(vazao, 1)} m³/s{interativo.QUEBRA}Última leitura: "
         + (f"{ultima:%d/%m %H:%M}" if pd.notna(ultima) else "—")
-        for lugar, nome, cota, mudou, vazao, ultima in zip(onde, pontos["Tendência"], pontos["Cota (cm)"], variacao,
+        for lugar, nome, cota, mudou, vazao, ultima in zip(onde, pontos["Tendência"].map(
+            lambda nome: nome_da_tendencia(nome, janela)), pontos["Cota (cm)"], variacao,
                                                           pontos["Vazão (m³/s)"], pontos["Última leitura"])]
     return pontos[interativo.COLUNAS_DOS_PONTOS].reset_index(drop=True)
 
@@ -181,7 +226,7 @@ def ficha(linha: pd.Series) -> str:
     letra = "white" if tendencia in (SUBINDO, ESTAVEL, DESCENDO) else "#1a1a1a"
     ultima = linha["Última leitura"]
     numeros = [("Cota", _com_unidade(linha["Cota (cm)"], 0, "cm")),
-               ("Em 24 h", _com_unidade(linha["Variação 24 h (cm)"], 0, "cm", com_sinal=True)),
+               ("Em 24 h", _com_unidade(linha["Variação (cm)"], 0, "cm", com_sinal=True)),
                ("Vazão", _com_unidade(linha["Vazão (m³/s)"], 1, "m³/s")),
                ("Última leitura", f"{ultima:%d/%m %H:%M}" if pd.notna(ultima) else "—")]
     partes = [
@@ -241,10 +286,11 @@ COLUNAS_DOS_SIMBOLOS = [*interativo.COLUNAS_DOS_PONTOS, "icone", "tamanho", "bor
 SETAS = {SUBINDO: "↑", DESCENDO: "↓", ESTAVEL: "→"}
 # O quadro "Nível dos rios" (a equipe, 08/12/2026): a cota máxima de cada um dos três dias antes de
 # hoje, no dia de MS (de 00:00 a 24:00), a última, e a média, a máxima e a mínima das 24 h até a
-# última leitura. A das 07:00, como na planilha, chegava da ANA depois das 08:00
+# última leitura (de 16/12/2026, da janela escolhida). A das 07:00, como na planilha, chegava da ANA
+# depois das 08:00
 DIAS_DO_QUADRO = 3
 DO_QUADRO = ["Estiagem", "Alerta", "Emergência"]
-NAS_24_H = ["Média", "Máx.", "Mín."]
+NA_JANELA = ["Média", "Máx.", "Mín."]
 
 
 def situacao_da_cota(cota: float, estiagem: float, alerta: float, emergencia: float) -> str:
@@ -345,14 +391,14 @@ def icone_do_simbolo(situacao: str) -> str:
     return "data:image/svg+xml;base64," + base64.b64encode(svg_do_simbolo(situacao).encode("utf-8")).decode("ascii")
 
 
-def simbolos(tabela: pd.DataFrame, valor: str) -> pd.DataFrame:
+def simbolos(tabela: pd.DataFrame, valor: str, janela: pd.Timedelta = VARIACAO) -> pd.DataFrame:
     # Um símbolo por estação com marca (as de com_referencia com situação), com o valor escolhido escrito
     # ao lado, como nos pontos; no balão, a situação, quanto falta e as marcas, e a faixa dele na cor da
     # situação
     delas = tabela[tabela["Situação"] != ""].reset_index(drop=True)
     if delas.empty:
         return pd.DataFrame(columns=COLUNAS_DOS_SIMBOLOS)
-    feitos = pontos(delas[COLUNAS_DA_SITUACAO], valor)
+    feitos = pontos(delas[COLUNAS_DA_SITUACAO], valor, janela)
     marcas = [delas[coluna] for coluna in MARCAS.values()]
     cabecalhos = []
     for nome, cota, *limites in zip(delas["Situação"], delas["Cota (cm)"], *marcas):
@@ -417,19 +463,32 @@ def inicio_do_quadro(ate: pd.Timestamp) -> pd.Timestamp:
     return dias_do_quadro(ate)[0] - pd.Timedelta(minutes=1)
 
 
+def inicio_das_leituras(ate: pd.Timestamp, janela: pd.Timedelta = VARIACAO) -> pd.Timestamp:
+    # Desde quando o quadro e a situação em `ate` precisam das leituras: os três dias do quadro ou, nas
+    # janelas maiores, a janela com a folga
+    return min(inicio_do_quadro(ate), ate - para_tras(janela))
+
+
+def coluna_do_quadro(janela: pd.Timedelta = VARIACAO) -> str:
+    # "Em 24 h", "Em 7 dias"
+    return f"Em {rotulo_da_janela(janela)}"
+
+
 def _maxima_do_dia(dela: pd.DataFrame, dia: pd.Timestamp) -> float:
     do_dia = dela.loc[(dela["dt_local"] >= dia) & (dela["dt_local"] < dia + pd.Timedelta(days=1)), COTA]
     return float(do_dia.max()) if not do_dia.empty else float("nan")
 
 
 def quadro(leituras: pd.DataFrame, tabela: pd.DataFrame, referencias: pd.DataFrame, cadastro: pd.DataFrame,
-           ate) -> pd.DataFrame:
+           ate, janela: pd.Timedelta = VARIACAO) -> pd.DataFrame:
     # O quadro "Nível dos rios", como a planilha da equipe: uma linha por estação com marca, na ordem das
-    # referências. `leituras` são as dessas estações de inicio_do_quadro(ate) até `ate`, e `tabela`, a de
-    # com_referencia em `ate`. Os números ficam em cm; "Em 24 h" é a seta da tendência com a variação.
-    # A média, a máxima e a mínima são das 24 h que o "Em 24 h" compara: da leitura de 24 h antes da
-    # última até ela. O nome e o rio são os da equipe, e, sem eles, os do cadastro
+    # referências. `leituras` são as dessas estações de inicio_das_leituras(ate, janela) até `ate`, e
+    # `tabela`, a de com_referencia em `ate`, com a mesma janela. Os números ficam em cm; "Em 24 h" (o
+    # nome é o da janela) é a seta da tendência com a variação. A média, a máxima e a mínima são da
+    # janela que ele compara: da leitura do começo dela até a última. O nome e o rio são os da equipe,
+    # e, sem eles, os do cadastro
     ate = pd.Timestamp(ate)
+    em_quanto = coluna_do_quadro(janela)
     dias = dias_do_quadro(ate)
     nome_de = dict(zip(cadastro["CD_ESTACAO"], cadastro["Estação"]))
     rio_de = dict(zip(cadastro["CD_ESTACAO"], cadastro["RIO"]))
@@ -441,25 +500,25 @@ def quadro(leituras: pd.DataFrame, tabela: pd.DataFrame, referencias: pd.DataFra
     for _, referencia in com_marca(referencias).iterrows():
         codigo = referencia["CD_ESTACAO"]
         dela = por_estacao.get(nome_de.get(codigo), vazia)
-        nas_24_h = dela[COTA].iloc[0:0]
+        da_janela = dela[COTA].iloc[0:0]
         rio = referencia["RIO"] if isinstance(referencia["RIO"], str) and referencia["RIO"] else rio_de.get(codigo)
         linha = {"Rio": rio, "Estação": _nome_na_planilha(referencia, nome_de),
                  **dict(zip(DO_QUADRO, (referencia[coluna] for coluna in MARCAS))),
                  **{f"{dia:%d/%m}": _maxima_do_dia(dela, dia) for dia in dias}}
         if codigo in da_tabela.index:
             situacao = da_tabela.loc[codigo]
-            variacao, seta = situacao["Variação 24 h (cm)"], SETAS.get(situacao["Tendência"], "")
+            variacao, seta = situacao["Variação (cm)"], SETAS.get(situacao["Tendência"], "")
             linha.update({"Última": situacao["Cota (cm)"],
-                          "Em 24 h": f"{seta} {_numero(variacao, 0, True)}".strip() if pd.notna(variacao) else "—",
+                          em_quanto: f"{seta} {_numero(variacao, 0, True)}".strip() if pd.notna(variacao) else "—",
                           "Situação": situacao["Situação"]})
             if not dela.empty:
-                nas_24_h = dela.loc[dela["dt_local"] >= dela["dt_local"].iloc[-1] - VARIACAO, COTA]
+                da_janela = dela.loc[dela["dt_local"] >= dela["dt_local"].iloc[-1] - janela, COTA]
         else:
-            linha.update({"Última": float("nan"), "Em 24 h": "—", "Situação": SEM_LEITURA})
-        linha.update(dict(zip(NAS_24_H, (nas_24_h.mean(), nas_24_h.max(), nas_24_h.min()) if not nas_24_h.empty
+            linha.update({"Última": float("nan"), em_quanto: "—", "Situação": SEM_LEITURA})
+        linha.update(dict(zip(NA_JANELA, (da_janela.mean(), da_janela.max(), da_janela.min()) if not da_janela.empty
                               else [float("nan")] * 3)))
         linhas.append(linha)
-    colunas = ["Rio", "Estação", *DO_QUADRO, *(f"{dia:%d/%m}" for dia in dias), "Última", "Em 24 h", *NAS_24_H,
+    colunas = ["Rio", "Estação", *DO_QUADRO, *(f"{dia:%d/%m}" for dia in dias), "Última", em_quanto, *NA_JANELA,
                "Situação"]
     return pd.DataFrame(linhas, columns=colunas)
 
