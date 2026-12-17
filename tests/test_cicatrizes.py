@@ -99,6 +99,10 @@ def test_comparativo_monta_a_tabela(servico_simulado):
     assert tabela.loc["Mata Atlântica", "var_area"] == pytest.approx(-100.0)
     assert tabela.loc["Mata Atlântica", "var_eventos"] == pytest.approx(-100.0)
 
+    # Total de eventos distintos no estado (no simulado não há caq em dois biomas, então = soma).
+    assert tabela.attrs["eventos_distintos_anterior"] == 7   # 4 + 2 + 1
+    assert tabela.attrs["eventos_distintos_atual"] == 5      # 2 + 3 + 0
+
 
 def test_eventos_distintos_paginam(monkeypatch):
     # groupBy devolve uma linha por (bioma, caq) distinto. Com a página em 2, a primeira resposta

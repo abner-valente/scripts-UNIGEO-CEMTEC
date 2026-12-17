@@ -234,6 +234,35 @@ def _eventos_por_bioma(where: str) -> dict[str, int]:
     return contagem
 
 
+def _eventos_distintos(where: str) -> int:
+    """Total de eventos (caq) distintos no estado inteiro, agrupando só por caq.
+
+    Diferente de `_eventos_por_bioma`: aqui um evento que cruza a divisa de dois biomas conta uma
+    vez só, então este é o total "de verdade". A soma dos biomas pode ser um pouco maior, porque lá
+    o mesmo caq aparece em cada bioma que ele toca. Pagina como a contagem por bioma.
+    """
+    distintos = 0
+    pagina = 0
+    while pagina < 50:  # trava: 50 páginas * 2000 = 100 mil eventos distintos
+        parametros = {
+            "where": where,
+            "returnGeometry": "false",
+            "groupByFieldsForStatistics": CAMPO_EVENTO,
+            "outStatistics": ('[{"statisticType":"count","onStatisticField":"'
+                              f'{CAMPO_OID}","outStatisticFieldName":"n"}}]'),
+            "orderByFields": CAMPO_EVENTO,
+            "resultOffset": pagina * PAGINA_DISTINTOS,
+            "resultRecordCount": PAGINA_DISTINTOS,
+        }
+        dados = _consultar(parametros)
+        feicoes = dados.get("features", [])
+        distintos += len(feicoes)   # uma linha = um caq distinto
+        if len(feicoes) < PAGINA_DISTINTOS:
+            break
+        pagina += 1
+    return distintos
+
+
 def comparativo(periodo_anterior: tuple[date, date],
                 periodo_atual: tuple[date, date],
                 biomas: tuple[str, ...] = BIOMAS) -> pd.DataFrame:
@@ -241,11 +270,16 @@ def comparativo(periodo_anterior: tuple[date, date],
 
     Devolve um DataFrame indexado pelo bioma, com as colunas:
     area_anterior, area_atual, eventos_anterior, eventos_atual, var_area, var_eventos.
+
+    O total de eventos **distintos no estado** (caq distinto, sem dupla contagem de quem cruza
+    bioma) fica em `df.attrs["eventos_distintos_anterior"]` e `["eventos_distintos_atual"]`, para a
+    métrica de destaque usar o número exato — a soma dos eventos por bioma pode ser maior.
     """
-    area_ant = _area_por_bioma(_where(*periodo_anterior))
-    area_atu = _area_por_bioma(_where(*periodo_atual))
-    ev_ant = _eventos_por_bioma(_where(*periodo_anterior))
-    ev_atu = _eventos_por_bioma(_where(*periodo_atual))
+    where_ant, where_atu = _where(*periodo_anterior), _where(*periodo_atual)
+    area_ant = _area_por_bioma(where_ant)
+    area_atu = _area_por_bioma(where_atu)
+    ev_ant = _eventos_por_bioma(where_ant)
+    ev_atu = _eventos_por_bioma(where_atu)
 
     linhas = []
     for bioma in biomas:
@@ -258,7 +292,10 @@ def comparativo(periodo_anterior: tuple[date, date],
             "var_area": variacao_pct(aa, ba),
             "var_eventos": variacao_pct(ea, eb),
         })
-    return pd.DataFrame(linhas).set_index("bioma")
+    tabela = pd.DataFrame(linhas).set_index("bioma")
+    tabela.attrs["eventos_distintos_anterior"] = _eventos_distintos(where_ant)
+    tabela.attrs["eventos_distintos_atual"] = _eventos_distintos(where_atu)
+    return tabela
 
 
 def _area_por_mes(where: str) -> dict[int, float]:
