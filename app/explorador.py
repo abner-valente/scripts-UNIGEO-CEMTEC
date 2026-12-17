@@ -12,6 +12,7 @@ import io
 import math
 import sys
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -860,8 +861,8 @@ ICONE_ESTACOES = ":material/location_on:"
 ICONE_GIF = ":material/movie:"
 
 
-def menu_de_baixar(chave: str) -> DeltaGenerator:
-    return st.popover("Baixar", icon=":material/download:", key=f"menu_{chave}")
+def menu_de_baixar(chave: str, onde: DeltaGenerator | None = None) -> DeltaGenerator:
+    return (st if onde is None else onde).popover("Baixar", icon=":material/download:", key=f"menu_{chave}")
 
 
 def estilo_do_menu(icone: str) -> dict:
@@ -1049,11 +1050,29 @@ def credito_das_redes(valores: pd.Series) -> str:
     return f" Dados: {credito}." if credito != mapas.CREDITO else ""
 
 
+# A régua das cores embaixo da imagem do boletim, na página com o painel ao lado: mais estreita e no
+# meio, para sobrar altura para o mapa (na largura toda, ela tomava 160 px)
+LARGURA_DA_REGUA_AO_LADO = 520
+
+
+def regua_do_boletim(png: bytes, caixa: str | None) -> None:
+    if caixa is None:
+        st.image(png, width="stretch")
+        return
+    with st.container(key=f"regua_{caixa}", horizontal_alignment="center"):
+        st.image(png, width=LARGURA_DA_REGUA_AO_LADO)
+
+
 def painel_do_mapa(produto: variaveis.Produto, valores: pd.Series, rotulo: str, subtitulo: str,
                    carimbo: str, rotulos: bool, uf: str, niveis=None, direcoes=None,
-                   apoio=None) -> DeltaGenerator | None:
-    # Devolve o menu "Baixar", onde o boletim_da_variavel ainda põe o GIF
-    st.markdown(f"**{produto.nome}**")
+                   apoio=None, info: DeltaGenerator | None = None, caixa: str | None = None) -> DeltaGenerator | None:
+    # Devolve o menu "Baixar", onde o boletim_da_variavel ainda põe o GIF. Na página com o mapa à
+    # esquerda e o painel à direita (mapa_e_painel), a imagem vai num bloco `caixa`, da altura que sobra
+    # no lado do mapa, a escala embaixo dele, e o resto (o nome, a legenda e o menu) em `info`, sem o
+    # nome, que o cartão do painel já traz
+    texto = st if info is None else info
+    if info is None:
+        st.markdown(f"**{produto.nome}**")
     medida = produto.nome.lower()
     if valores.dropna().empty:
         st.info(f"Nenhuma estação mediu {medida} em {rotulo}.")
@@ -1067,16 +1086,17 @@ def painel_do_mapa(produto: variaveis.Produto, valores: pd.Series, rotulo: str, 
                    "com tão poucos pontos a superfície inventaria mais do que mostra.")
         return
 
-    st.image(png, width="stretch")
+    with nullcontext() if caixa is None else st.container(key=caixa):
+        st.image(png, width="stretch")
     if niveis is not None:
-        st.image(barra_de_escala(produto.paleta, tuple(niveis), produto.unidade), width="stretch")
+        regua_do_boletim(barra_de_escala(produto.paleta, tuple(niveis), produto.unidade), caixa)
     # A regra do produto vai junto, para ninguém precisar adivinhar que conta é aquela
     casas = produto.decimais
-    st.caption(f"{valores.min():.{casas}f} a {valores.max():.{casas}f} {produto.unidade} · "
-               f"{estacoes_no_mapa(valores)} · {produto.regra}.{credito_das_redes(valores)}"
-               + (nota_do_grupo(valores, produto.nome, uf) if chuva else ""))
+    texto.caption(f"{valores.min():.{casas}f} a {valores.max():.{casas}f} {produto.unidade} · "
+                  f"{estacoes_no_mapa(valores)} · {produto.regra}.{credito_das_redes(valores)}"
+                  + (nota_do_grupo(valores, produto.nome, uf) if chuva else ""))
     arquivo = produto.nome.lower().replace("/", "").replace(" ", "_")
-    menu = menu_de_baixar(f"mapa_{produto.nome}")
+    menu = menu_de_baixar(f"mapa_{produto.nome}", info)
     with menu:
         botao_do_png(png, f"baixar_{produto.nome}", f"Mapa_{arquivo}_{carimbo}.png")
         # O título do boletim pode não ser o nome da tela: "Rajada s/ direção" sai "Rajada máxima em MS"
@@ -1172,9 +1192,10 @@ def carimbo_da_chuva(rotulo: str, comeco, ate, metodo: chuva_calc.Metodo = chuva
 
 
 def painel_da_chuva(rotulo: str, valores: pd.Series, janela: str, subtitulo: str, carimbo: str,
-                    rotulos: bool, uf: str, niveis=None, apoio=None) -> None:
+                    rotulos: bool, uf: str, info: DeltaGenerator, niveis=None, apoio=None) -> None:
+    # Na página Chuva, com o mapa à esquerda e o painel à direita (de 17/12/2026): a imagem na caixa do
+    # mapa, a escala embaixo dela, e a legenda e o menu "Baixar" em `info`, no painel
     legenda = chuva_calc.legenda(rotulo)
-    st.markdown(f"**{legenda}**")
     if valores.dropna().empty:
         st.info(f"Nenhuma estação mediu chuva em {janela}.")
         return
@@ -1185,15 +1206,16 @@ def painel_da_chuva(rotulo: str, valores: pd.Series, janela: str, subtitulo: str
         st.warning(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram chuva em {janela}.")
         return
 
-    st.image(png, width="stretch")
+    with st.container(key="caixa_do_mapa_chuva"):
+        st.image(png, width="stretch")
     if niveis is not None:
-        st.image(barra_de_escala(paletas.CHUVA, tuple(niveis), "mm"), width="stretch")
-    st.caption(f"{valores.min():.1f} a {valores.max():.1f} mm · {estacoes_no_mapa(valores)} · "
-               f"soma das horas de {janela}.{credito_das_redes(valores)}"
-               + nota_do_grupo(valores, legenda, uf))
+        regua_do_boletim(barra_de_escala(paletas.CHUVA, tuple(niveis), "mm"), "caixa_do_mapa_chuva")
+    info.caption(f"{valores.min():.1f} a {valores.max():.1f} mm · {estacoes_no_mapa(valores)} · "
+                 f"soma das horas de {janela}.{credito_das_redes(valores)}"
+                 + nota_do_grupo(valores, legenda, uf))
     arquivo = carimbo if rotulo == chuva_calc.PERIODO else rotulo.replace(" ", "")
     nome = boletim.nome_da_chuva(rotulo)
-    with menu_de_baixar(f"chuva_{rotulo}"):
+    with menu_de_baixar(f"chuva_{rotulo}", info):
         botao_do_png(png, f"baixar_chuva_{rotulo}", f"Mapa_chuva_{arquivo}.png")
         botao_do_boletim(f"chuva_{rotulo}",
                          boletim.nome_do_arquivo(nome, uf, carimbo),
@@ -2086,7 +2108,8 @@ ESTILO_DA_TELA_CHEIA = f"""<style>
 # caixa_do_mapa_*) ocupa o que sobra embaixo dos filtros e o painel rola sozinho. Os contêineres do
 # Streamlit são itens flex com `flex: 1 1 0%`, que ignoram a altura: sem o `flex: none`, os dois lados
 # ficavam com a altura do conteúdo. Todo bloco do lado do mapa que tem a caixa dentro (o do fragmento,
-# o da tela cheia) cresce com ela. A imagem do boletim cabe na altura da caixa
+# o da tela cheia) cresce com ela. A imagem do boletim cabe na altura da caixa. A gaveta das retiradas,
+# que flutua por cima das outras páginas (ESTILO_DA_GAVETA), fica parada dentro do painel
 PROPORCAO_DO_MAPA_E_PAINEL = [0.65, 0.35]
 ESTILO_DO_MAPA_E_PAINEL = """<style>
 .stMainBlockContainer {padding-top: 3.4rem; padding-bottom: 0}
@@ -2102,6 +2125,9 @@ ESTILO_DO_MAPA_E_PAINEL = """<style>
 [class*="st-key-caixa_do_mapa_"] [data-testid="stImage"] img {max-height: 100%; width: auto !important;
     max-width: 100%; object-fit: contain}
 [class*="st-key-painel_ao_lado_"] {overflow-y: auto; overflow-x: hidden; padding-right: 0.5rem; scrollbar-width: thin}
+[class*="st-key-painel_ao_lado_"] [class*="st-key-gaveta_retiradas_"] {position: static; width: auto !important;
+    max-height: none; overflow: visible; padding: 0; z-index: auto}
+[class*="st-key-painel_ao_lado_"] [class*="st-key-gaveta_retiradas_"] details {box-shadow: none}
 .cab-painel {background: linear-gradient(135deg, #0d3b5e 0%, #12507a 100%); color: #fff; border-radius: 10px;
     padding: 14px 18px 14px}
 .cab-painel .cab-sobre {font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: #9fd0f0;
@@ -2753,10 +2779,11 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
                             estacoes: pd.DataFrame, fora: set[str], uf: str, imovel: car.Imovel | None = None,
                             automaticas: dict[str, str] | None = None,
                             metodo: chuva_calc.Metodo = chuva_calc.LOCAL,
-                            pela_regra: dict[str, str] | None = None) -> None:
+                            pela_regra: dict[str, str] | None = None, info: DeltaGenerator | None = None) -> None:
     # A vista navegável da página Chuva: a superfície (ou o relevo) da janela escolhida, com os
     # pluviômetros do CEMADEN em laranja e as telemétricas da ANA em roxo. O clique abre a chuva do
-    # ponto ou da estação embaixo. `fora` já traz as que a regra da chuva tirou (`automaticas`, sem as que
+    # ponto ou da estação no painel ao lado (`info`, de 17/12/2026; o mapa vai onde a função é chamada,
+    # numa caixa da altura que sobra). `fora` já traz as que a regra da chuva tirou (`automaticas`, sem as que
     # a equipe devolveu; `pela_regra`, com elas). As
     # outras redes do estado (o CEMADEN e a ANA) vêm juntas: `valores_das_redes`, as leituras delas
     # (`das_redes`) e o cadastro (`cadastro_das_redes`); as vizinhas da ANA vêm em `apoio`, com as do INMET
@@ -2787,12 +2814,29 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
     redes_na_tela = " e ".join(texto for tabela, texto in ((pontos_cemaden, "em laranja, os pluviômetros do CEMADEN"),
                                                            (pontos_ana, "em roxo, as telemétricas da ANA"))
                                if not tabela.empty)
-    evento = st.pydeck_chart(mapa_interativo(imagem, pontos, uf, escritos, celulas, relevo=relevo, imovel=imovel,
-                                             cemaden=pontos_cemaden, ana=pontos_ana),
-                             on_select="rerun", selection_mode="single-object",
-                             key=chave_do_mapa("mapa_chuva_interativa", em_3d, imovel), height=ALTURA_MAPA)
-    if niveis is not None:
-        barra_no_mapa("escala_mapa_chuva_interativa", produto.paleta, niveis, produto.unidade)
+    with st.container(key="caixa_do_mapa_chuva"):
+        evento = st.pydeck_chart(mapa_interativo(imagem, pontos, uf, escritos, celulas, relevo=relevo, imovel=imovel,
+                                                 cemaden=pontos_cemaden, ana=pontos_ana),
+                                 on_select="rerun", selection_mode="single-object",
+                                 key=chave_do_mapa("mapa_chuva_interativa", em_3d, imovel), height="stretch")
+        if niveis is not None:
+            barra_no_mapa("escala_mapa_chuva_interativa", produto.paleta, niveis, produto.unidade)
+    with info if info is not None else nullcontext():
+        resto_do_mapa_da_chuva(evento, produto, valores, medidas, valores_apoio, celulas, escritos, em_3d, por_unidade,
+                               quando, legenda, nome_do_arquivo, carimbo, quando_no_arquivo, serie_de, serie_ate,
+                               acumulado, leituras, apoio, das_redes, cadastro_das_redes, estacoes, fora, uf, imovel,
+                               automaticas, metodo, pela_regra, redes_na_tela)
+
+
+def resto_do_mapa_da_chuva(evento, produto: variaveis.Produto, valores: pd.Series, medidas: pd.Series,
+                           valores_apoio: pd.Series, celulas: pd.DataFrame, escritos: bool, em_3d: bool, por_unidade,
+                           quando: str, legenda: str, nome_do_arquivo: str, carimbo: str, quando_no_arquivo: str,
+                           serie_de, serie_ate, acumulado: bool, leituras: pd.DataFrame, apoio: pd.DataFrame,
+                           das_redes: pd.DataFrame, cadastro_das_redes: pd.DataFrame, estacoes: pd.DataFrame,
+                           fora: set[str], uf: str, imovel: car.Imovel | None, automaticas: dict[str, str] | None,
+                           metodo: chuva_calc.Metodo, pela_regra: dict[str, str] | None, redes_na_tela: str) -> None:
+    # O que vem com o mapa navegável da chuva, fora dele: a legenda, o "Baixar" e a chuva do ponto, da
+    # estação ou do imóvel clicado
     if medidas.max() == 0:
         st.info(f"Não choveu em nenhuma estação em {quando}.")
     st.caption(f"{legenda}, {quando}: de {medidas.min():.1f} a {medidas.max():.1f} mm em {estacoes_no_mapa(valores)}. "
@@ -2819,6 +2863,8 @@ def mapa_navegavel_da_chuva(produto: variaveis.Produto, valores: pd.Series, do_i
     elif celula_clicada:
         st.session_state["escolha_chuva_interativa"] = ("ponto", int(celula_clicada[0]["celula"]))
     tipo, escolhida = st.session_state.get("escolha_chuva_interativa", (None, None))
+    if tipo is None and imovel is None:
+        st.html(dica_do_painel("Clique num ponto do mapa ou numa estação para ver a chuva dele aqui."))
     # Hora a hora até 4 dias; mais que isso, por dia, para as barras caberem
     por_dia = (serie_ate - serie_de) > timedelta(days=4)
     # Por dia, os dias são os do método; hora a hora, as horas ficam no horário do estado
@@ -3316,9 +3362,34 @@ def manter_a_escolha(chave: str, opcoes: list, ate_ela=lambda opcao, anterior: o
     st.session_state[chave] = antes[-1] if antes else opcoes[-1]
 
 
+def numeros_da_chuva(valores: pd.Series) -> list[tuple[str, str, str]]:
+    # Os cartões do painel, como os da chuva no Mapa de camadas: a maior chuva e quantas estações
+    # tiveram 1 mm ou mais, do estado e sem as retiradas, como no mapa
+    medidas = valores.dropna()
+    if medidas.empty:
+        return []
+    return [("Maior chuva", f"{numero_br(medidas.max(), 1)} <small>mm</small>", str(medidas.idxmax())),
+            ("Estações com chuva", inteiro_br(int((medidas >= 1).sum())),
+             f"de {inteiro_br(len(medidas))}, com 1 mm ou mais")]
+
+
 def pagina_chuva() -> None:
-    st.title("Chuva")
-    aviso = st.container()
+    # Desde 17/12/2026, com o mapa à esquerda e o painel à direita (mapa_e_painel), como o Mapa de
+    # camadas, os Raios e os Rios: à esquerda, os controles, a barra da janela (ou o "Quando") e o mapa;
+    # no painel, o cartão no lugar do título, os números, a legenda e o "Baixar" do mapa, a chuva do
+    # ponto clicado, as gavetas das retiradas (paradas, e não flutuando), as barras por estação e as
+    # cascatas. O que só avisa (a consulta por fazer, a janela que não fechou) fica no lugar do mapa
+    lado, painel = mapa_e_painel("chuva")
+    with lado:
+        corpo_da_chuva(lado, painel)
+
+
+def corpo_da_chuva(lado: DeltaGenerator, painel: DeltaGenerator) -> None:
+    filtros = filtros_do_mapa(lado, "chuva")
+    cartao, aviso, lugar_dos_numeros, info, lugar_da_gaveta, embaixo = (
+        painel.empty(), *(painel.container() for _ in range(5)))
+    # O cartão de antes do mapa (a consulta por fazer, a janela que não fechou); com o mapa, ele traz a janela
+    cartao.html(cartao_do_painel("Observado · estações", "Chuva", "INMET, SEMADESC, CEMADEN e ANA", False))
     sem_token()
     uf, recorte, intervalo, estacoes, imovel = barra_do_observado(aviso)
     inicio, fim = janela_do_periodo(intervalo, recorte)
@@ -3327,9 +3398,8 @@ def pagina_chuva() -> None:
     horas_do_periodo = pd.date_range(inicio_local + pd.Timedelta(hours=1), fim_local, freq="h")
     desde = chuva_calc.inicio_necessario(horas_do_periodo[0])
     carga = chuva_calc.inicio_da_carga(horas_do_periodo[0])
-    agregacao, metodo_tela, vista_tela = st.columns([2, 1.5, 1])
-    modo = agregacao.segmented_control("Agregação", MODOS_DA_CHUVA, default=MODOS_DA_CHUVA[0],
-                                       key="modo_chuva") or MODOS_DA_CHUVA[0]
+    modo = filtros.segmented_control("Agregação", MODOS_DA_CHUVA, default=MODOS_DA_CHUVA[0], key="modo_chuva",
+                                     width="content") or MODOS_DA_CHUVA[0]
     if modo == MODOS_DA_CHUVA[0]:
         # No acumulado, com o período chegando a ontem, a consulta e a barra vão até o último registro de
         # hoje, e a janela anda com ele (pedido de 08/12/2026). Hora a hora e por dia ficam no período
@@ -3337,8 +3407,8 @@ def pagina_chuva() -> None:
                                    recorte)
         fim_local = fim.astimezone(fuso)
         horas_do_periodo = pd.date_range(inicio_local + pd.Timedelta(hours=1), fim_local, freq="h")
-    nome_do_metodo = metodo_tela.segmented_control(
-        "Método", list(chuva_calc.METODOS), default=chuva_calc.LOCAL.nome, key="metodo_chuva",
+    nome_do_metodo = filtros.segmented_control(
+        "Método", list(chuva_calc.METODOS), default=chuva_calc.LOCAL.nome, key="metodo_chuva", width="content",
         format_func=lambda nome: uf if nome == chuva_calc.LOCAL.nome else nome, disabled=modo == "Hora a hora",
         help=f"Onde o dia vira e onde a janela fecha. **{uf}**: o dia de 00:00 a 24:00 no horário do estado, e a "
              "janela termina em qualquer hora. **INMET**: o dia de 12 a 12 UTC, com a data do fim. **OMM**: o dia "
@@ -3354,8 +3424,18 @@ def pagina_chuva() -> None:
     # estado é o teto
     inicio_m = chuva_calc.comeco_do_dia(intervalo[0], metodo, fuso)
     fim_m = min(fim_local, chuva_calc.comeco_do_dia(intervalo[1] + timedelta(days=1), metodo, fuso))
-    vista = vista_tela.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0],
-                                         key="vista_chuva") or VISTAS_DO_MAPA[0]
+    vista = filtros.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0], key="vista_chuva",
+                                      width="content") or VISTAS_DO_MAPA[0]
+    # As opções do desenho num menu, para a linha de cima caber numa linha só
+    with filtros.popover("Opções", icon=":material/tune:", key="opcoes_chuva"):
+        escritos = st.checkbox("Mostrar o valor de cada estação", value=True, key="valores_chuva",
+                               help="O número sobre cada estação. Desligado, fica só o ponto.")
+        ajustar = st.checkbox("Ajustar a escala ao dado", value=False, key="ajustar_chuva",
+                              help="Desligada, as classes são as do boletim: 20 mm têm a mesma cor em qualquer mapa.")
+        em_3d = st.checkbox(
+            "Relevo 3D", value=False, key="relevo_chuva", disabled=vista != VISTAS_DO_MAPA[0],
+            help="Só no mapa navegável. A chuva vira altura: o topo da escala sobe 100 km, e o mapa abre "
+                 "inclinado. Arraste com o botão direito para inclinar e girar.") and vista == VISTAS_DO_MAPA[0]
     if not st.session_state.get("chuva_liberada"):
         st.info(f"Os acumulados olham para trás: para fechar o mensal, a consulta vai até **{carga:%d/%m}**. São as "
                 f"{len(estacoes)} estações do estado, mais as vizinhas para a borda. Na primeira vez demora; depois "
@@ -3378,8 +3458,8 @@ def pagina_chuva() -> None:
     # vizinhos seguram a borda com as vizinhas do INMET
     cadastro_cemaden, cadastro_ana = estacoes_do_cemaden(uf), estacoes_da_ana(uf)
     cadastro_das_redes = pd.concat([cadastro_cemaden, cadastro_ana[como_do_estado(cadastro_ana, uf)]], ignore_index=True)
-    # A gaveta sai depois da janela escolhida, com as que a regra da chuva tirar, mas no lugar de sempre
-    lugar_da_gaveta = st.container()
+    # A gaveta sai depois da janela escolhida, com as que a regra da chuva tirar, mas no lugar dela no
+    # painel
 
     def gaveta(pela_regra: dict[str, str] | None = None, com_a_regra: bool = False) -> None:
         with lugar_da_gaveta:
@@ -3393,9 +3473,11 @@ def pagina_chuva() -> None:
     apoio = juntas(apoio, ana_vizinhas)
     periodo_painel = config.Periodo.de_datas(*intervalo, fuso=recorte.fuso)
     if modo == MODOS_DA_CHUVA[0]:
-        janela_tela, ate_tela = st.columns([1, 3])
+        janela_tela = ate_tela = st.container(horizontal=True, gap="small", vertical_alignment="bottom",
+                                              key="janela_e_barra_chuva")
         rotulos_janela = chuva_calc.rotulos()
         rotulo = janela_tela.selectbox("Janela", rotulos_janela, index=rotulos_janela.index("24 h"), key="janela_chuva",
+                                       width=140,
                                        help="Uma por vez. Cada janela conta para trás a partir do fim marcado na barra "
                                             "ao lado. O mensal começa no dia 1º; o do período, no primeiro dia da barra "
                                             "lateral.")
@@ -3485,43 +3567,40 @@ def pagina_chuva() -> None:
     # estações do INMET
     if not valores_das_redes.dropna().empty:
         valores = pd.concat([valores, valores_das_redes])
-    marcar, ajustar_tela, relevo_tela = st.columns(3)
-    escritos = marcar.checkbox("Mostrar o valor de cada estação", value=True, key="valores_chuva",
-                               help="O número sobre cada estação. Desligado, fica só o ponto.")
-    ajustar = ajustar_tela.checkbox("Ajustar a escala ao dado", value=False, key="ajustar_chuva",
-                                    help="Desligada, as classes são as do boletim: 20 mm têm a mesma cor em qualquer "
-                                         "mapa.")
-    em_3d = vista == VISTAS_DO_MAPA[0] and relevo_tela.checkbox(
-        "Relevo 3D", value=False, key="relevo_chuva",
-        help="A chuva vira altura: o topo da escala sobe 100 km, e o mapa abre inclinado. Arraste com o botão "
-             "direito para inclinar e girar.")
+    cartao.html(cartao_do_painel(
+        f"Observado · {uf}", "Chuva", legenda, False,
+        quando + (f" · método {metodo.nome}" if metodo.em_utc else "")))
+    numeros = numeros_da_chuva(valores)
+    if numeros:
+        lugar_dos_numeros.html(numeros_do_painel(numeros, "No mapa"))
     niveis = niveis_da_escala(produto, horas, ajustar)
     if vista == VISTAS_DO_MAPA[0]:
         mapa_navegavel_da_chuva(produto, valores, do_inmet, valores_apoio, valores_das_redes, niveis, escritos, em_3d,
                                 quando, legenda, nome_do_arquivo, carimbo, quando_no_arquivo, serie_de, serie_ate,
                                 modo == MODOS_DA_CHUVA[0], leituras, apoio, das_redes, cadastro_das_redes, estacoes,
-                                fora, uf, imovel, automaticas, metodo, pela_regra)
+                                fora, uf, imovel, automaticas, metodo, pela_regra, info)
     else:
-        _, meio, _ = st.columns([1, 3, 1])
-        with meio:
-            with st.spinner("Desenhando o mapa..."):
-                if modo == MODOS_DA_CHUVA[0]:
-                    painel_da_chuva(rotulo, valores, quando, subtitulo, carimbo, escritos, uf, niveis, valores_apoio)
-                else:
-                    painel_do_mapa(produto, valores, quando, subtitulo, carimbo, escritos, uf, niveis,
-                                   apoio=valores_apoio)
-    if modo == MODOS_DA_CHUVA[0]:
-        com_leitura = (das_redes.loc[das_redes["CHUVA"].notna(), "Estação"].nunique()
-                       if "CHUVA" in das_redes else 0)
-        barras_da_janela(rotulo, todas_as_medidas, len(estacoes) + com_leitura)
-    st.divider()
-    cascata_do_estado(leituras, estacoes, desde,
-                      ate if ate is not None else chuva_calc.ate_o_ultimo_registro(fim_m, leituras), metodo, uf, fuso)
-    st.divider()
-    cascata_das_escolhidas(estacoes, leituras, inicio_m, chuva_calc.ate_o_ultimo_registro(fim_m, leituras, das_redes),
-                           metodo, fuso, das_redes, cadastro_das_redes)
-    if ausentes:
-        st.caption(f"Sem dados no período ({len(ausentes)}): {', '.join(ausentes)}")
+        with st.spinner("Desenhando o mapa..."):
+            if modo == MODOS_DA_CHUVA[0]:
+                painel_da_chuva(rotulo, valores, quando, subtitulo, carimbo, escritos, uf, info, niveis, valores_apoio)
+            else:
+                painel_do_mapa(produto, valores, quando, subtitulo, carimbo, escritos, uf, niveis,
+                               apoio=valores_apoio, info=info, caixa="caixa_do_mapa_chuva")
+    with embaixo:
+        if modo == MODOS_DA_CHUVA[0]:
+            com_leitura = (das_redes.loc[das_redes["CHUVA"].notna(), "Estação"].nunique()
+                           if "CHUVA" in das_redes else 0)
+            barras_da_janela(rotulo, todas_as_medidas, len(estacoes) + com_leitura)
+            st.divider()
+        cascata_do_estado(leituras, estacoes, desde,
+                          ate if ate is not None else chuva_calc.ate_o_ultimo_registro(fim_m, leituras), metodo, uf,
+                          fuso)
+        st.divider()
+        cascata_das_escolhidas(estacoes, leituras, inicio_m,
+                               chuva_calc.ate_o_ultimo_registro(fim_m, leituras, das_redes), metodo, fuso, das_redes,
+                               cadastro_das_redes)
+        if ausentes:
+            st.caption(f"Sem dados no período ({len(ausentes)}): {', '.join(ausentes)}")
 
 
 def barras_da_janela(rotulo: str, valores: pd.Series, nas_contas: int) -> None:
@@ -6986,11 +7065,6 @@ DAS_LEITURAS = {"chuva", "estacoes_chuva", "risco_de_fogo", *VARIAVEIS_DAS_CAMAD
 GRANDEZAS_DAS_CAMADAS = ["Chuva", "Temperatura", "Umidade", "Vento", "Risco de Fogo"]
 # As gavetas das retiradas, no fim do painel à direita (veja mapa_e_painel): ali elas não flutuam como
 # nas outras páginas, porque cobririam o cartão do alto
-ESTILO_DO_PAINEL_DAS_CAMADAS = """<style>
-.st-key-painel_ao_lado_das_camadas .st-key-gaveta_retiradas_camadas {position: static; width: auto !important;
-    max-height: none; overflow: visible; padding: 0; z-index: auto}
-.st-key-painel_ao_lado_das_camadas .st-key-gaveta_retiradas_camadas details {box-shadow: none}
-</style>"""
 LEGENDA_DAS_ESTACOES = [("rgb({}, {}, {})".format(*interativo.COR_DA_ESTACAO[:3]), "Estação do INMET"),
                         ("rgb({}, {}, {})".format(*interativo.COR_DO_CEMADEN), "Pluviômetro do CEMADEN"),
                         ("rgb({}, {}, {})".format(*interativo.COR_DA_ANA), "Telemétrica da ANA")]
@@ -7402,7 +7476,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     # não flutuam como nas outras páginas (cobririam o cartão)
     uf = config.UF
     recorte = config.recorte_de(uf)
-    st.html(ESTILO_DO_PAINEL_DAS_CAMADAS + CURSOR_DO_MAPA_DE_CAMADAS + ESTILO_DA_TELA_CHEIA_DAS_CAMADAS)
+    st.html(CURSOR_DO_MAPA_DE_CAMADAS + ESTILO_DA_TELA_CHEIA_DAS_CAMADAS)
     lado, painel = mapa_e_painel("das_camadas")
     lugar_do_alto, lugar_da_ficha, lugar_do_resto = painel.container(), painel.container(), painel.container()
     lugar_da_gaveta = painel.container(key="retiradas_no_painel")
