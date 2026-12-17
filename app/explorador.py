@@ -2080,6 +2080,97 @@ ESTILO_DA_TELA_CHEIA = f"""<style>
 </style>"""
 
 
+# O mapa à esquerda e as informações num painel à direita, como no painel de clima da Aprosoja/MS: no
+# Mapa de camadas desde 16/12/2026, na página Raios desde 17/12/2026. À esquerda, os filtros, a linha
+# do tempo e o mapa; os dois lados com a altura da tela: a página não rola, o mapa (num bloco
+# caixa_do_mapa_*) ocupa o que sobra embaixo dos filtros e o painel rola sozinho. Os contêineres do
+# Streamlit são itens flex com `flex: 1 1 0%`, que ignoram a altura: sem o `flex: none`, os dois lados
+# ficavam com a altura do conteúdo. Todo bloco do lado do mapa que tem a caixa dentro (o do fragmento,
+# o da tela cheia) cresce com ela. A imagem do boletim cabe na altura da caixa
+PROPORCAO_DO_MAPA_E_PAINEL = [0.65, 0.35]
+ESTILO_DO_MAPA_E_PAINEL = """<style>
+.stMainBlockContainer {padding-top: 3.4rem; padding-bottom: 0}
+[class*="st-key-lado_do_mapa_"], [class*="st-key-painel_ao_lado_"] {flex: none !important;
+    height: calc(100dvh - 4.4rem) !important; min-height: 620px; flex-wrap: nowrap}
+[class*="st-key-lado_do_mapa_"] div:has([class*="st-key-caixa_do_mapa_"]),
+[class*="st-key-caixa_do_mapa_"] {flex: 1 1 0 !important; min-height: 380px; display: flex; flex-direction: column}
+[class*="st-key-caixa_do_mapa_"] [data-testid="stElementContainer"]:has([data-testid="stImage"]) {flex: 1 1 0;
+    min-height: 0}
+[class*="st-key-caixa_do_mapa_"] [data-testid="stElementContainer"]:has([data-testid="stImage"]) :is(
+    [data-testid="stFullScreenFrame"], [data-testid="stFullScreenFrame"] > div, [data-testid="stImage"],
+    [data-testid="stImageContainer"]) {height: 100%; min-height: 0; width: 100%; justify-content: center}
+[class*="st-key-caixa_do_mapa_"] [data-testid="stImage"] img {max-height: 100%; width: auto !important;
+    max-width: 100%; object-fit: contain}
+[class*="st-key-painel_ao_lado_"] {overflow-y: auto; overflow-x: hidden; padding-right: 0.5rem; scrollbar-width: thin}
+.cab-painel {background: linear-gradient(135deg, #0d3b5e 0%, #12507a 100%); color: #fff; border-radius: 10px;
+    padding: 14px 18px 14px}
+.cab-painel .cab-sobre {font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: #9fd0f0;
+    font-weight: 600}
+.cab-painel .cab-titulo {font-size: 1.45rem; font-weight: 700; line-height: 1.25; margin-top: 2px}
+.cab-painel .cab-quando {font-size: 0.86rem; margin-top: 8px; display: flex; align-items: center; gap: 8px}
+.cab-painel .cab-detalhe {font-size: 0.82rem; color: #cfe6f5; margin-top: 2px}
+.cab-painel .cab-ponto {width: 9px; height: 9px; border-radius: 50%; background: #9fb3c2; flex: none}
+.cab-painel .cab-ponto.ao-vivo {background: #4ade80; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7);
+    animation: pulso-painel 2s infinite}
+@keyframes pulso-painel {70% {box-shadow: 0 0 0 7px rgba(74, 222, 128, 0)} 100% {box-shadow: 0 0 0 0 rgba(74, 222, 128, 0)}}
+.num-painel-titulo {font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;
+    opacity: 0.65; margin: 2px 0 6px}
+.num-painel {display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    border: 1px solid rgba(128, 128, 128, 0.28); border-radius: 10px; overflow: hidden}
+.num-painel .num {padding: 10px 14px; border-right: 1px solid rgba(128, 128, 128, 0.2);
+    border-bottom: 1px solid rgba(128, 128, 128, 0.2); margin: 0 -1px -1px 0}
+.num-painel .num-rotulo {font-size: 0.78rem; opacity: 0.7}
+.num-painel .num-valor {font-size: 1.45rem; font-weight: 700; line-height: 1.3}
+.num-painel .num-valor small {font-size: 0.85rem; font-weight: 600; opacity: 0.8}
+.num-painel .num-sub {font-size: 0.74rem; opacity: 0.6; line-height: 1.25}
+.dica-painel {border: 1px dashed rgba(128, 128, 128, 0.45); border-radius: 10px; padding: 12px 14px;
+    font-size: 0.86rem; opacity: 0.8}
+</style>"""
+# A altura para que o zoom do círculo dos raios o faça caber no mapa: a do mapa num notebook de 768 px,
+# embaixo dos filtros e da linha do tempo; numa tela maior, sobra borda
+ALTURA_DO_MAPA_AO_LADO = 560
+
+
+def mapa_e_painel(chave: str) -> tuple[DeltaGenerator, DeltaGenerator]:
+    # O lado do mapa (lado_do_mapa_<chave>) e o painel à direita (painel_ao_lado_<chave>); o mapa vai
+    # num bloco caixa_do_mapa_*, dentro do lado
+    st.html(ESTILO_DO_MAPA_E_PAINEL)
+    esquerda, direita = st.columns(PROPORCAO_DO_MAPA_E_PAINEL, gap="medium")
+    return (esquerda.container(key=f"lado_do_mapa_{chave}", gap="small"),
+            direita.container(key=f"painel_ao_lado_{chave}"))
+
+
+def filtros_do_mapa(lado: DeltaGenerator, chave: str) -> DeltaGenerator:
+    # Os filtros lado a lado em cima do mapa, cada um com a largura dele, quebrando a linha numa tela
+    # estreita
+    return lado.container(horizontal=True, gap="small", vertical_alignment="bottom", key=f"filtros_{chave}")
+
+
+def cartao_do_painel(sobre: str, titulo: str, estado: str, ao_vivo: bool, detalhe: str = "") -> str:
+    # O cartão do alto do painel, no lugar do título da página: ao vivo (o ponto verde pulsando) ou o
+    # quadro mostrado, e uma linha de detalhe
+    ponto = "cab-ponto ao-vivo" if ao_vivo else "cab-ponto"
+    return (f'<div class="cab-painel"><div class="cab-sobre">{html.escape(sobre)}</div>'
+            f'<div class="cab-titulo">{html.escape(titulo)}</div>'
+            f'<div class="cab-quando"><span class="{ponto}"></span>{html.escape(estado)}</div>'
+            + (f'<div class="cab-detalhe">{html.escape(detalhe)}</div>' if detalhe else "") + "</div>")
+
+
+def numeros_do_painel(numeros: list[tuple[str, str, str]], titulo: str) -> str:
+    # Os cartões dos números, em grade, como os da Aprosoja/MS: (rótulo, valor, complemento). O valor já
+    # vem em HTML (com a unidade em <small>); o rótulo e o complemento, que trazem nomes de estações, são
+    # escapados
+    cartoes = "".join(f'<div class="num"><div class="num-rotulo">{html.escape(rotulo)}</div>'
+                      f'<div class="num-valor">{valor}</div>'
+                      f'<div class="num-sub" title="{html.escape(sub)}">{html.escape(sub)}</div></div>'
+                      for rotulo, valor, sub in numeros)
+    return f'<div class="num-painel-titulo">{html.escape(titulo)}</div><div class="num-painel">{cartoes}</div>'
+
+
+def dica_do_painel(texto: str) -> str:
+    return f'<div class="dica-painel">{html.escape(texto)}</div>'
+
+
 def barra_no_mapa(chave: str, paleta: str, niveis: tuple, unidade: str) -> None:
     imagem = base64.b64encode(barra_de_escala(paleta, niveis, unidade, vertical=True)).decode()
     escala_no_mapa(chave, f"<img src='data:image/png;base64,{imagem}' style='height: 300px; display: block'>")
@@ -5301,6 +5392,8 @@ ARQUIVOS_GLM_POR_DIA = 24 * config.ARQUIVOS_GLM_POR_HORA
 # Agora e Período (pedido de 04/12/2026): o Agora como era; o Período, com o período dentro dele (e
 # não na barra lateral), os pontos de MS hora a hora, a densidade do período e o PNG dela
 VISTAS_DOS_RAIOS = ("Agora", "Período")
+# O alto do cartão do painel da página (veja cartao_do_painel)
+SOBRE_DO_CARTAO_DOS_RAIOS = f"GOES-19 (GLM) · {config.NOME_UF}"
 MAPAS_DO_PERIODO = ("Pontos", "Densidade", "Boletim")
 # Na Densidade e no Boletim, o que o mapa mostra (pedido de 10/12/2026): a densidade nas células de
 # 0,1°, ou quantos flashes caíram em cada município, com o ranking embaixo
@@ -5417,7 +5510,7 @@ def mapa_do_circulo(uf: str, celulas: pdk.Layer, pontos: list[pdk.Layer], com_an
     ]
     _, sul, _, norte = calculos.caixa_do_circulo(config.CENTRO_DOS_RAIOS, config.RAIO_DOS_RAIOS_KM)
     visao = pdk.ViewState(latitude=raios.latitude_do_meio(sul, norte), longitude=lon,
-                          zoom=round(raios.zoom_para_caber(sul, norte, ALTURA_MAPA), 2))
+                          zoom=round(raios.zoom_para_caber(sul, norte, ALTURA_DO_MAPA_AO_LADO), 2))
     return camadas.deck(pilha, visao, com_fundo)
 
 
@@ -5522,7 +5615,9 @@ def quando_do_quadro(inicio: datetime, fim: datetime, fuso, ao_vivo: bool) -> st
 
 
 def raios_no_circulo(uf: str, recorte: config.Recorte, inicio: datetime, fim: datetime, navegavel: bool,
-                     ao_vivo: bool, com_aneis: bool, com_municipios: bool, rodape: str) -> None:
+                     ao_vivo: bool, com_aneis: bool, com_municipios: bool, rodape: str, info: DeltaGenerator) -> None:
+    # O mapa vai onde a função é chamada (a caixa do mapa); a frase dele e o menu de baixar, no painel à
+    # direita (`info`)
     minutos = round((fim - inicio).total_seconds() / 60)
     nome = f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS}"
     try:
@@ -5540,26 +5635,26 @@ def raios_no_circulo(uf: str, recorte: config.Recorte, inicio: datetime, fim: da
     if navegavel:
         st.pydeck_chart(mapa_do_circulo(uf, camadas.quadradinhos(celulas, "celulas_do_circulo"),
                                         camadas.flashes_por_tempo(pontos), com_aneis, com_municipios),
-                        key="mapa_raios_circulo", height=ALTURA_MAPA)
+                        key="mapa_raios_circulo", height="stretch")
         escala_no_mapa("escala_raios_circulo",
                        camadas.legenda(raios.rotulos_das_idades(minutos), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
         total = len(pontos) + int(celulas["flashes"].sum())
-        st.caption(f"{inteiro_br(total)} flashes a até {nome} {quando}. Os de {uf} vão um a um "
-                   f"({inteiro_br(len(pontos))})"
-                   + (f", e os {inteiro_br(no_resto)} mais velhos, que passam de {inteiro_br(raios.LIMITE_DE_PONTOS)}, em "
-                      "quadradinhos, para o mapa não pesar no navegador" if no_resto else "")
-                   + "; os de fora, em quadradinhos de 0,1° (~10 km) na cor do flash mais novo. **Passe o mouse** "
-                     "num flash ou num quadradinho para ver a hora e quantos são. " + rodape)
+        texto = (f"{inteiro_br(total)} flashes a até {nome} {quando}. Os de {uf} vão um a um "
+                 f"({inteiro_br(len(pontos))})"
+                 + (f", e os {inteiro_br(no_resto)} mais velhos, que passam de {inteiro_br(raios.LIMITE_DE_PONTOS)}, em "
+                    "quadradinhos, para o mapa não pesar no navegador" if no_resto else "")
+                 + "; os de fora, em quadradinhos de 0,1° (~10 km) na cor do flash mais novo. **Passe o mouse** "
+                   "num flash ou num quadradinho para ver a hora e quantos são. " + rodape)
     else:
-        _, meio_da_tela, _ = st.columns([1, 3, 1])
-        with meio_da_tela:
-            st.image(png, width="stretch")
-        st.caption(f"Os flashes a até {nome} {quando}, um a um, na cor do tempo, como no PNG do boletim. " + rodape)
+        st.image(png, width="stretch")
+        texto = f"Os flashes a até {nome} {quando}, um a um, na cor do tempo, como no PNG do boletim. " + rodape
     fim_local = fim.astimezone(recorte.fuso)
     arquivo = f"Mapa_raios_{config.RAIO_DOS_RAIOS_KM}km_{fim_local:%Y%m%d_%H%M}.png"
-    with menu_de_baixar("raios_circulo"):
-        botao_do_boletim("raios_circulo", arquivo,
-                         desenho_do_circulo(fim, minutos, uf, recorte.fuso, com_aneis, com_municipios))
+    with info:
+        st.caption(texto)
+        with menu_de_baixar("raios_circulo"):
+            botao_do_boletim("raios_circulo", arquivo,
+                             desenho_do_circulo(fim, minutos, uf, recorte.fuso, com_aneis, com_municipios))
 
 
 def grafico_dos_raios(barras: pd.DataFrame, uf: str) -> alt.Chart:
@@ -5575,7 +5670,8 @@ def grafico_dos_raios(barras: pd.DataFrame, uf: str) -> alt.Chart:
 
 @st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
 def cartoes_do_agora(uf: str, recorte: config.Recorte) -> None:
-    # As contagens de agora, de dentro do estado, e o aviso do GLM parado: fora da linha do tempo
+    # As contagens de agora, de dentro do estado, nos cartões do painel, e o aviso do GLM parado: fora da
+    # linha do tempo
     try:
         flashes, ultimo, agora = carregar_raios_recentes(datetime.now(config.FUSO_UTC).strftime("%Y%m%d%H%M"))
     except fonte.ErroFonte as erro:
@@ -5588,35 +5684,36 @@ def cartoes_do_agora(uf: str, recorte: config.Recorte) -> None:
                  else f"há mais de {raios.HORAS_DO_GRAFICO} h")
         st.warning(f"O GLM não chega ao banco {desde}: o script que grava os raios pode estar parado. O mapa mostra "
                    "o que chegou até lá.")
-    colunas = st.columns(4)
-    for coluna, minutos in zip(colunas, (5, 15, 60)):
-        coluna.metric(f"Flashes em {uf}, últimos {minutos} min", inteiro_br(int((dentro & (idade < minutos)).sum())))
-    colunas[3].metric("Dados até", f"{ultimo.tz_convert(recorte.fuso):%H:%M:%S}" if ultimo is not None else "—",
-                      help="O começo do arquivo de 20 s mais novo do GLM no banco. Ele chega uns 40 s depois; a "
-                           "página se atualiza sozinha a cada minuto.")
+    contagens = [(f"Flashes em {uf}", inteiro_br(int((dentro & (idade < minutos)).sum())), quando)
+                 for minutos, quando in ((5, "nos últimos 5 min"), (15, "nos últimos 15 min"), (60, "na última hora"))]
+    dados_ate = f"{ultimo.tz_convert(recorte.fuso):%H:%M:%S}" if ultimo is not None else "—"
+    st.html(numeros_do_painel([*contagens, ("Dados até", dados_ate, "o arquivo mais novo do GLM")], f"Agora em {uf}"))
 
 
-def raios_agora(uf: str, recorte: config.Recorte) -> None:
-    # O Agora (pedido de 04/12/2026): as contagens de agora em cima; embaixo, as 24 h até o último
-    # arquivo do GLM numa linha do tempo de 5, 15, 30 ou 60 min por quadro, que acompanha o tempo real
-    # quando está no fim, com o play no mapa navegável (no boletim, a linha do tempo é só de arrastar)
-    cartoes_do_agora(uf, recorte)
-    um, dois = st.columns([1.1, 1])
-    alcance = um.segmented_control("Alcance", ALCANCES_DO_AGORA, default=ALCANCES_DO_AGORA[0], key="alcance_raios_agora",
-                                   help=f"Até {raios.em_km(config.RAIO_DOS_RAIOS_KM)} de "
-                                        f"{config.NOME_DO_CENTRO_DOS_RAIOS}, para ver o que vem do sul, ou só {uf} e "
-                                        "~1° em volta, com os flashes um a um.") or ALCANCES_DO_AGORA[0]
-    vista = dois.segmented_control("Mapa", VISTAS_DO_AGORA, default=VISTAS_DO_AGORA[0],
-                                   key="vista_raios_agora") or VISTAS_DO_AGORA[0]
+def raios_agora(uf: str, recorte: config.Recorte, filtros: DeltaGenerator, lado: DeltaGenerator,
+                painel: DeltaGenerator, lugar_do_cartao: DeltaGenerator) -> None:
+    # O Agora (pedido de 04/12/2026): as 24 h até o último arquivo do GLM numa linha do tempo de 5, 15,
+    # 30 ou 60 min por quadro, que acompanha o tempo real quando está no fim, com o play no mapa
+    # navegável (no boletim, a linha do tempo é só de arrastar). Desde 17/12/2026, com o mapa à esquerda
+    # e o painel à direita (mapa_e_painel): em cima do mapa, o alcance, o mapa, as opções e a linha do
+    # tempo; no painel, o cartão do quadro, as contagens de agora, a frase do quadro com o menu de baixar
+    # e o gráfico
+    alcance = filtros.segmented_control("Alcance", ALCANCES_DO_AGORA, default=ALCANCES_DO_AGORA[0],
+                                        key="alcance_raios_agora", width="content",
+                                        help=f"Até {raios.em_km(config.RAIO_DOS_RAIOS_KM)} de "
+                                             f"{config.NOME_DO_CENTRO_DOS_RAIOS}, para ver o que vem do sul, ou só {uf} "
+                                             "e ~1° em volta, com os flashes um a um.") or ALCANCES_DO_AGORA[0]
+    vista = filtros.segmented_control("Mapa", VISTAS_DO_AGORA, default=VISTAS_DO_AGORA[0], key="vista_raios_agora",
+                                      width="content") or VISTAS_DO_AGORA[0]
     com_aneis = com_municipios = False
     if alcance == ALCANCES_DO_AGORA[0]:
         distancias = ", ".join(raios.em_km(km) for km in config.ANEIS_DOS_RAIOS_KM)
-        com_aneis = um.checkbox("Anéis de distância", value=True, key="aneis_raios_agora",
-                                help=f"Os círculos de {distancias} em volta de {config.NOME_DO_CENTRO_DOS_RAIOS}, no "
-                                     "mapa navegável e no PNG do boletim.")
-        com_municipios = um.checkbox(f"Municípios de {uf}", value=True, key="municipios_raios_agora",
-                                     help=f"As divisas dos municípios de {uf}, no mapa navegável e no PNG do "
-                                          "boletim.")
+        com_aneis = filtros.checkbox("Anéis de distância", value=True, key="aneis_raios_agora",
+                                     help=f"Os círculos de {distancias} em volta de {config.NOME_DO_CENTRO_DOS_RAIOS}, "
+                                          "no mapa navegável e no PNG do boletim.")
+        com_municipios = filtros.checkbox(f"Municípios de {uf}", value=True, key="municipios_raios_agora",
+                                          help=f"As divisas dos municípios de {uf}, no mapa navegável e no PNG do "
+                                               "boletim.")
     navegavel = vista == VISTAS_DO_AGORA[0]
     if not navegavel:
         st.session_state[PLAY_DO_AGORA.tocando] = False
@@ -5625,24 +5722,36 @@ def raios_agora(uf: str, recorte: config.Recorte) -> None:
         passo = PLAY_DO_AGORA.padrao
     ritmo = st.session_state.get(PLAY_DO_AGORA.ritmo) or "Normal"
     tocando = bool(st.session_state.get(PLAY_DO_AGORA.tocando))
+    with painel:
+        cartoes_do_agora(uf, recorte)
+    lugar_do_quadro = painel.container()
+    with painel:
+        grafico_do_agora(uf, recorte)
     quadro = st.fragment(quadro_do_agora,
                          run_every=PLAY_DO_AGORA.ritmos[passo][ritmo] if tocando else ATUALIZACAO_DOS_RAIOS)
     # O boletim fica fora da tela cheia dos Raios: a do PNG traria a linha do tempo junto
-    with st.container(key="tela_cheia_raios_agora" if navegavel else None):
-        quadro(uf, recorte, alcance, navegavel, passo, tocando, ritmo, com_aneis, com_municipios)
-    grafico_do_agora(uf, recorte)
+    with lado.container(key="tela_cheia_raios_agora" if navegavel else None):
+        quadro(uf, recorte, alcance, navegavel, passo, tocando, ritmo, com_aneis, com_municipios, lugar_do_cartao,
+               lugar_do_quadro)
 
 
 def quadro_do_agora(uf: str, recorte: config.Recorte, alcance: str, navegavel: bool, passo: str, tocando: bool,
-                    ritmo: str, com_aneis: bool, com_municipios: bool) -> None:
+                    ritmo: str, com_aneis: bool, com_municipios: bool, lugar_do_cartao: DeltaGenerator,
+                    lugar_do_quadro: DeltaGenerator) -> None:
+    # A linha do tempo e o mapa, à esquerda; o cartão e a frase do quadro, no painel à direita, fora deste
+    # fragmento. O Streamlit 1.64 deixa um fragmento escrever num bloco de fora dele se o fez na execução
+    # inteira da página (senão, dá erro quando ele se refaz sozinho): os dois lugares são tomados logo no
+    # começo, antes de qualquer saída
+    cartao, info = lugar_do_cartao.container(), lugar_do_quadro.container()
     try:
         ultimo = carregar_ultimo_do_glm(datetime.now(config.FUSO_UTC).strftime("%Y%m%d%H%M"))
     except fonte.ErroFonte as erro:
         st.error(f"Não foi possível ler os raios no banco ({erro}). A página tenta de novo a cada minuto.")
         return
     if ultimo is None:
-        st.info(f"Nenhum arquivo do GLM chegou ao banco nas últimas {raios.HORAS_DO_AGORA} h: o coletor do GLM "
-                "(`python coletar.py glm`, de minuto em minuto) pode estar parado.")
+        cartao.html(cartao_do_painel(SOBRE_DO_CARTAO_DOS_RAIOS, "Raios", "Agora · sem arquivos do GLM", False))
+        info.info(f"Nenhum arquivo do GLM chegou ao banco nas últimas {raios.HORAS_DO_AGORA} h: o coletor do GLM "
+                  "(`python coletar.py glm`, de minuto em minuto) pode estar parado.")
         return
     minutos = PLAY_DO_AGORA.passos[passo]
     paradas = [quadro.tz_convert(recorte.fuso) for quadro in raios.quadros_do_agora(raios.fim_do_agora(ultimo), minutos)]
@@ -5655,10 +5764,17 @@ def quadro_do_agora(uf: str, recorte: config.Recorte, alcance: str, navegavel: b
               f"sozinha a cada minuto); o ▶ toca de {passo} em {passo}, em looping, até você pausar." if navegavel else
               f"Arraste a linha do tempo para ver as {raios.HORAS_DO_AGORA} h; no fim, ela acompanha o tempo real "
               "(atualiza sozinha a cada minuto).")
-    if alcance == ALCANCES_DO_AGORA[0]:
-        raios_no_circulo(uf, recorte, inicio, fim, navegavel, ao_vivo, com_aneis, com_municipios, rodape)
-    else:
-        raios_no_estado(uf, recorte, inicio, fim, navegavel, ao_vivo, rodape)
+    onde = (f"até {raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS}"
+            if alcance == ALCANCES_DO_AGORA[0] else f"{uf} e ~1° em volta")
+    cartao.html(cartao_do_painel(SOBRE_DO_CARTAO_DOS_RAIOS, "Raios",
+                                 "Agora · ao vivo, atualiza sozinho a cada minuto" if ao_vivo
+                                 else "Agora · quadro da linha do tempo", ao_vivo,
+                                 f"Flashes {quando_do_quadro(inicio, fim, recorte.fuso, ao_vivo)}, {onde}"))
+    with st.container(key="caixa_do_mapa_raios_agora"):
+        if alcance == ALCANCES_DO_AGORA[0]:
+            raios_no_circulo(uf, recorte, inicio, fim, navegavel, ao_vivo, com_aneis, com_municipios, rodape, info)
+        else:
+            raios_no_estado(uf, recorte, inicio, fim, navegavel, ao_vivo, rodape, info)
 
 
 @st.fragment(run_every=ATUALIZACAO_DOS_RAIOS)
@@ -5685,7 +5801,7 @@ def grafico_do_agora(uf: str, recorte: config.Recorte) -> None:
 
 
 def raios_no_estado(uf: str, recorte: config.Recorte, inicio: datetime, fim: datetime, navegavel: bool,
-                    ao_vivo: bool, rodape: str) -> None:
+                    ao_vivo: bool, rodape: str, info: DeltaGenerator) -> None:
     minutos = round((fim - inicio).total_seconds() / 60)
     try:
         flashes = carregar_raios_do_quadro(inicio, fim)
@@ -5696,35 +5812,34 @@ def raios_no_estado(uf: str, recorte: config.Recorte, inicio: datetime, fim: dat
     fim_local = fim.astimezone(recorte.fuso)
     arquivo = f"Mapa_raios_{uf}_{fim_local:%Y%m%d_%H%M}.png"
     if navegavel:
-        mapa_navegavel_do_estado(uf, recorte, flashes, fim, minutos, ao_vivo, quando, rodape)
+        texto = mapa_navegavel_do_estado(uf, recorte, flashes, fim, minutos, ao_vivo, quando, rodape)
     else:
-        _, meio_da_tela, _ = st.columns([1, 3, 1])
-        with meio_da_tela:
-            st.image(png_do_estado(fim, minutos, uf, flashes, recorte.fuso), width="stretch")
-        st.caption(f"Os flashes {quando} em {uf} e em volta, um a um, na cor do tempo, como no PNG do boletim. "
-                   + rodape)
-    with menu_de_baixar("raios_estado"):
-        botao_do_boletim("raios_estado", arquivo, desenho_do_estado(flashes, fim, minutos, uf, recorte.fuso))
+        st.image(png_do_estado(fim, minutos, uf, flashes, recorte.fuso), width="stretch")
+        texto = f"Os flashes {quando} em {uf} e em volta, um a um, na cor do tempo, como no PNG do boletim. " + rodape
+    with info:
+        st.caption(texto)
+        with menu_de_baixar("raios_estado"):
+            botao_do_boletim("raios_estado", arquivo, desenho_do_estado(flashes, fim, minutos, uf, recorte.fuso))
 
 
 def mapa_navegavel_do_estado(uf: str, recorte: config.Recorte, flashes: pd.DataFrame, fim: datetime, minutos: int,
-                             ao_vivo: bool, quando: str, rodape: str) -> None:
+                             ao_vivo: bool, quando: str, rodape: str) -> str:
     # Os flashes um a um, como no mapa de camadas (pedido de 30/11/2026), até raios.LIMITE_DE_PONTOS;
-    # acima disso, os mais velhos vão em quadradinhos, por baixo
+    # acima disso, os mais velhos vão em quadradinhos, por baixo. Devolve a frase do mapa, para o painel
     pontos, resto = raios.um_a_um_e_o_resto(flashes, fim, minutos, recorte.fuso, ao_vivo)
     pecas = camadas.flashes_por_tempo(pontos)
     if not resto.empty:
         celulas = raios.celulas_da_janela(raios.em_celulas(resto, fim), fim, minutos, recorte.fuso, ao_vivo)
         pecas = [camadas.quadradinhos(celulas, "celulas_do_estado"), *pecas]
-    st.pydeck_chart(mapa_dos_raios(uf, pecas, por_cima=True), key="mapa_raios_agora", height=ALTURA_MAPA)
+    st.pydeck_chart(mapa_dos_raios(uf, pecas, por_cima=True), key="mapa_raios_agora", height="stretch")
     escala_no_mapa("escala_raios_agora",
                    camadas.legenda(raios.rotulos_das_idades(minutos), raios.LEGENDA_DO_TEMPO, sobre_o_mapa=True))
-    st.caption(f"{inteiro_br(len(pontos) + len(resto))} flashes {quando} no mapa, de {uf} e de até ~1° em volta, um a "
-               "um, com a cor do tempo: o mais novo por cima"
-               + (f". Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)}, os {inteiro_br(len(resto))} mais velhos vão em "
-                  "quadradinhos de 0,1° (~10 km), para o mapa não pesar no navegador" if not resto.empty else "")
-               + f". **Passe o mouse** num flash para ver a hora. As contagens acima são só de dentro de {uf}. "
-               + rodape)
+    return (f"{inteiro_br(len(pontos) + len(resto))} flashes {quando} no mapa, de {uf} e de até ~1° em volta, um a "
+            "um, com a cor do tempo: o mais novo por cima"
+            + (f". Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)}, os {inteiro_br(len(resto))} mais velhos vão em "
+               "quadradinhos de 0,1° (~10 km), para o mapa não pesar no navegador" if not resto.empty else "")
+            + f". **Passe o mouse** num flash para ver a hora. As contagens de agora, nos cartões, são só de dentro "
+              f"de {uf}. " + rodape)
 
 
 def espec_da_densidade(quando: str, uf: str, rodape: str) -> mapas.EspecMapa:
@@ -5854,57 +5969,57 @@ def barras_dos_municipios(tabela: pd.DataFrame, quantos: int) -> alt.Chart:
 
 
 def raios_por_municipio(uf: str, inicio: datetime, fim: datetime, quando: str, sem_pontos: list[date],
-                        navegavel: bool) -> None:
+                        navegavel: bool, lado: DeltaGenerator, painel: DeltaGenerator) -> None:
     # A quantidade de flashes por município no período (pedido de 10/12/2026): o mapa com o número em
-    # cima de cada um, no navegável ou no PNG do boletim, e o ranking embaixo
+    # cima de cada um, no navegável ou no PNG do boletim, à esquerda; o ranking, no painel à direita
     try:
-        with st.spinner("Contando os flashes de cada município"):
+        with lado, st.spinner("Contando os flashes de cada município"):
             tabela = carregar_raios_por_municipio(inicio, fim, uf)
     except fonte.ErroFonte as erro:
-        st.error(f"Não foi possível ler os pontos dos raios no banco ({erro}).")
+        painel.error(f"Não foi possível ler os pontos dos raios no banco ({erro}).")
         return
     total = int(tabela["Flashes"].sum())
     rodape = f"{inteiro_br(total)} flashes nos {len(tabela)} municípios, contados um a um"
     if sem_pontos:
-        st.info(f"A conta por município sai dos flashes um a um, e os de {_dias_br(sem_pontos)} não estão no banco: "
-                "esses dias ficam de fora. Buscados de novo na NOAA (o botão logo acima), eles entram.")
+        painel.info(f"A conta por município sai dos flashes um a um, e os de {_dias_br(sem_pontos)} não estão no "
+                    "banco: esses dias ficam de fora. Buscados de novo na NOAA (o botão logo acima), eles entram.")
     if navegavel:
         # A tela cheia só com o mapa: o ranking, que também tem a dele, fica fora do bloco
-        with st.container(key="tela_cheia_raios_municipios"):
-            st.pydeck_chart(mapa_navegavel_dos_municipios(uf, tabela), key="mapa_raios_municipios",
-                            height=ALTURA_MAPA)
+        with lado.container(key="tela_cheia_raios_municipios"), st.container(key="caixa_do_mapa_raios_municipios"):
+            st.pydeck_chart(mapa_navegavel_dos_municipios(uf, tabela), key="mapa_raios_municipios", height="stretch")
             escala_no_mapa("escala_raios_municipios",
                            camadas.legenda(raios.legenda_dos_municipios(tabela["Flashes"]), raios.UNIDADE_MUNICIPIO,
                                            sobre_o_mapa=True))
-        st.caption(f"{quando}: quantos flashes caíram em cada município de {uf}, contados um a um ({inteiro_br(total)} "
-                   "ao todo). **Passe o mouse** num município para ver a posição dele no ranking e os flashes por km².")
+        texto = (f"{quando}: quantos flashes caíram em cada município de {uf}, contados um a um ({inteiro_br(total)} "
+                 "ao todo). **Passe o mouse** num município para ver a posição dele no ranking e os flashes por km².")
     else:
-        _, meio_da_tela, _ = st.columns([1, 3, 1])
-        with meio_da_tela:
+        with lado.container(key="caixa_do_mapa_raios_municipios"):
             st.image(mapa_de_municipios(tabela, quando, uf), width="stretch")
-        st.caption(f"{quando}: quantos flashes caíram em cada município de {uf}, contados um a um "
-                   f"({inteiro_br(total)} ao todo), como no PNG do boletim.")
+        texto = (f"{quando}: quantos flashes caíram em cada município de {uf}, contados um a um ({inteiro_br(total)} "
+                 "ao todo), como no PNG do boletim.")
     inicio_local, fim_local = (momento.astimezone(config.recorte_de(uf).fuso) for momento in (inicio, fim))
     nome = f"raios_por_municipio_{uf}_{inicio_local:%Y%m%d_%H}h_a_{fim_local:%Y%m%d_%H}h"
-    with menu_de_baixar("raios_municipios"):
-        botao_do_boletim("raios_municipios", f"Mapa_{nome}.png", desenho_dos_municipios(tabela, quando, uf, rodape))
-    st.subheader("Ranking dos municípios")
-    if total:
-        st.altair_chart(barras_dos_municipios(tabela, raios.MUNICIPIOS_NO_GRAFICO), width="stretch")
-        maior = tabela.loc[tabela["Área (km²)"].idxmax()]
-        parte = f"{maior['Área (km²)'] / tabela['Área (km²)'].sum():.0%}"
-        st.caption(f"Os {min(raios.MUNICIPIOS_NO_GRAFICO, int((tabela['Flashes'] > 0).sum()))} municípios com mais "
-                   f"flashes em {quando}. O tamanho conta: {maior['Município']}, o maior município, tem {parte} da área "
-                   f"de {uf}. Os flashes por km² de cada um estão na tabela.")
-    else:
-        st.caption(f"Nenhum flash contado um a um em {uf} em {quando}." if sem_pontos else
-                   f"Nenhum flash em {uf} em {quando}.")
-    with st.expander(f"Ver e baixar os {len(tabela)} municípios"):
-        st.dataframe(coleta.arredondado(tabela), width="stretch", height=400, hide_index=True,
-                     column_config={coluna: st.column_config.NumberColumn(format="localized")
-                                    for coluna in ("Flashes", "Área (km²)", "Flashes/km²")})
-        st.download_button("Baixar CSV", coleta.csv(tabela), file_name=f"{nome}.csv", mime="text/csv",
-                           key="csv_raios_municipios")
+    with painel:
+        st.caption(texto)
+        with menu_de_baixar("raios_municipios"):
+            botao_do_boletim("raios_municipios", f"Mapa_{nome}.png", desenho_dos_municipios(tabela, quando, uf, rodape))
+        st.subheader("Ranking dos municípios")
+        if total:
+            st.altair_chart(barras_dos_municipios(tabela, raios.MUNICIPIOS_NO_GRAFICO), width="stretch")
+            maior = tabela.loc[tabela["Área (km²)"].idxmax()]
+            parte = f"{maior['Área (km²)'] / tabela['Área (km²)'].sum():.0%}"
+            st.caption(f"Os {min(raios.MUNICIPIOS_NO_GRAFICO, int((tabela['Flashes'] > 0).sum()))} municípios com mais "
+                       f"flashes em {quando}. O tamanho conta: {maior['Município']}, o maior município, tem {parte} da "
+                       f"área de {uf}. Os flashes por km² de cada um estão na tabela.")
+        else:
+            st.caption(f"Nenhum flash contado um a um em {uf} em {quando}." if sem_pontos else
+                       f"Nenhum flash em {uf} em {quando}.")
+        with st.expander(f"Ver e baixar os {len(tabela)} municípios"):
+            st.dataframe(coleta.arredondado(tabela), width="stretch", height=400, hide_index=True,
+                         column_config={coluna: st.column_config.NumberColumn(format="localized")
+                                        for coluna in ("Flashes", "Área (km²)", "Flashes/km²")})
+            st.download_button("Baixar CSV", coleta.csv(tabela), file_name=f"{nome}.csv", mime="text/csv",
+                               key="csv_raios_municipios")
 
 
 @st.cache_data(ttl=300, show_spinner=False, max_entries=24)
@@ -5912,116 +6027,129 @@ def carregar_pontos_dos_raios(hora: datetime) -> pd.DataFrame:
     return fonte.pontos_de_raios(hora)
 
 
-def periodo_dos_raios(uf: str, recorte: config.Recorte) -> tuple[date, date] | None:
+def periodo_dos_raios(uf: str, recorte: config.Recorte, filtros: DeltaGenerator,
+                      painel: DeltaGenerator) -> tuple[date, date] | None:
     # O período fica dentro do Período (pedido de 04/12/2026), e não na barra lateral: os dias de MS,
     # desde que o GOES-19 tem GLM no bucket da NOAA
     hoje = datetime.now(recorte.fuso).date()
-    intervalo = st.date_input("Período", min_value=config.PRIMEIRO_DIA_DO_GLM, max_value=hoje, format="DD/MM/YYYY",
-                              value=st.session_state.get("periodo_raios_guardado", (hoje - timedelta(days=1), hoje)),
-                              help=f"Os dias de {uf}, de 00:00 a 24:00 (até a última hora contada). O dia que falta "
-                                   "no banco pode ser buscado na NOAA logo abaixo.")
+    intervalo = filtros.date_input("Período", min_value=config.PRIMEIRO_DIA_DO_GLM, max_value=hoje, format="DD/MM/YYYY",
+                                   value=st.session_state.get("periodo_raios_guardado", (hoje - timedelta(days=1), hoje)),
+                                   width=205,
+                                   help=f"Os dias de {uf}, de 00:00 a 24:00 (até a última hora contada). O dia que "
+                                        "falta no banco pode ser buscado na NOAA, no painel à direita.")
     if len(intervalo) != 2:
-        st.info("Escolha a data inicial e a final.")
+        painel.info("Escolha a data inicial e a final.")
         return None
     st.session_state["periodo_raios_guardado"] = intervalo
     return intervalo
 
 
-def periodo_de_raios(uf: str, recorte: config.Recorte) -> None:
+def periodo_de_raios(uf: str, recorte: config.Recorte, filtros: DeltaGenerator, lado: DeltaGenerator,
+                     painel: DeltaGenerator, lugar_do_cartao: DeltaGenerator) -> None:
+    # Desde 17/12/2026, com o mapa à esquerda e o painel à direita (mapa_e_painel): em cima do mapa, o
+    # período, o mapa e o que mostrar; no painel, o cartão, os avisos das horas que faltam, a busca na
+    # NOAA, os números do período, a frase do mapa com o menu de baixar e, por município, o ranking
     try:
         primeira, ultima = carregar_alcance_dos_raios()
     except fonte.ErroFonte as erro:
-        st.error(f"Não foi possível ler a contagem dos raios no banco ({erro}).")
+        painel.error(f"Não foi possível ler a contagem dos raios no banco ({erro}).")
         return
     if ultima is None:
-        st.info("A contagem dos raios ainda não começou no banco. Ela vem do coletor (`python coletar.py raios`), "
-                "que roda de 10 em 10 minutos.")
+        painel.info("A contagem dos raios ainda não começou no banco. Ela vem do coletor (`python coletar.py raios`), "
+                    "que roda de 10 em 10 minutos.")
         return
-    intervalo = periodo_dos_raios(uf, recorte)
+    intervalo = periodo_dos_raios(uf, recorte, filtros, painel)
     if intervalo is None:
         return
     inicio, fim = janela_do_periodo(intervalo, recorte)
     fim = min(fim, ultima.to_pydatetime())     # as horas que ainda não passaram não faltam
     if fim <= inicio:
-        st.info("Ainda não há hora contada nesse período.")
+        painel.info("Ainda não há hora contada nesse período.")
         return
     try:
         por_celula, cobertura = carregar_raios_do_periodo(inicio, fim)
     except fonte.ErroFonte as erro:
-        st.error(f"Não foi possível ler a contagem dos raios no banco ({erro}).")
+        painel.error(f"Não foi possível ler a contagem dos raios no banco ({erro}).")
         return
     inicio_local, fim_local = inicio.astimezone(recorte.fuso), fim.astimezone(recorte.fuso)
     quando = f"{inicio_local:%d/%m/%Y %H:%M} a {fim_local:%d/%m/%Y %H:%M}"
+    mapa = filtros.segmented_control("Mapa", MAPAS_DO_PERIODO, default=MAPAS_DO_PERIODO[0], key="mapa_raios_periodo",
+                                     width="content",
+                                     help="Os pontos: os flashes de dentro do estado, um a um, hora a hora. A densidade "
+                                          "e o boletim: os flashes do período inteiro por km², em células de 0,1°, ou "
+                                          "quantos caíram em cada município, no mapa navegável ou no PNG do "
+                                          "boletim.") or MAPAS_DO_PERIODO[0]
+    medida = None
+    if mapa != MAPAS_DO_PERIODO[0]:
+        st.session_state[TOCANDO_OS_RAIOS] = False
+        medida = filtros.segmented_control("Mostrar", MEDIDAS_DO_PERIODO, default=MEDIDAS_DO_PERIODO[0],
+                                           key="medida_raios_periodo", width="content",
+                                           help="A densidade: os flashes por km² em células de 0,1°. A quantidade por "
+                                                "município: quantos flashes caíram em cada um, contados um a um, com o "
+                                                "ranking no painel.") or MEDIDAS_DO_PERIODO[0]
+    o_que = ("os flashes de dentro do estado, hora a hora" if mapa == MAPAS_DO_PERIODO[0]
+             else "os flashes por município" if medida == MEDIDAS_DO_PERIODO[1] else "a densidade por km²")
+    lugar_do_cartao.html(cartao_do_painel(SOBRE_DO_CARTAO_DOS_RAIOS, "Raios", f"Período · {o_que}", False, quando))
     faltam = raios.horas_que_faltam(cobertura, inicio, fim, chegando=fim >= ultima.to_pydatetime())
-    if faltam["ausentes"]:
-        de, ate = (primeira - pd.Timedelta(hours=1)).tz_convert(recorte.fuso), ultima.tz_convert(recorte.fuso)
-        st.warning(f"{faltam['ausentes']} das {faltam['esperadas']} horas de {quando} não estão na contagem: o GLM no "
-                   f"banco vai de {de:%d/%m/%Y %H:%M} a {ate:%d/%m/%Y %H:%M}. O mapa soma só as horas contadas.")
-    elif faltam["previstos"] and faltam["faltando"] / faltam["previstos"] >= FALTA_QUE_AVISA:
-        parte = f"{100 * faltam['faltando'] / faltam['previstos']:.1f}%".replace(".", ",")
-        st.info(f"Faltam {inteiro_br(faltam['faltando'])} dos {inteiro_br(faltam['previstos'])} arquivos de 20 s do "
-                f"GLM nas horas de {quando} ({parte}): o mapa soma só os flashes que estão no banco.")
-    if faltam["ultima"] is not None:
-        st.caption(f"A última hora ({fim_local - timedelta(hours=1):%H:%M} às {fim_local:%H:%M}) ainda está "
-                   f"chegando: {faltam['ultima']} dos {config.ARQUIVOS_GLM_POR_HORA} arquivos de 20 s.")
     agora = datetime.now(config.FUSO_UTC)
     sem_pontos = raios.dias_sem_pontos(cobertura, inicio, fim, recorte.fuso, agora)
-    if sem_pontos:
-        quais = (f"de {_dias_br(sem_pontos)}" if len(sem_pontos) == 1 else
-                 f"de {len(sem_pontos)} dias do período ({_dias_br(sem_pontos)})")
-        st.caption(f"Os pontos {quais} não estão no banco: os flashes um a um ficavam só {config.DIAS_DOS_FLASHES_GLM} dias "
-                   "até 04/12/2026, e a contagem por célula ficou. Buscado de novo na NOAA, o dia volta com os "
-                   "pontos, e eles ficam.")
-    dias = raios.dias_que_faltam(cobertura, inicio, fim, recorte.fuso, agora)
-    if dias:
-        busca_de_raios(dias, sem_pontos)
-    total = raios.total_no_estado(por_celula, contorno_do_estado(uf))
-    rodape = f"{inteiro_br(total)} flashes no estado, contados em células de 0,1°"
-    um, dois = st.columns(2)
-    um.metric(f"Flashes em {uf}", inteiro_br(total), help=f"No período inteiro, {quando}.")
-    tabela = raios.densidade(por_celula)
-    maior = float(tabela["densidade"].max()) if not tabela.empty else 0.0
-    dois.metric("Maior densidade", f"{maior:.2f} {raios.UNIDADE_DENSIDADE}".replace(".", ","),
-                help="A da célula de 0,1° com mais flashes por km², no período inteiro e no mapa inteiro (o estado e "
-                     "~1° em volta).")
-    mapa = st.segmented_control("Mapa", MAPAS_DO_PERIODO, default=MAPAS_DO_PERIODO[0], key="mapa_raios_periodo",
-                                help="Os pontos: os flashes de dentro do estado, um a um, hora a hora. A densidade e o "
-                                     "boletim: os flashes do período inteiro por km², em células de 0,1°, ou quantos "
-                                     "caíram em cada município, no mapa navegável ou no PNG do boletim.") \
-        or MAPAS_DO_PERIODO[0]
+    with painel:
+        if faltam["ausentes"]:
+            de, ate = (primeira - pd.Timedelta(hours=1)).tz_convert(recorte.fuso), ultima.tz_convert(recorte.fuso)
+            st.warning(f"{faltam['ausentes']} das {faltam['esperadas']} horas de {quando} não estão na contagem: o GLM "
+                       f"no banco vai de {de:%d/%m/%Y %H:%M} a {ate:%d/%m/%Y %H:%M}. O mapa soma só as horas contadas.")
+        elif faltam["previstos"] and faltam["faltando"] / faltam["previstos"] >= FALTA_QUE_AVISA:
+            parte = f"{100 * faltam['faltando'] / faltam['previstos']:.1f}%".replace(".", ",")
+            st.info(f"Faltam {inteiro_br(faltam['faltando'])} dos {inteiro_br(faltam['previstos'])} arquivos de 20 s do "
+                    f"GLM nas horas de {quando} ({parte}): o mapa soma só os flashes que estão no banco.")
+        if faltam["ultima"] is not None:
+            st.caption(f"A última hora ({fim_local - timedelta(hours=1):%H:%M} às {fim_local:%H:%M}) ainda está "
+                       f"chegando: {faltam['ultima']} dos {config.ARQUIVOS_GLM_POR_HORA} arquivos de 20 s.")
+        if sem_pontos:
+            quais = (f"de {_dias_br(sem_pontos)}" if len(sem_pontos) == 1 else
+                     f"de {len(sem_pontos)} dias do período ({_dias_br(sem_pontos)})")
+            st.caption(f"Os pontos {quais} não estão no banco: os flashes um a um ficavam só "
+                       f"{config.DIAS_DOS_FLASHES_GLM} dias até 04/12/2026, e a contagem por célula ficou. Buscado de "
+                       "novo na NOAA, o dia volta com os pontos, e eles ficam.")
+        dias = raios.dias_que_faltam(cobertura, inicio, fim, recorte.fuso, agora)
+        if dias:
+            busca_de_raios(dias, sem_pontos)
+        total = raios.total_no_estado(por_celula, contorno_do_estado(uf))
+        rodape = f"{inteiro_br(total)} flashes no estado, contados em células de 0,1°"
+        tabela = raios.densidade(por_celula)
+        maior = float(tabela["densidade"].max()) if not tabela.empty else 0.0
+        st.html(numeros_do_painel(
+            [(f"Flashes em {uf}", inteiro_br(total), "no período inteiro"),
+             ("Maior densidade", f"{maior:.2f}".replace(".", ",") + f" <small>{raios.UNIDADE_DENSIDADE}</small>",
+              "a célula de 0,1° com mais flashes por km², no mapa inteiro (o estado e ~1° em volta)")],
+            "No período"))
     if mapa == MAPAS_DO_PERIODO[0]:
-        pontos_do_periodo(uf, recorte, inicio, fim, cobertura, agora)
+        pontos_do_periodo(uf, recorte, inicio, fim, cobertura, agora, lado, painel.container())
         return
-    st.session_state[TOCANDO_OS_RAIOS] = False
-    medida = st.segmented_control("Mostrar", MEDIDAS_DO_PERIODO, default=MEDIDAS_DO_PERIODO[0],
-                                  key="medida_raios_periodo",
-                                  help="A densidade: os flashes por km² em células de 0,1°. A quantidade por município: "
-                                       "quantos flashes caíram em cada um, contados um a um, com o ranking embaixo.") \
-        or MEDIDAS_DO_PERIODO[0]
     if medida == MEDIDAS_DO_PERIODO[1]:
-        raios_por_municipio(uf, inicio, fim, quando, sem_pontos, navegavel=mapa == MAPAS_DO_PERIODO[1])
+        raios_por_municipio(uf, inicio, fim, quando, sem_pontos, mapa == MAPAS_DO_PERIODO[1], lado, painel)
         return
     if mapa == MAPAS_DO_PERIODO[1]:
         camada = camadas.quadradinhos(raios.celulas_do_mapa(por_celula), "celulas")
-        with st.container(key="tela_cheia_raios_densidade"):
-            st.pydeck_chart(mapa_dos_raios(uf, [camada], por_cima=False), key="mapa_raios_densidade",
-                            height=ALTURA_MAPA)
+        with lado.container(key="tela_cheia_raios_densidade"), st.container(key="caixa_do_mapa_raios_densidade"):
+            st.pydeck_chart(mapa_dos_raios(uf, [camada], por_cima=False), key="mapa_raios_densidade", height="stretch")
             classes = list(zip(raios.CORES_DENSIDADE, raios.rotulos_das_classes()))[::-1]
             escala_no_mapa("escala_raios_densidade",
                            camadas.legenda(classes, raios.UNIDADE_DENSIDADE, sobre_o_mapa=True))
-        st.caption(f"{quando}: os flashes por km² em cada célula de 0,1° (~10 km), de {uf} e de até ~1° em volta; a "
-                   "célula sem flash fica sem cor. **Passe o mouse** numa célula para ver quantos flashes ela teve.")
+        texto = (f"{quando}: os flashes por km² em cada célula de 0,1° (~10 km), de {uf} e de até ~1° em volta; a "
+                 "célula sem flash fica sem cor. **Passe o mouse** numa célula para ver quantos flashes ela teve.")
     else:
-        _, meio_da_tela, _ = st.columns([1, 3, 1])
-        with meio_da_tela:
+        with lado.container(key="caixa_do_mapa_raios_densidade"):
             st.image(mapa_de_densidade(por_celula, quando, uf), width="stretch")
-        st.caption(f"{quando}: os flashes por km² em cada célula de 0,1° (~10 km), recortados pelo contorno do "
-                   "estado, como no PNG do boletim.")
+        texto = (f"{quando}: os flashes por km² em cada célula de 0,1° (~10 km), recortados pelo contorno do "
+                 "estado, como no PNG do boletim.")
     arquivo = f"Mapa_densidade_raios_{uf}_{inicio_local:%Y%m%d_%H}h_a_{fim_local:%Y%m%d_%H}h.png"
-    with menu_de_baixar("raios_densidade"):
-        botao_do_boletim("raios", arquivo, desenho_da_densidade(por_celula, quando, uf, rodape))
-        botao_do_geotiff("raios", nome_do_geotiff(arquivo),
-                         geotiff_dos_raios(por_celula, uf, quando))
+    with painel:
+        st.caption(texto)
+        with menu_de_baixar("raios_densidade"):
+            botao_do_boletim("raios", arquivo, desenho_da_densidade(por_celula, quando, uf, rodape))
+            botao_do_geotiff("raios", nome_do_geotiff(arquivo),
+                             geotiff_dos_raios(por_celula, uf, quando))
 
 
 # O play das linhas do tempo dos raios (pedido de 04/12/2026): tocando, o quadro se refaz sozinho a
@@ -6078,17 +6206,18 @@ PLAY_DO_AGORA = Play(
 
 
 def pontos_do_periodo(uf: str, recorte: config.Recorte, inicio: datetime, fim: datetime, cobertura: pd.DataFrame,
-                      agora: datetime) -> None:
+                      agora: datetime, lado: DeltaGenerator, lugar_do_quadro: DeltaGenerator) -> None:
     # Os flashes de dentro do estado hora a hora, um a um, com a cor do quarto da hora em que caíram
-    # (pedido de 04/12/2026): a linha do tempo é a dos Mapas do observado, com o play
+    # (pedido de 04/12/2026): a linha do tempo é a dos Mapas do observado, com o play. A linha do tempo
+    # e o mapa vão no lado do mapa; a frase do quadro, no painel (`lugar_do_quadro`)
     comecos = raios.horas_do_periodo(inicio, fim, recorte.fuso)
     passo = st.session_state.get(PLAY_DOS_PONTOS.passo) or PLAY_DOS_PONTOS.padrao
     paradas = raios.paradas_do_play(comecos, PASSOS_DO_PLAY[passo])
     tocando = bool(st.session_state.get(PLAY_DOS_PONTOS.tocando)) and len(paradas) > 1
     ritmo = st.session_state.get(PLAY_DOS_PONTOS.ritmo) or "Normal"
     quadro = st.fragment(quadro_dos_pontos, run_every=PLAY_DOS_PONTOS.ritmos[passo][ritmo] if tocando else None)
-    with st.container(key="tela_cheia_raios_pontos"):
-        quadro(uf, recorte, paradas, passo, cobertura, agora, tocando, ritmo)
+    with lado.container(key="tela_cheia_raios_pontos"):
+        quadro(uf, recorte, paradas, passo, cobertura, agora, tocando, ritmo, lugar_do_quadro)
 
 
 def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str, play: Play,
@@ -6147,7 +6276,9 @@ def linha_do_tempo_com_play(paradas: list, passo: str, tocando: bool, ritmo: str
 
 
 def quadro_dos_pontos(uf: str, recorte: config.Recorte, paradas: list, passo: str, cobertura: pd.DataFrame,
-                      agora: datetime, tocando: bool, ritmo: str) -> None:
+                      agora: datetime, tocando: bool, ritmo: str, lugar_do_quadro: DeltaGenerator) -> None:
+    # O lugar da frase, no painel e fora deste fragmento, é tomado logo no começo (veja quadro_do_agora)
+    info = lugar_do_quadro.container()
     with st.container(key="linha_do_tempo_raios_pontos"):
         comeco = linha_do_tempo_com_play(paradas, passo, tocando, ritmo, PLAY_DOS_PONTOS)
     minutos = PASSOS_DO_PLAY[passo]
@@ -6158,13 +6289,14 @@ def quadro_dos_pontos(uf: str, recorte: config.Recorte, paradas: list, passo: st
     copiados = float(linha["pontos"].iloc[0]) if not linha.empty else math.nan
     if math.isnan(copiados):
         if linha.empty:
-            st.info(f"A hora de {rotulo}, não está na contagem: os pontos dela também não.")
+            info.info(f"A hora de {rotulo}, não está na contagem: os pontos dela também não.")
         elif hora <= pd.Timestamp(agora) - pd.Timedelta(days=config.DIAS_DOS_FLASHES_GLM):
-            st.info(f"Os pontos de {rotulo}, não estão no banco: busque o dia na NOAA, logo acima, para vê-los.")
+            info.info(f"Os pontos de {rotulo}, não estão no banco: busque o dia na NOAA, no painel, para vê-los.")
         else:
-            st.info(f"Os pontos de {rotulo}, ainda estão sendo copiados pelo coletor dos raios, que roda de 10 em 10 "
-                    "minutos.")
-        st.pydeck_chart(mapa_dos_raios(uf, [], por_cima=True), key="mapa_raios_pontos", height=ALTURA_MAPA)
+            info.info(f"Os pontos de {rotulo}, ainda estão sendo copiados pelo coletor dos raios, que roda de 10 em "
+                      "10 minutos.")
+        with st.container(key="caixa_do_mapa_raios_pontos"):
+            st.pydeck_chart(mapa_dos_raios(uf, [], por_cima=True), key="mapa_raios_pontos", height="stretch")
         return
     try:
         flashes = carregar_pontos_dos_raios(hora.to_pydatetime())
@@ -6180,13 +6312,14 @@ def quadro_dos_pontos(uf: str, recorte: config.Recorte, paradas: list, passo: st
         legenda = camadas.legenda([(COR_DOS_10_MIN, "flashes dos 10 min")], "10 min", sobre_o_mapa=True)
     else:
         legenda = camadas.legenda(raios.rotulos_dos_quartos(), raios.LEGENDA_DOS_QUARTOS, sobre_o_mapa=True)
-    st.pydeck_chart(mapa_dos_raios(uf, camadas.flashes_por_tempo(pontos), por_cima=True), key="mapa_raios_pontos",
-                    height=ALTURA_MAPA)
-    escala_no_mapa("escala_raios_pontos", legenda)
+    with st.container(key="caixa_do_mapa_raios_pontos"):
+        st.pydeck_chart(mapa_dos_raios(uf, camadas.flashes_por_tempo(pontos), por_cima=True), key="mapa_raios_pontos",
+                        height="stretch")
+        escala_no_mapa("escala_raios_pontos", legenda)
     chegando = hora > pd.Timestamp(agora).floor("h")
     cores = ("com a cor do quarto da hora em que caíram: o mais novo por cima" if minutos == 60 else
              "o mais novo por cima")
-    st.caption(f"{inteiro_br(len(flashes))} flashes em {uf} em {rotulo} (horário de {uf}), um a um, {cores}"
+    info.caption(f"{inteiro_br(len(flashes))} flashes em {uf} em {rotulo} (horário de {uf}), um a um, {cores}"
                + (f". Com mais de {inteiro_br(raios.LIMITE_DE_PONTOS)}, ficam os {inteiro_br(raios.LIMITE_DE_PONTOS)} "
                   "mais novos" if sobra else "")
                + (". A hora ainda está chegando" if chegando else "")
@@ -6328,7 +6461,8 @@ def vigia_dos_pedidos_de_raios() -> None:
 
 
 def pagina_raios() -> None:
-    st.title("Raios (GOES-19)")
+    # Desde 17/12/2026, com o mapa à esquerda e o painel à direita (mapa_e_painel), como o Mapa de
+    # camadas: o título e a explicação ficam no painel, no cartão do alto e em "Sobre os raios"
     st.html(ESTILO_DA_TELA_CHEIA)
     # Só MS (pedido de 04/12/2026): sem o estado na barra lateral, e o período fica dentro do Período
     uf, recorte = config.UF, config.recorte_de(config.UF)
@@ -6336,18 +6470,22 @@ def pagina_raios() -> None:
         st.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
                     help="Países, cidades, estradas e rios, da internet. Desligado, ficam só os limites do estado e "
                          "dos municípios (no círculo do Agora, os estados do Brasil e os países em volta).")
-    st.caption(SOBRE_O_GLM + f" O **Agora** mostra as últimas {raios.HORAS_DO_AGORA} h até "
-               f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS}, numa linha do tempo que "
-               "acompanha o tempo real; o "
-               f"**Período**, os flashes de {uf} hora a hora, um a um, e os do período por km² e por município.")
-    vista = st.segmented_control("Ver", VISTAS_DOS_RAIOS, default=VISTAS_DOS_RAIOS[0], key="vista_raios",
-                                 label_visibility="collapsed") or VISTAS_DOS_RAIOS[0]
+    lado, painel = mapa_e_painel("raios")
+    filtros = filtros_do_mapa(lado, "raios")
+    lugar_do_cartao = painel.container()
+    vista = filtros.segmented_control("Ver", VISTAS_DOS_RAIOS, default=VISTAS_DOS_RAIOS[0], key="vista_raios",
+                                      label_visibility="collapsed", width="content") or VISTAS_DOS_RAIOS[0]
     if vista == VISTAS_DOS_RAIOS[0]:
         st.session_state[TOCANDO_OS_RAIOS] = False
-        raios_agora(uf, recorte)
+        raios_agora(uf, recorte, filtros, lado, painel, lugar_do_cartao)
     else:
         st.session_state[PLAY_DO_AGORA.tocando] = False
-        periodo_de_raios(uf, recorte)
+        periodo_de_raios(uf, recorte, filtros, lado, painel, lugar_do_cartao)
+    with painel.expander("Sobre os raios", icon=":material/info:", key="expansor_sobre_os_raios"):
+        st.caption(SOBRE_O_GLM + f" O **Agora** mostra as últimas {raios.HORAS_DO_AGORA} h até "
+                   f"{raios.em_km(config.RAIO_DOS_RAIOS_KM)} de {config.NOME_DO_CENTRO_DOS_RAIOS}, numa linha do tempo "
+                   f"que acompanha o tempo real; o **Período**, os flashes de {uf} hora a hora, um a um, e os do "
+                   "período por km² e por município.")
 
 
 # =====================================================
@@ -6781,47 +6919,12 @@ ALTURA_DO_GRAFICO_DA_FICHA = 200
 # As camadas que precisam das leituras das estações na janela
 DAS_LEITURAS = {"chuva", "estacoes_chuva", "risco_de_fogo", *VARIAVEIS_DAS_CAMADAS, *ESTACOES_DAS_VARIAVEIS}
 GRANDEZAS_DAS_CAMADAS = ["Chuva", "Temperatura", "Umidade", "Vento", "Risco de Fogo"]
-# O layout de 16/12/2026, como o do painel de clima da Aprosoja/MS: o mapa à esquerda, com os filtros e
-# a linha do tempo em cima dele, e as informações num painel à direita. Os dois lados com a altura da
-# tela: a página não rola, o mapa ocupa o que sobra embaixo da linha do tempo e o painel rola sozinho.
-# Os contêineres do Streamlit são itens flex com `flex: 1 1 0%`, que ignoram a altura: sem o
-# `flex: none`, os dois lados ficavam com a altura do conteúdo
-PROPORCAO_DO_PAINEL_DAS_CAMADAS = [0.65, 0.35]
+# As gavetas das retiradas, no fim do painel à direita (veja mapa_e_painel): ali elas não flutuam como
+# nas outras páginas, porque cobririam o cartão do alto
 ESTILO_DO_PAINEL_DAS_CAMADAS = """<style>
-.stMainBlockContainer {padding-top: 3.4rem; padding-bottom: 0}
-.st-key-painel_das_camadas .st-key-gaveta_retiradas_camadas {position: static; width: auto !important;
+.st-key-painel_ao_lado_das_camadas .st-key-gaveta_retiradas_camadas {position: static; width: auto !important;
     max-height: none; overflow: visible; padding: 0; z-index: auto}
-.st-key-painel_das_camadas .st-key-gaveta_retiradas_camadas details {box-shadow: none}
-.st-key-lado_do_mapa_das_camadas, .st-key-painel_das_camadas {flex: none !important;
-    height: calc(100dvh - 4.4rem) !important; min-height: 620px}
-.st-key-lado_do_mapa_das_camadas {flex-wrap: nowrap}
-.st-key-lado_do_mapa_das_camadas > div:has(> .st-key-caixa_do_mapa_das_camadas),
-.st-key-caixa_do_mapa_das_camadas {flex: 1 1 0; min-height: 380px}
-.st-key-painel_das_camadas {overflow-y: auto; overflow-x: hidden; padding-right: 0.5rem; scrollbar-width: thin;
-    flex-wrap: nowrap}
-.cab-camadas {background: linear-gradient(135deg, #0d3b5e 0%, #12507a 100%); color: #fff; border-radius: 10px;
-    padding: 14px 18px 14px}
-.cab-camadas .cab-sobre {font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: #9fd0f0;
-    font-weight: 600}
-.cab-camadas .cab-titulo {font-size: 1.45rem; font-weight: 700; line-height: 1.25; margin-top: 2px}
-.cab-camadas .cab-quando {font-size: 0.86rem; margin-top: 8px; display: flex; align-items: center; gap: 8px}
-.cab-camadas .cab-janela {font-size: 0.82rem; color: #cfe6f5; margin-top: 2px}
-.cab-camadas .cab-ponto {width: 9px; height: 9px; border-radius: 50%; background: #9fb3c2; flex: none}
-.cab-camadas .cab-ponto.ao-vivo {background: #4ade80; box-shadow: 0 0 0 0 rgba(74, 222, 128, 0.7);
-    animation: pulso-camadas 2s infinite}
-@keyframes pulso-camadas {70% {box-shadow: 0 0 0 7px rgba(74, 222, 128, 0)} 100% {box-shadow: 0 0 0 0 rgba(74, 222, 128, 0)}}
-.num-camadas-titulo {font-size: 0.8rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;
-    opacity: 0.65; margin: 2px 0 6px}
-.num-camadas {display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-    border: 1px solid rgba(128, 128, 128, 0.28); border-radius: 10px; overflow: hidden}
-.num-camadas .num {padding: 10px 14px; border-right: 1px solid rgba(128, 128, 128, 0.2);
-    border-bottom: 1px solid rgba(128, 128, 128, 0.2); margin: 0 -1px -1px 0}
-.num-camadas .num-rotulo {font-size: 0.78rem; opacity: 0.7}
-.num-camadas .num-valor {font-size: 1.45rem; font-weight: 700; line-height: 1.3}
-.num-camadas .num-valor small {font-size: 0.85rem; font-weight: 600; opacity: 0.8}
-.num-camadas .num-sub {font-size: 0.74rem; opacity: 0.6; line-height: 1.25}
-.dica-camadas {border: 1px dashed rgba(128, 128, 128, 0.45); border-radius: 10px; padding: 12px 14px;
-    font-size: 0.86rem; opacity: 0.8}
+.st-key-painel_ao_lado_das_camadas .st-key-gaveta_retiradas_camadas details {box-shadow: none}
 </style>"""
 LEGENDA_DAS_ESTACOES = [("rgb({}, {}, {})".format(*interativo.COR_DA_ESTACAO[:3]), "Estação do INMET"),
                         ("rgb({}, {}, {})".format(*interativo.COR_DO_CEMADEN), "Pluviômetro do CEMADEN"),
@@ -7185,27 +7288,11 @@ class QuadroDasCamadas:
 QUADRO_SEGUINTE_DAS_CAMADAS = "quadro_seguinte_camadas"
 
 
-def cabecalho_do_painel(tempo_real: bool, agora: pd.Timestamp, escolha: str, quando: str) -> str:
-    # O cartão do alto do painel, no lugar do título da página: ao vivo ou o quadro da linha do tempo,
-    # com a janela
-    if tempo_real:
-        estado = '<span class="cab-ponto ao-vivo"></span>Ao vivo · atualiza sozinho a cada minuto'
-    else:
-        estado = f'<span class="cab-ponto"></span>Quadro da linha do tempo · até {agora:%d/%m/%Y %H:%M}'
-    return (f'<div class="cab-camadas"><div class="cab-sobre">CICOE · {html.escape(config.NOME_UF)}</div>'
-            '<div class="cab-titulo">Mapa de camadas</div>'
-            f'<div class="cab-quando">{estado}</div>'
-            f'<div class="cab-janela">Janela de {html.escape(escolha)}: {html.escape(quando)}</div></div>')
-
-
-def numeros_do_painel(numeros: list[tuple[str, str, str]]) -> str:
-    # Os cartões dos números do quadro, em grade, como os da Aprosoja/MS. O valor já vem em HTML (com a
-    # unidade em <small>); o rótulo e o complemento, que trazem nomes de estações, são escapados
-    cartoes = "".join(f'<div class="num"><div class="num-rotulo">{html.escape(rotulo)}</div>'
-                      f'<div class="num-valor">{valor}</div>'
-                      f'<div class="num-sub" title="{html.escape(sub)}">{html.escape(sub)}</div></div>'
-                      for rotulo, valor, sub in numeros)
-    return f'<div class="num-camadas-titulo">Neste quadro</div><div class="num-camadas">{cartoes}</div>'
+def cartao_das_camadas(tempo_real: bool, agora: pd.Timestamp, escolha: str, quando: str) -> str:
+    estado = ("Ao vivo · atualiza sozinho a cada minuto" if tempo_real
+              else f"Quadro da linha do tempo · até {agora:%d/%m/%Y %H:%M}")
+    return cartao_do_painel(f"CICOE · {config.NOME_UF}", "Mapa de camadas", estado, tempo_real,
+                            f"Janela de {escolha}: {quando}")
 
 
 def ficha_das_camadas(aberto: tuple | None, feito: QuadroDasCamadas, duracao: timedelta) -> bool:
@@ -7251,13 +7338,10 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
     uf = config.UF
     recorte = config.recorte_de(uf)
     st.html(ESTILO_DO_PAINEL_DAS_CAMADAS + CURSOR_DO_MAPA_DE_CAMADAS + ESTILO_DA_TELA_CHEIA_DAS_CAMADAS)
-    esquerda, direita = st.columns(PROPORCAO_DO_PAINEL_DAS_CAMADAS, gap="medium")
-    lado = esquerda.container(key="lado_do_mapa_das_camadas", gap="small")
-    painel = direita.container(key="painel_das_camadas")
+    lado, painel = mapa_e_painel("das_camadas")
     lugar_do_alto, lugar_da_ficha, lugar_do_resto = painel.container(), painel.container(), painel.container()
     lugar_da_gaveta = painel.container(key="retiradas_no_painel")
-    # Os filtros lado a lado, cada um com a largura dele, quebrando a linha numa tela estreita
-    filtros = lado.container(horizontal=True, gap="small", vertical_alignment="bottom", key="filtros_das_camadas")
+    filtros = filtros_do_mapa(lado, "das_camadas")
     inicio_tela = fim_tela = janela_tela = raios_tela = camadas_tela = filtros
     # As datas início e fim, os extremos da linha do tempo (pedido de 15/12/2026, para tocar em looping
     # só os dias de um evento). Vazias, são os 30 dias até agora, que anda sozinho a cada minuto; elas
@@ -7687,9 +7771,9 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
         evento = st.pydeck_chart(deck, key=chave_do_mapa("mapa_de_camadas", imovel=imovel),
                                  height="stretch", on_select="rerun", selection_mode="single-object")
     with lugar_do_alto:
-        st.html(cabecalho_do_painel(tempo_real, agora, escolha, quando))
+        st.html(cartao_das_camadas(tempo_real, agora, escolha, quando))
         if feito.numeros:
-            st.html(numeros_do_painel(feito.numeros))
+            st.html(numeros_do_painel(feito.numeros, "Neste quadro"))
     with lugar_do_resto:
         if feito.legendas:
             # Uma ao lado da outra, na ordem do catálogo, e quebrando a linha quando não cabem. Num expansor,
@@ -7737,7 +7821,7 @@ def corpo_das_camadas(com_raios: bool, catalogo: tuple[camadas.Camada, ...], imo
             st.session_state["ponto_aberto"] = clicado
     with lugar_da_ficha:
         if not ficha_das_camadas(st.session_state.get("ponto_aberto"), feito, duracao) and o_que_clicar:
-            st.html(f'<div class="dica-camadas">Clique {html.escape(o_que_clicar)} no mapa para ver a ficha aqui.</div>')
+            st.html(dica_do_painel(f"Clique {o_que_clicar} no mapa para ver a ficha aqui."))
     # Tocando, o quadro seguinte se monta agora, com este já na tela, e fica na Session State: no passo
     # seguinte ele só se desenha. Montado na hora, um quadro mais pesado chegava atrasado e o seguinte,
     # colado (de 1,0 a 3,1 s entre um e outro no ritmo de 2 s, 11/12/2026). O último, no tempo real, é o
