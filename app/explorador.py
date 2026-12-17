@@ -12,7 +12,7 @@ import io
 import math
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -6500,8 +6500,6 @@ def pagina_raios() -> None:
 # ter a de 24 h antes dela: a leitura mais nova no banco tem horas (em 02/12/2026, às 15:10 de MS, era a
 # das 12:00), e com 27 h para trás 14 estações ficavam sem a variação
 AGORA_DOS_RIOS = rios.PARA_TRAS
-# A linha acima do mapa: as datas início e fim, a janela e o número no mapa
-PROPORCAO_DOS_CONTROLES_DOS_RIOS = [0.75, 0.75, 0.75, 1.75]
 # Parado, o mapa se refaz sozinho a cada 10 minutos, como o cache das leituras: o coletor da ANA grava
 # de hora em hora
 ATUALIZACAO_DOS_RIOS = 600     # segundos
@@ -6526,7 +6524,8 @@ OPACIDADE_SEM_REFERENCIA = 0.45
 LADO_DOS_SIMBOLOS = [0, -26]
 # O quadro "Nível dos rios": as colunas estreitas, para caber sem rolar para o lado na tela de 1440 px
 # (a tabela tem 976 px), e "Sem leitura" no lugar de "Sem leitura recente". A da variação tem o nome
-# da janela, até "Em 7 dias"
+# da janela, até "Em 7 dias". No painel à direita (de 17/12/2026) ele rola para o lado, com a estação
+# presa à esquerda; na tela cheia do mapa, cabe inteiro
 LARGURA_DOS_NUMEROS_DO_QUADRO = 50
 LARGURA_DA_VARIACAO_NO_QUADRO = 66
 LARGURAS_DO_QUADRO = {"Rio": 140, "Estação": 118, "Estiagem": 60, "Alerta": 52, "Emergência": 72, "Última": 52,
@@ -6542,7 +6541,9 @@ AJUDA_DAS_USINAS = ("As estações das usinas hidrelétricas (PCH, UHE e CGH), q
 # legenda para o canto de baixo à direita e o quadro "Nível dos rios", no expansor que o recolhe, para
 # o canto de baixo à esquerda, deixando a legenda livre. Aberto, o quadro tem a largura da tabela, sem
 # a explicação embaixo dela, para tomar menos do mapa; recolhido, só a do título. O sinal é o botão de
-# sair da tela cheia dentro do próprio mapa: a tela cheia do quadro não traz nada junto
+# sair da tela cheia dentro do próprio mapa: a tela cheia do quadro não traz nada junto. Desde 17/12/2026
+# as caixas das situações ficam no painel à direita (veja mapa_e_painel); a cópia delas embaixo da linha
+# do tempo só aparece na tela cheia
 RIOS_NA_TELA_CHEIA = "body:has(.st-key-mapa_rios button[aria-label='Close fullscreen'])"
 LARGURA_DO_QUADRO_NA_TELA_CHEIA = 1010
 # O que fica acima do corpo do quadro aberto: a linha do tempo, as caixas, o título dele e o pé do
@@ -6550,6 +6551,8 @@ LARGURA_DO_QUADRO_NA_TELA_CHEIA = 1010
 # as cobria
 ACIMA_DO_QUADRO_NA_TELA_CHEIA = 470
 ESTILO_DA_TELA_CHEIA_DOS_RIOS = f"""<style>
+.st-key-faixa_no_topo_dos_rios {{display: none}}
+{RIOS_NA_TELA_CHEIA} .st-key-faixa_no_topo_dos_rios {{display: flex}}
 {RIOS_NA_TELA_CHEIA} .st-key-topo_dos_rios {{{LINHA_NA_TELA_CHEIA}}}
 {RIOS_NA_TELA_CHEIA} .st-key-escala_rios {{z-index: {ACIMA_DA_TELA_CHEIA}}}
 {RIOS_NA_TELA_CHEIA} .st-key-escala_rios [data-testid='stElementContainer'] {{position: fixed; right: 16px; bottom: 48px}}
@@ -6665,13 +6668,47 @@ def estacao_clicada_nos_rios(evento) -> None:
         st.rerun()
 
 
+@dataclass(frozen=True)
+class PainelDosRios:
+    # Os lugares do painel à direita que o corpo da página (um fragmento) preenche, de cima para baixo;
+    # os gráficos, entre os números e o quadro, são da página inteira. O Streamlit 1.64 deixa o fragmento
+    # escrever num bloco de fora dele se o fez na execução inteira da página: `tomados` os pega logo no
+    # começo do corpo, antes de qualquer saída (veja quadro_do_agora)
+    cartao: DeltaGenerator
+    faixa: DeltaGenerator
+    numeros: DeltaGenerator
+    niveis: DeltaGenerator
+    situacao: DeltaGenerator
+    resumo: DeltaGenerator
+
+    def tomados(self) -> "PainelDosRios":
+        return PainelDosRios(*(getattr(self, campo.name).container() for campo in fields(self)))
+
+
+def numeros_dos_rios(tabela: pd.DataFrame, janela: pd.Timedelta) -> list[tuple[str, str, str]]:
+    # Os cartões do painel: quantas estações sobem, ficam e descem na janela, e a que mais subiu
+    contagem, na_janela = rios.contagem(tabela), rios.na_janela(janela)
+    limite = f"{rios.ESTAVEL_CM:.0f} cm"
+    numeros = [("Subindo", inteiro_br(contagem[rios.SUBINDO]), f"mais de {limite} {na_janela}"),
+               ("Estáveis", inteiro_br(contagem[rios.ESTAVEL]), f"até {limite}, para cima ou para baixo"),
+               ("Descendo", inteiro_br(contagem[rios.DESCENDO]), f"mais de {limite} {na_janela}")]
+    variacao = pd.to_numeric(tabela["Variação (cm)"], errors="coerce").dropna()
+    if not variacao.empty and variacao.max() > rios.ESTAVEL_CM:
+        maior = variacao.idxmax()
+        numeros.append(("Maior subida", f"{numero_br(variacao[maior], 0, com_sinal=True)} <small>cm</small>",
+                        str(tabela.loc[maior, "Estação"])))
+    return numeros
+
+
 def corpo_dos_rios(cadastro: pd.DataFrame, inicio_escolhido: date | None, fim_escolhido: date | None,
                    janela: pd.Timedelta, valor: str, recorte: config.Recorte, passo: str, tocando: bool,
-                   ritmo: str) -> None:
-    # Um fragmento feito na hora, em pagina_rios: a linha do tempo, as caixas das situações, o mapa, o
-    # quadro "Nível dos rios" e a tabela se refazem sozinhos a cada 10 minutos, ou a cada passo do play,
-    # sem os gráficos embaixo. O agora é contado aqui dentro: o fragmento que se refaz sozinho recebe os
-    # mesmos argumentos da última vez que a página inteira rodou
+                   ritmo: str, lugares: PainelDosRios) -> None:
+    # Um fragmento feito na hora, em pagina_rios: a linha do tempo e o mapa, à esquerda, e o cartão, as
+    # caixas das situações, os números, o quadro "Nível dos rios" e a tabela, no painel à direita, se
+    # refazem sozinhos a cada 10 minutos, ou a cada passo do play, sem os gráficos. O agora é contado
+    # aqui dentro: o fragmento que se refaz sozinho recebe os mesmos argumentos da última vez que a
+    # página inteira rodou
+    painel = lugares.tomados()
     agora = pd.Timestamp.now(tz=recorte.fuso)
     linha = camadas.linha_do_tempo_escolhida(inicio_escolhido, fim_escolhido, agora)
     # O último quadro é o do fim da data fim, ou o agora, sem os segundos (para a linha não mudar a
@@ -6682,7 +6719,8 @@ def corpo_dos_rios(cadastro: pd.DataFrame, inicio_escolhido: date | None, fim_es
         leituras = carregar_rios(*carga_da_pagina_dos_rios(inicio_da_linha, fim_da_linha))
     referencias = cotas_de_referencia()
     st.html(ESTILO_DA_TELA_CHEIA_DOS_RIOS)
-    # A linha do tempo e as caixas juntas: na tela cheia do mapa, vão para o alto dele numa caixa só
+    # A linha do tempo e, só na tela cheia do mapa, as caixas das situações embaixo dela: ali as duas vão
+    # para o alto do mapa numa caixa só; fora dela, as caixas ficam no painel
     with st.container(key="topo_dos_rios"):
         quadro = linha_do_tempo_com_play(quadros, passo, tocando, ritmo, PLAY_DOS_RIOS,
                                          rotulo=lambda fim: f"{fim - janela:%d/%m %H:%M} a {fim:%d/%m %H:%M}")
@@ -6692,49 +6730,67 @@ def corpo_dos_rios(cadastro: pd.DataFrame, inicio_escolhido: date | None, fim_es
         recortadas = rios.recortadas(leituras, ate, rios.MAIOR_JANELA)
         tabela = rios.situacao(recortadas[recortadas["Estação"].isin(cadastro["Estação"])], cadastro, ate, janela)
         com_referencia = rios.com_referencia(tabela, referencias)
-        if not tabela.empty and not rios.com_marca(referencias).empty:
-            st.html(rios.faixa(com_referencia, referencias, fluviometricas()))
+        faixa = (rios.faixa(com_referencia, referencias, fluviometricas())
+                 if not tabela.empty and not rios.com_marca(referencias).empty else "")
+        if faixa:
+            with st.container(key="faixa_no_topo_dos_rios"):
+                st.html(faixa)
+    ao_vivo = linha.tempo_real and quadro == quadros[-1]
+    painel.cartao.html(cartao_do_painel(
+        f"ANA · {config.NOME_UF}", "Rios",
+        "Ao vivo · atualiza sozinho a cada 10 minutos" if ao_vivo else f"Quadro da linha do tempo · {ate:%d/%m/%Y %H:%M}",
+        ao_vivo, f"A cota {rios.na_janela(janela)}, até a última leitura de cada estação"))
+    if faixa:
+        painel.faixa.html(faixa)
     if tabela.empty:
-        st.info(f"Nenhuma fluviométrica da ANA com leitura nas {rios.para_tras(janela).total_seconds() / 3600:.0f} h "
-                f"antes de {ate:%d/%m/%Y %H:%M}.")
+        painel.numeros.info(f"Nenhuma fluviométrica da ANA com leitura nas "
+                            f"{rios.para_tras(janela).total_seconds() / 3600:.0f} h antes de {ate:%d/%m/%Y %H:%M}.")
         return
-    situacao_dos_rios(tabela, com_referencia, referencias, leituras, valor, janela, recorte, ate)
+    painel.numeros.html(numeros_do_painel(numeros_dos_rios(tabela, janela), "Neste quadro"))
+    situacao_dos_rios(tabela, com_referencia, referencias, leituras, valor, janela, recorte, ate, painel)
 
 
 def situacao_dos_rios(tabela: pd.DataFrame, com_referencia: pd.DataFrame, referencias: pd.DataFrame,
                       leituras: pd.DataFrame, valor: str, janela: pd.Timedelta, recorte: config.Recorte,
-                      ate: pd.Timestamp) -> None:
+                      ate: pd.Timestamp, painel: PainelDosRios) -> None:
+    # O mapa vai onde a função é chamada (o lado do mapa); o quadro, a tabela e a explicação, no painel
     sem_simbolo = (com_referencia["Situação"] == "").to_numpy()
     simbolos = rios.simbolos(com_referencia, valor, janela)
-    evento = st.pydeck_chart(mapa_dos_rios(rios.pontos(tabela[sem_simbolo], valor, janela), config.UF, recorte,
-                                           simbolos),
-                             on_select="rerun", selection_mode="single-object", key="mapa_rios", height=ALTURA_MAPA)
-    legenda = legenda_dos_rios(rios.contagem(tabela[sem_simbolo]), f"A cota em {rios.rotulo_da_janela(janela)}",
-                               janela=janela)
-    if not simbolos.empty:
-        legenda += legenda_dos_simbolos(rios.contagem_das_situacoes(com_referencia))
-    escala_no_mapa("escala_rios", legenda)
+    with st.container(key="caixa_do_mapa_rios"):
+        evento = st.pydeck_chart(mapa_dos_rios(rios.pontos(tabela[sem_simbolo], valor, janela), config.UF, recorte,
+                                               simbolos),
+                                 on_select="rerun", selection_mode="single-object", key="mapa_rios", height="stretch")
+        legenda = legenda_dos_rios(rios.contagem(tabela[sem_simbolo]), f"A cota em {rios.rotulo_da_janela(janela)}",
+                                   janela=janela)
+        if not simbolos.empty:
+            legenda += legenda_dos_simbolos(rios.contagem_das_situacoes(com_referencia))
+        escala_no_mapa("escala_rios", legenda)
     estacao_clicada_nos_rios(evento)
-    st.caption(f"A cor é quanto a cota mudou {rios.na_janela(janela)} até a última leitura de cada estação: até "
-               f"{rios.ESTAVEL_CM:.0f} cm, para cima ou para baixo, é estável. Em branco, a estação sem leitura nas "
-               f"{rios.RECENTE.total_seconds() / 3600:.0f} h antes de {ate:%d/%m %H:%M}."
-               + (" Nas estações com cota de referência, o símbolo é a situação da cota: na de emergência ou acima, "
-                  "emergência; na de alerta ou acima, alerta; na de estiagem ou abaixo, estiagem."
-                  if not simbolos.empty else "")
-               + " Role para aproximar, arraste para deslocar, passe o mouse numa estação para ver a cota e a vazão, e "
-               "**clique** para ver a linha do tempo dela nos gráficos, embaixo. Dados: ANA.")
     if not rios.com_marca(referencias).empty:
-        niveis_dos_rios(com_referencia, referencias, leituras, janela, ate)
-    st.subheader(f"Situação das estações em {ate:%d/%m/%Y %H:%M}")
+        with painel.niveis:
+            niveis_dos_rios(com_referencia, referencias, leituras, janela, ate)
     mostrada = (tabela.assign(**{"Última leitura": tabela["Última leitura"].dt.tz_convert(recorte.fuso)
                                  .dt.tz_localize(None),
                                  "Tendência": tabela["Tendência"].map(lambda nome: rios.nome_da_tendencia(nome, janela))})
                 .rename(columns={"Variação (cm)": rios.coluna_da_variacao(janela)}))
-    st.dataframe(coleta.arredondado(mostrada.drop(columns=["CD_ESTACAO", "Latitude", "Longitude"])), width="stretch",
-                 height=400, hide_index=True,
-                 column_config={"Última leitura": st.column_config.DatetimeColumn(format="DD/MM HH:mm")})
-    st.download_button("Baixar CSV", coleta.csv(mostrada.rename(columns={"CD_ESTACAO": "Código"})),
-                       file_name=f"rios_{ate:%Y%m%d_%H%M}.csv", mime="text/csv", key="csv_rios")
+    with painel.situacao.expander("Situação das estações", icon=":material/table_rows:",
+                                  key="expansor_situacao_dos_rios"):
+        st.caption(f"As {len(mostrada)} fluviométricas em {ate:%d/%m/%Y %H:%M}: a última leitura de cada uma, a cota, "
+                   f"a variação {rios.na_janela(janela)} e a vazão.")
+        st.dataframe(coleta.arredondado(mostrada.drop(columns=["CD_ESTACAO", "Latitude", "Longitude"])),
+                     width="stretch", height=400, hide_index=True,
+                     column_config={"Última leitura": st.column_config.DatetimeColumn(format="DD/MM HH:mm")})
+        st.download_button("Baixar CSV", coleta.csv(mostrada.rename(columns={"CD_ESTACAO": "Código"})),
+                           file_name=f"rios_{ate:%Y%m%d_%H%M}.csv", mime="text/csv", key="csv_rios")
+    with painel.resumo.expander("O que está no mapa", icon=":material/info:", key="expansor_resumo_dos_rios"):
+        st.caption(f"A cor é quanto a cota mudou {rios.na_janela(janela)} até a última leitura de cada estação: até "
+                   f"{rios.ESTAVEL_CM:.0f} cm, para cima ou para baixo, é estável. Em branco, a estação sem leitura nas "
+                   f"{rios.RECENTE.total_seconds() / 3600:.0f} h antes de {ate:%d/%m %H:%M}."
+                   + (" Nas estações com cota de referência, o símbolo é a situação da cota: na de emergência ou acima, "
+                      "emergência; na de alerta ou acima, alerta; na de estiagem ou abaixo, estiagem."
+                      if not simbolos.empty else "")
+                   + " Role para aproximar, arraste para deslocar, passe o mouse numa estação para ver a cota e a vazão, "
+                   "e **clique** para ver a linha do tempo dela nos gráficos, no painel. Dados: ANA.")
 
 
 def niveis_dos_rios(com_referencia: pd.DataFrame, referencias: pd.DataFrame, leituras: pd.DataFrame,
@@ -6764,7 +6820,8 @@ def quadro_dos_niveis(com_referencia: pd.DataFrame, referencias: pd.DataFrame, l
                             **{"Situação": quadro["Situação"].replace(rios.SEM_LEITURA, "Sem leitura")})
     estilos = rios.estilos_do_quadro(quadro)
     larguras = {coluna: st.column_config.TextColumn(width=LARGURAS_DO_QUADRO.get(coluna, LARGURA_DOS_NUMEROS_DO_QUADRO),
-                                                    alignment="right" if coluna in numericas else None)
+                                                    alignment="right" if coluna in numericas else None,
+                                                    pinned=coluna == "Estação")
                 for coluna in quadro.columns}
     for coluna in quadro.columns:
         if coluna[:2].isdigit():
@@ -6803,7 +6860,8 @@ def graficos_dos_rios(leituras: pd.DataFrame, cadastro: pd.DataFrame, intervalo:
                            format_func=lambda nome: f"{nome} · {rio_de[nome]}" if isinstance(rio_de[nome], str) else nome,
                            placeholder="Clique numa estação no mapa, ou escolha aqui")
     if not nomes:
-        st.caption("**Clique numa estação** no mapa, ou escolha na lista, para ver a cota e a vazão dela no período.")
+        st.html(dica_do_painel("Clique numa estação no mapa, ou escolha na lista, para ver a cota e a vazão dela no "
+                               "período."))
         return
     for medida, zero_na_base, casas in ((rios.COTA, False, 0), (rios.VAZAO, True, 1)):
         longo = rios.serie(leituras, nomes, medida, modo)
@@ -6826,9 +6884,11 @@ def graficos_dos_rios(leituras: pd.DataFrame, cadastro: pd.DataFrame, intervalo:
 
 
 def pagina_rios() -> None:
-    st.title("Rios (ANA)")
     # Sem o estado e o período na barra lateral (de 16/12/2026): os rios são os do coletor da ANA de MS, e
-    # as datas ficam na linha do tempo, acima do mapa, que vale também para os gráficos
+    # as datas ficam na linha do tempo, acima do mapa, que vale também para os gráficos. Desde 17/12/2026,
+    # com o mapa à esquerda e o painel à direita (mapa_e_painel), como o Mapa de camadas e os Raios: o
+    # título e a explicação ficam no painel, no cartão do alto e em "Sobre os rios", e os gráficos das
+    # estações clicadas logo abaixo dos números
     with st.sidebar:
         st.header("Filtros")
         st.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
@@ -6836,56 +6896,61 @@ def pagina_rios() -> None:
                          "dos municípios.")
         usinas = st.checkbox("Estações das usinas", value=True, key="rios_usinas", help=AJUDA_DAS_USINAS)
     uf, recorte = config.UF, config.recorte_de(config.UF)
-    st.caption(SOBRE_OS_RIOS + " A linha do tempo, logo acima do mapa, vai da data início à data fim, até 30 dias; "
-               "sem elas, são os 30 dias até agora, e o mapa se atualiza sozinho a cada 10 minutos. Cada quadro mostra "
-               "a situação das estações no fim dele, com a variação na janela escolhida, e o ▶ anda de passo em passo, "
-               "em looping, até você pausar.")
     cadastro = fluviometricas()
     if not usinas:
         cadastro = cadastro[~cadastro["Estação"].map(rios.de_usina)].reset_index(drop=True)
-    inicio_tela, fim_tela, janela_tela, valor_tela = st.columns(PROPORCAO_DOS_CONTROLES_DOS_RIOS,
-                                                                vertical_alignment="bottom")
+    lado, painel = mapa_e_painel("rios")
+    filtros = filtros_do_mapa(lado, "rios")
+    cartao, faixa, numeros, lugar_dos_graficos, niveis, situacao, resumo = (painel.container() for _ in range(7))
     # As datas início e fim, os extremos da linha do tempo, como no Mapa de camadas: vazias, são os 30
     # dias até agora, e mostram as datas desses extremos em cinza (mascara_das_datas)
     agora = pd.Timestamp.now(tz=recorte.fuso)
     hoje = agora.date()
-    inicio_escolhido = inicio_tela.date_input(
-        "Data início", value=None, max_value=hoje, format="DD/MM/YYYY", key="inicio_rios",
+    inicio_escolhido = filtros.date_input(
+        "Data início", value=None, max_value=hoje, format="DD/MM/YYYY", key="inicio_rios", width=140,
         help="O começo da linha do tempo e dos gráficos, à meia-noite. Vazia, eles começam 30 dias antes do fim. A "
              "linha do tempo vai até 30 dias.")
-    fim_escolhido = fim_tela.date_input(
-        "Data fim", value=None, max_value=hoje, format="DD/MM/YYYY", key="fim_rios",
+    fim_escolhido = filtros.date_input(
+        "Data fim", value=None, max_value=hoje, format="DD/MM/YYYY", key="fim_rios", width=140,
         help="O fim da linha do tempo e dos gráficos, com o dia inteiro. Vazia ou hoje, eles vão até agora, e o mapa "
              "se atualiza sozinho a cada 10 minutos.")
-    nome_da_janela = janela_tela.selectbox(
-        "Janela", list(rios.JANELAS), index=list(rios.JANELAS).index("24 h"), key="janela_rios",
+    nome_da_janela = filtros.selectbox(
+        "Janela", list(rios.JANELAS), index=list(rios.JANELAS).index("24 h"), key="janela_rios", width=140,
         help="Em quanto tempo a cota mudou: a cor das estações (subindo, estável, descendo), o número no mapa e, no "
              "quadro \"Nível dos rios\", a variação e a média, a máxima e a mínima. A conta é a da última leitura de "
              f"cada estação contra a do começo da janela. Até {rios.ESTAVEL_CM:.0f} cm, para cima ou para baixo, é "
              "estável, em qualquer janela.")
-    valor = valor_tela.segmented_control("Número no mapa", list(rios.VALORES_NO_MAPA),
-                                         default=list(rios.VALORES_NO_MAPA)[0],
-                                         key="rios_valor") or list(rios.VALORES_NO_MAPA)[0]
+    valor = filtros.segmented_control("Número no mapa", list(rios.VALORES_NO_MAPA),
+                                      default=list(rios.VALORES_NO_MAPA)[0], key="rios_valor",
+                                      width="content") or list(rios.VALORES_NO_MAPA)[0]
     linha = camadas.linha_do_tempo_escolhida(inicio_escolhido, fim_escolhido, agora)
     # A data fim que vale sem ela é o último dia inteiro da linha do tempo: hoje, no tempo real
     ultimo_dia = hoje if linha.tempo_real else (linha.fim - timedelta(minutes=1)).date()
-    st.html(mascara_das_datas(None if inicio_escolhido else linha.inicio, None if fim_escolhido else ultimo_dia,
-                              ("inicio_rios", "fim_rios")))
+    lado.html(mascara_das_datas(None if inicio_escolhido else linha.inicio, None if fim_escolhido else ultimo_dia,
+                                ("inicio_rios", "fim_rios")))
     if linha.aviso:
-        st.warning(linha.aviso, icon=":material/date_range:")
+        lado.warning(linha.aviso, icon=":material/date_range:")
     # Tocando, o corpo se refaz no ritmo do play; parado, a cada 10 minutos (veja linha_do_tempo_com_play)
     estado = st.session_state
     passo = estado.get(PLAY_DOS_RIOS.passo) or PLAY_DOS_RIOS.padrao
     tocando = bool(estado.get(PLAY_DOS_RIOS.tocando))
     ritmo = estado.get(PLAY_DOS_RIOS.ritmo) or "Normal"
     corpo = st.fragment(corpo_dos_rios, run_every=PLAY_DOS_RIOS.ritmos[passo][ritmo] if tocando else ATUALIZACAO_DOS_RIOS)
-    corpo(cadastro, inicio_escolhido, fim_escolhido, rios.JANELAS[nome_da_janela], valor, recorte, passo, tocando, ritmo)
+    with lado:
+        corpo(cadastro, inicio_escolhido, fim_escolhido, rios.JANELAS[nome_da_janela], valor, recorte, passo, tocando,
+              ritmo, PainelDosRios(cartao, faixa, numeros, niveis, situacao, resumo))
     # Os gráficos, da data início à data fim, com as mesmas leituras do corpo (a mesma chave do cache)
     inicio_da_linha, fim_da_linha = linha.inicio.floor("min"), linha.fim.floor("min")
     leituras = carregar_rios(*carga_da_pagina_dos_rios(inicio_da_linha, fim_da_linha))
     da_linha = leituras[(leituras["dt_local"] > linha.inicio) & (leituras["dt_local"] <= linha.fim)
                         & leituras["Estação"].isin(cadastro["Estação"])]
-    graficos_dos_rios(da_linha, cadastro, (linha.inicio.date(), ultimo_dia), uf)
+    with lugar_dos_graficos:
+        graficos_dos_rios(da_linha, cadastro, (linha.inicio.date(), ultimo_dia), uf)
+    with painel.expander("Sobre os rios", icon=":material/info:", key="expansor_sobre_os_rios"):
+        st.caption(SOBRE_OS_RIOS + " A linha do tempo, logo acima do mapa, vai da data início à data fim, até 30 dias; "
+                   "sem elas, são os 30 dias até agora, e o mapa se atualiza sozinho a cada 10 minutos. Cada quadro "
+                   "mostra a situação das estações no fim dele, com a variação na janela escolhida, e o ▶ anda de passo "
+                   "em passo, em looping, até você pausar.")
 
 
 # =====================================================
