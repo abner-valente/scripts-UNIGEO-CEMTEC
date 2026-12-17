@@ -12,7 +12,7 @@ A tela fica aqui; as contas de cicatrizes estão em `modulos/cicatrizes.py`, tes
 do que já existe no painel. A estética segue o padrão do painel (st.metric, st.dataframe e Altair).
 """
 import io
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import altair as alt
 import geopandas as gpd
@@ -25,7 +25,7 @@ from matplotlib.colors import BoundaryNorm, Normalize
 from matplotlib.figure import Figure
 
 from app import previsao
-from modulos import certificados, cicatrizes, config, fonte, mapas, openmeteo
+from modulos import certificados, cicatrizes, config, focos, fonte, mapas, openmeteo
 
 # Variação de fogo: queda é boa (verde), aumento é ruim (vermelho). As cores batem com o
 # delta_color="inverse" das métricas, onde um valor negativo já aparece em verde.
@@ -69,24 +69,52 @@ def _menos_um_ano(dia: date) -> date:
         return dia.replace(year=dia.year - 1, day=28)
 
 
-def _periodos_ate_hoje() -> tuple[tuple[date, date], tuple[date, date]]:
-    """Ano corrente de 1º/jan até hoje, contra 1º/jan até a mesma data do ano anterior."""
-    hoje = date.today()
+def _janela_365(hoje: date) -> tuple[tuple[date, date], tuple[date, date]]:
+    """Últimos 365 dias contra os 365 dias imediatamente anteriores (mesmo período do ano anterior).
+
+    É a janela de comparação dos totais e tabelas (um número por janela): área, eventos, atos,
+    áreas protegidas. Rola sozinha a cada dia.
+    """
+    atual = (hoje - timedelta(days=365), hoje)
+    anterior = (hoje - timedelta(days=730), hoje - timedelta(days=365))
+    return anterior, atual
+
+
+def _ano_calendario(hoje: date) -> tuple[tuple[date, date], tuple[date, date]]:
+    """Ano corrente de 1º/jan até hoje, contra 1º/jan até a mesma data do ano anterior.
+
+    É a base dos gráficos de sazonalidade (mês a mês, Jan→Dez), onde uma janela rolante de dezembro
+    a dezembro não encaixaria no eixo dos meses.
+    """
     atual = (date(hoje.year, 1, 1), hoje)
     anterior = (date(hoje.year - 1, 1, 1), _menos_um_ano(hoje))
     return anterior, atual
 
 
 def _escolher_periodos():
-    """Barra lateral do período: hoje (automático) ou um intervalo com comparação automática."""
-    st.header("Período")
-    modo = st.radio("Data de corte", ["Hoje (automático)", "Período personalizado"], key="inc_modo",
-                    help="No automático, compara 1º/jan até hoje com o mesmo intervalo do ano "
-                         "anterior. Recalcula sozinho a cada dia.")
-    if modo.startswith("Hoje"):
-        return _periodos_ate_hoje()
+    """Barra lateral do período. Devolve dois pares (anterior, atual):
 
+    - comp: janela de comparação dos totais/tabelas (no automático, os últimos 365 dias; no
+      personalizado, o intervalo escolhido × o mesmo intervalo do ano anterior);
+    - graf: janela dos gráficos de sazonalidade (no automático, por ano-calendário; no
+      personalizado, igual ao comp).
+
+    Retorno achatado: comp_anterior, comp_atual, graf_anterior, graf_atual.
+    """
+    st.header("Período")
+    modo = st.radio("Comparação", ["Últimos 365 dias (automático)", "Período personalizado"],
+                    key="inc_modo",
+                    help="No automático, compara os últimos 365 dias com o mesmo período do ano "
+                         "anterior. Os gráficos de mês a mês ficam por ano-calendário. Recalcula "
+                         "sozinho a cada dia.")
     hoje = date.today()
+    if modo.startswith("Últimos"):
+        comp_ant, comp_atu = _janela_365(hoje)
+        graf_ant, graf_atu = _ano_calendario(hoje)
+        st.caption(f"Últimos 365 dias ({comp_atu[0]:%d/%m/%Y} – {comp_atu[1]:%d/%m/%Y}) × "
+                   f"mesmo período do ano anterior.")
+        return comp_ant, comp_atu, graf_ant, graf_atu
+
     intervalo = st.date_input("Período de análise", format="DD/MM/YYYY", max_value=hoje,
                               value=(date(hoje.year, 1, 1), hoje), key="inc_intervalo",
                               help="O sistema compara automaticamente com o mesmo intervalo do ano anterior.")
@@ -96,7 +124,7 @@ def _escolher_periodos():
     atual = (intervalo[0], intervalo[1])
     anterior = (_menos_um_ano(intervalo[0]), _menos_um_ano(intervalo[1]))
     st.caption(f"Comparando com {anterior[0]:%d/%m/%Y} – {anterior[1]:%d/%m/%Y}.")
-    return anterior, atual
+    return anterior, atual, anterior, atual
 
 
 # ─────────────────────────────── consultas (cache) ───────────────────────────
@@ -124,6 +152,11 @@ def _area_municipio(atual):
 @st.cache_data(ttl=3600, show_spinner="Consultando os atos declaratórios do CBMMS…")
 def _comparativo_atos(anterior, atual):
     return certificados.comparativo(anterior, atual)
+
+
+@st.cache_data(ttl=3600, show_spinner="Consultando os focos de calor do INPE…")
+def _focos_totais(anterior, atual):
+    return focos.totais(anterior, atual)
 
 
 # ─────────────────────────────── formatação ──────────────────────────────
@@ -173,7 +206,65 @@ def _cor_var_prevencao(texto) -> str:
     return ""
 
 
+def _legenda_periodo(anterior, atual, fonte: str) -> str:
+    """Legenda padrão do período comparado, reusada pelas seções de totais/tabelas."""
+    return (f"Período de {atual[0]:%d/%m/%Y} a {atual[1]:%d/%m/%Y}, comparado ao mesmo período do "
+            f"ano anterior ({anterior[0]:%d/%m/%Y} a {anterior[1]:%d/%m/%Y}). {fonte}")
+
+
+# Categorias de área protegida nas cicatrizes do IMASUL (valor cru -> nome exibido).
+AREAS_PROTEGIDAS = {"terra indigena": "Terras Indígenas", "UC": "Unidades de Conservação"}
+
+
+def _area_da_categoria(df: pd.DataFrame, categoria: str) -> float:
+    """A área (ha) de uma categoria no DataFrame de area_por_categoria; 0 se não houver."""
+    linha = df[df["categoria"] == categoria]
+    return float(linha["area"].iloc[0]) if not linha.empty else 0.0
+
+
 # ─────────────────────────────── seções ──────────────────────────────────
+
+# Ocorrências de incêndio em vegetação atendidas pelo CBMMS — números fixos do Boletim de Incêndios
+# CEMTEC 2025 (ano calendário). O CBMMS ainda não expõe esse dado em API (a DTEL só publica os
+# certificados florestais); trocar por um endpoint quando houver. São totais anuais, não a janela de
+# 365 dias usada nos focos.
+OCORRENCIAS_CBMMS_BOLETIM = {"2024": 5547, "2025": 4467}
+
+
+def _secao_focos(anterior, atual) -> None:
+    """Item 1 do boletim: focos de calor (todos os biomas) à esquerda; ocorrências do CBMMS à direita.
+
+    Mesma métrica do boletim (quantidade, ano atual × anterior), mas no estilo nativo do painel
+    (st.metric). Os focos vêm do INPE (satélite de referência AQUA_M-T) via IMASUL. A tabela de
+    ocorrências fica reservada até definirmos a fonte.
+    """
+    esquerda, direita = st.columns(2)
+    with esquerda:
+        st.subheader("Focos de calor (todos os biomas)")
+        try:
+            total_ant, total_atu = _focos_totais(anterior, atual)
+        except focos.ErroFocos as erro:
+            st.warning(f"Não foi possível consultar os focos de calor do INPE: {erro}")
+        else:
+            col_ant, col_atu = st.columns(2)
+            col_ant.metric("Ano anterior", _fmt(total_ant))
+            col_atu.metric("Ano atual", _fmt(total_atu),
+                           delta=_delta_pct(total_ant, total_atu), delta_color="inverse")
+            st.caption(_legenda_periodo(
+                anterior, atual,
+                "Total do estado, satélite de referência AQUA_M-T. Fonte dos dados: INPE."))
+    with direita:
+        st.subheader("Ocorrências atendidas pelo CBMMS")
+        val_ant = OCORRENCIAS_CBMMS_BOLETIM["2024"]
+        val_atu = OCORRENCIAS_CBMMS_BOLETIM["2025"]
+        col_ant, col_atu = st.columns(2)
+        col_ant.metric("2024", _fmt(val_ant))
+        col_atu.metric("2025", _fmt(val_atu),
+                       delta=_delta_pct(val_ant, val_atu), delta_color="inverse")
+        st.caption("Ocorrências de incêndio em vegetação atendidas pelo CBMMS, totais anuais "
+                   "(2024 × 2025). Números fixos do Boletim de Incêndios CEMTEC 2025 — o CBMMS ainda "
+                   "não publica esse dado em API. Fonte: Boletim CEMTEC / CBMMS.")
+
 
 def _secao_tabela(anterior, atual) -> bool:
     """Seção 1: a tabela comparativa de cicatrizes. Devolve False se faltou credencial/dado."""
@@ -185,21 +276,23 @@ def _secao_tabela(anterior, atual) -> bool:
                 "do servidor ou nos Secrets do Streamlit Cloud, e recarregue.")
         return False
 
-    ano_ant, ano_atu = anterior[0].year, atual[0].year
     st.subheader("Área queimada e eventos de fogo por bioma")
 
     area_ant, area_atu = tabela["area_anterior"].sum(), tabela["area_atual"].sum()
-    ev_ant, ev_atu = int(tabela["eventos_anterior"].sum()), int(tabela["eventos_atual"].sum())
+    # Eventos: total de caq distintos no estado (um evento que cruza bioma conta uma vez); recuo
+    # para a soma por bioma caso os attrs não venham.
+    ev_ant = int(tabela.attrs.get("eventos_distintos_anterior") or tabela["eventos_anterior"].sum())
+    ev_atu = int(tabela.attrs.get("eventos_distintos_atual") or tabela["eventos_atual"].sum())
     col_area, col_ev = st.columns(2)
-    col_area.metric(f"Área queimada em {ano_atu} (ha)", _fmt(area_atu),
+    col_area.metric("Área queimada no período (ha)", _fmt(area_atu),
                     delta=_delta_pct(area_ant, area_atu), delta_color="inverse",
-                    help=f"Contra {_fmt(area_ant)} ha no mesmo período de {ano_ant}.")
-    col_ev.metric(f"Eventos de fogo em {ano_atu}", _fmt(ev_atu),
+                    help=f"Contra {_fmt(area_ant)} ha no mesmo período do ano anterior.")
+    col_ev.metric("Eventos de fogo no período", _fmt(ev_atu),
                   delta=_delta_pct(ev_ant, ev_atu), delta_color="inverse",
-                  help=f"Contra {_fmt(ev_ant)} no mesmo período de {ano_ant}.")
+                  help=f"Contra {_fmt(ev_ant)} no mesmo período do ano anterior.")
 
-    col_a_ant, col_a_atu, col_va = f"Área {ano_ant} (ha)", f"Área {ano_atu} (ha)", "Δ Área"
-    col_e_ant, col_e_atu, col_ve = f"Eventos {ano_ant}", f"Eventos {ano_atu}", "Δ Eventos"
+    col_a_ant, col_a_atu, col_va = "Área anterior (ha)", "Área atual (ha)", "Δ Área"
+    col_e_ant, col_e_atu, col_ve = "Eventos anterior", "Eventos atual", "Δ Eventos"
     detalhe = pd.DataFrame({
         "Bioma": list(tabela.index),
         col_a_ant: [_fmt(tabela.loc[b, "area_anterior"]) for b in tabela.index],
@@ -211,11 +304,55 @@ def _secao_tabela(anterior, atual) -> bool:
     })
     st.dataframe(detalhe.style.map(_cor_var, subset=[col_va, col_ve]),
                  hide_index=True, width="stretch")
-    st.caption(
-        f"Período de {atual[0]:%d/%m/%Y} a {atual[1]:%d/%m/%Y}, comparado ao mesmo período do "
-        f"ano anterior ({anterior[0]:%d/%m/%Y} a {anterior[1]:%d/%m/%Y}). "
-        "Fonte dos dados: IMASUL/UNIGEO.")
+    st.caption(_legenda_periodo(
+        anterior, atual,
+        "O total de eventos é a contagem de eventos de fogo (CAQ) distintos no estado; como um mesmo "
+        "evento pode cruzar dois biomas, a soma dos biomas pode ser maior que o total. "
+        "Fonte dos dados: IMASUL/UNIGEO."))
     return True
+
+
+def _secao_areas_protegidas(anterior, atual) -> None:
+    """Seção: área queimada em áreas protegidas (Terras Indígenas e Unidades de Conservação).
+
+    Reproduz, com a nossa conexão, as páginas de áreas protegidas do boletim. A classificação vem do
+    campo `categoria` das cicatrizes do IMASUL (fonte diferente do LASA usado no boletim anual, então
+    os números divergem). Aumentar a área queimada é ruim (vermelho), como nas cicatrizes.
+    """
+    st.subheader("Áreas protegidas — área queimada")
+    try:
+        cat_ant = _area_categoria(anterior)
+        cat_atu = _area_categoria(atual)
+    except cicatrizes.ErroCicatrizes as erro:
+        st.warning(f"Não foi possível carregar as áreas protegidas: {erro}")
+        return
+
+    linhas = []
+    total_ant = total_atu = 0.0
+    for bruto, nome in AREAS_PROTEGIDAS.items():
+        a, b = _area_da_categoria(cat_ant, bruto), _area_da_categoria(cat_atu, bruto)
+        total_ant += a
+        total_atu += b
+        linhas.append((nome, a, b))
+
+    st.metric("Área queimada em áreas protegidas (ha)", _fmt(total_atu),
+              delta=_delta_pct(total_ant, total_atu), delta_color="inverse",
+              help="Terras Indígenas + Unidades de Conservação. "
+                   f"Contra {_fmt(total_ant)} ha no mesmo período do ano anterior.")
+
+    col_ant, col_atu, col_var = "Área anterior (ha)", "Área atual (ha)", "Δ"
+    detalhe = pd.DataFrame({
+        "Área protegida": [nome for nome, _, _ in linhas],
+        col_ant: [_fmt(a) for _, a, _ in linhas],
+        col_atu: [_fmt(b) for _, _, b in linhas],
+        col_var: [_rotulo_var(cicatrizes.variacao_pct(a, b)) for _, a, b in linhas],
+    })
+    st.dataframe(detalhe.style.map(_cor_var, subset=[col_var]), hide_index=True, width="stretch")
+    st.caption(_legenda_periodo(
+        anterior, atual,
+        "Área queimada classificada como Terra Indígena ou Unidade de Conservação nas cicatrizes do "
+        "IMASUL. O boletim anual usa o LASA (e separa a Rede Amolar), então os valores diferem. "
+        "Fonte dos dados: IMASUL/UNIGEO."))
 
 
 def _secao_atos(anterior, atual) -> None:
@@ -233,17 +370,16 @@ def _secao_atos(anterior, atual) -> None:
                 "e recarregue.")
         return
 
-    ano_ant, ano_atu = anterior[0].year, atual[0].year
     # Total distinto de certificados (não dupla-conta multi-bioma); recuo para a soma por bioma.
     total_ant = int(tabela.attrs.get("total_anterior") or tabela["atos_anterior"].sum())
     total_atu = int(tabela.attrs.get("total_atual") or tabela["atos_atual"].sum())
-    st.metric(f"Atos declaratórios em {ano_atu}", _fmt(total_atu),
+    st.metric("Certificados no período", _fmt(total_atu),
               delta=_delta_pct(total_ant, total_atu),
-              help=f"Contra {_fmt(total_ant)} no mesmo período de {ano_ant}. "
+              help=f"Contra {_fmt(total_ant)} no mesmo período do ano anterior. "
                    "Mais atos indica mais imóveis em conformidade com a prevenção. "
                    "Total de certificados distintos; a soma por bioma pode ser maior.")
 
-    col_ant, col_atu, col_var = f"Atos {ano_ant}", f"Atos {ano_atu}", "Δ"
+    col_ant, col_atu, col_var = "Certificados anterior", "Certificados atual", "Δ"
     detalhe = pd.DataFrame({
         "Bioma": list(tabela.index),
         col_ant: [_fmt(tabela.loc[b, "atos_anterior"]) for b in tabela.index],
@@ -252,11 +388,12 @@ def _secao_atos(anterior, atual) -> None:
     })
     st.dataframe(detalhe.style.map(_cor_var_prevencao, subset=[col_var]),
                  hide_index=True, width="stretch")
-    st.caption(
-        f"Período de {atual[0]:%d/%m/%Y} a {atual[1]:%d/%m/%Y}, comparado ao mesmo período do ano "
-        f"anterior ({anterior[0]:%d/%m/%Y} a {anterior[1]:%d/%m/%Y}). Certificados florestais "
-        "(atos declaratórios de conformidade, NT-45/CBMMS/2021) nas situações emitido e vencido; um "
-        "certificado com mais de um bioma conta em cada um. Fonte dos dados: CBMMS.")
+    st.caption(_legenda_periodo(
+        anterior, atual,
+        "Contagem de **certificados** florestais (atos declaratórios de conformidade, "
+        "NT-45/CBMMS/2021) nas situações emitido e vencido; um certificado com mais de um bioma "
+        "conta em cada um. Difere da contagem de **propriedades** do boletim anual do CEMTEC, e a "
+        "série da API começa em 2025. Fonte dos dados: CBMMS."))
 
 
 def _grafico_mensal(dados: pd.DataFrame) -> alt.Chart:
@@ -294,12 +431,17 @@ def _grafico_ranking(dados: pd.DataFrame, campo: str, titulo_eixo: str) -> alt.C
     ).properties(height=max(200, len(dados) * 30)))
 
 
-def _secao_graficos(anterior, atual) -> None:
-    """Seção 2: gráficos de área queimada (por mês, acumulada, uso do solo e município)."""
+def _secao_graficos(graf_anterior, graf_atual, comp_atual) -> None:
+    """Seção 2: gráficos de área queimada.
+
+    Os gráficos de sazonalidade (mês a mês e acumulada) usam a janela por ano-calendário
+    (graf_*, Jan→Dez), para o eixo dos meses fazer sentido. Os rankings (uso do solo e município)
+    usam a janela de comparação (comp_atual, os últimos 365 dias) — a mesma dos totais da página.
+    """
     try:
-        mensal = _area_mensal(anterior, atual)
-        categoria = _area_categoria(atual)
-        municipio = _area_municipio(atual)
+        mensal = _area_mensal(graf_anterior, graf_atual)
+        categoria = _area_categoria(comp_atual)
+        municipio = _area_municipio(comp_atual)
     except cicatrizes.ErroCicatrizes as erro:
         st.warning(f"Não foi possível carregar os gráficos: {erro}")
         return
@@ -309,12 +451,13 @@ def _secao_graficos(anterior, atual) -> None:
         st.info("Sem dados no período.")
     else:
         st.altair_chart(_grafico_mensal(mensal), width="stretch")
-        st.caption("Barras lado a lado: o ano atual contra o mesmo mês do ano anterior. "
-                   "O pico costuma vir na seca (ago–out).")
+        st.caption("Barras lado a lado: o ano atual contra o mesmo mês do ano anterior (por "
+                   "ano-calendário). O pico costuma vir na seca (ago–out). Fonte dos dados: IMASUL/UNIGEO.")
 
         st.subheader("Área acumulada no ano")
         st.altair_chart(_grafico_acumulado(mensal), width="stretch")
-        st.caption("Soma corrida mês a mês: mostra se o ano está acima ou abaixo do anterior.")
+        st.caption("Soma corrida mês a mês (por ano-calendário): mostra se o ano está acima ou "
+                   "abaixo do anterior. Fonte dos dados: IMASUL/UNIGEO.")
 
     esquerda, direita = st.columns(2)
     with esquerda:
@@ -329,7 +472,8 @@ def _secao_graficos(anterior, atual) -> None:
             st.info("Sem dados no período.")
         else:
             st.altair_chart(_grafico_ranking(municipio, "municipio", "Município"), width="stretch")
-    st.caption("Uso do solo e municípios: área queimada no período atual. Fonte: IMASUL/UNIGEO.")
+    st.caption("Uso do solo e municípios: área queimada na janela de comparação (últimos 365 dias "
+               "no modo automático). Fonte: IMASUL/UNIGEO.")
 
 
 @st.cache_data(ttl=3600, show_spinner="Carregando o mapa das cicatrizes…")
@@ -515,19 +659,25 @@ def pagina_incendios() -> None:
     st.title("Informativo de Incêndios — MS")
 
     with st.sidebar:
-        anterior, atual = _escolher_periodos()
+        comp_ant, comp_atu, graf_ant, graf_atu = _escolher_periodos()
 
-    if not _secao_tabela(anterior, atual):
+    _secao_focos(comp_ant, comp_atu)
+
+    st.divider()
+    if not _secao_tabela(comp_ant, comp_atu):
         return
 
     st.divider()
-    _secao_atos(anterior, atual)
+    _secao_areas_protegidas(comp_ant, comp_atu)
 
     st.divider()
-    _secao_graficos(anterior, atual)
+    _secao_atos(comp_ant, comp_atu)
 
     st.divider()
-    _secao_mapa(atual)
+    _secao_graficos(graf_ant, graf_atu, comp_atu)
+
+    st.divider()
+    _secao_mapa(comp_atu)
 
     st.divider()
     _secao_chuva()
