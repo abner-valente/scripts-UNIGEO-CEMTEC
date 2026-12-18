@@ -1659,7 +1659,7 @@ def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: da
         st.markdown(f"**{mapa.nome}**")
     if mapa.risco:
         return painel_do_risco_previsto(mapa, modelo, rodada, dia, hoje, rotulos, horaria_grade, pontos_grade,
-                                        diaria_estacoes, estacoes)
+                                        diaria_estacoes, estacoes, ao_lado)
     base = base_cartografica(previsao.UF)
     valores = previsao.valores_do_dia(diaria_grade, mapa, dia, hoje)
     grade = previsao.superficie(valores, pontos_grade, base.lon_grade, base.lat_grade)
@@ -1702,7 +1702,9 @@ def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: da
 def painel_do_risco_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: datetime, dia: date,
                              hoje: date, rotulos: bool, horaria_grade: pd.DataFrame,
                              pontos_grade: pd.DataFrame, diaria_estacoes: pd.DataFrame,
-                             estacoes: pd.DataFrame) -> DeltaGenerator | None:
+                             estacoes: pd.DataFrame, ao_lado: PainelDaPrevisao | None = None) -> DeltaGenerator | None:
+    # Com `ao_lado`, como no painel_do_mapa_previsto
+    texto, caixa = (st, None) if ao_lado is None else (ao_lado.info, ao_lado.caixa)
     base = base_cartografica(previsao.UF)
     calculado = risco_na_grade_prevista(modelo, rodada, dia, _horaria=horaria_grade, _pontos=pontos_grade)
     if calculado is None:
@@ -1718,11 +1720,11 @@ def painel_do_risco_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: d
     if mapa.risco == "nivel":
         png = mapa_de_risco_previsto(("dias", modelo, rodada, dia), mapa.nome, rotulos, _grade=nivel,
                                      _estacoes=pontos)
-        st.image(png, width="stretch")
+        imagem_na_caixa(png, caixa)
         partes = [f"{config.ROTULOS_RISCO[classe].replace('Risco ', '').capitalize()} em "
                   f"{(no_estado == classe).mean():.0%}" for classe in range(len(config.CORES_RISCO) - 1, -1, -1)
                   if (no_estado == classe).any()]
-        st.caption(f"{' · '.join(partes)} do estado · {mapa.regra}.")
+        texto.caption(f"{' · '.join(partes)} do estado · {mapa.regra}.")
         espec = mapas.EspecClasses(boletim.titulo(mapa.titulo, previsao.UF), subtitulo, "", config.CORES_RISCO,
                                    config.ROTULOS_RISCO, credito=previsao.CREDITO)
         desenhar = lambda: mapas.mapa_classes_interpolado(nivel, gdf, mapa.nome, espec, base)  # noqa: E731
@@ -1731,17 +1733,17 @@ def painel_do_risco_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: d
         escala = tuple(float(valor) for valor in niveis) if np.ndim(niveis) else None
         png = mapa_previsto(("dias", modelo, rodada, dia, hoje), mapa.nome, mapa.paleta, mapa.unidade,
                             mapa.decimais, False, rotulos, escala, _grade=horas_alto, _estacoes=pontos)
-        st.image(png, width="stretch")
+        imagem_na_caixa(png, caixa)
         if escala is not None:
-            st.image(barra_de_escala(mapa.paleta, escala, "horas"), width="stretch")
-        st.caption(f"0 a {int(no_estado.max())} h · {mapa.regra}.")
+            regua_do_boletim(barra_de_escala(mapa.paleta, escala, "horas"), caixa)
+        texto.caption(f"0 a {int(no_estado.max())} h · {mapa.regra}.")
         espec = mapas.EspecMapa("", mapa.nome, boletim.titulo(mapa.titulo, previsao.UF), subtitulo, "",
                                 mapa.paleta, "Horas em risco alto", "5 MAIORES EXPOSIÇÕES", decimais=0,
                                 credito=previsao.CREDITO)
         desenhar = lambda: mapas.mapa_de_grade(horas_alto, gdf, espec, base, niveis=niveis)  # noqa: E731
 
     arquivo = mapa.titulo.replace(" — ", " ")   # sem o travessão no nome do arquivo
-    menu = menu_de_baixar(f"previsto_{mapa.nome}")
+    menu = menu_de_baixar(f"previsto_{mapa.nome}", None if ao_lado is None else ao_lado.info)
     with menu:
         botao_do_png(png, f"baixar_previsto_{mapa.nome}", f"Mapa_{arquivo.replace(' ', '_')}_{carimbo}.png")
         botao_do_boletim(f"previsto_{mapa.nome}",
@@ -3818,6 +3820,19 @@ def numeros_do_risco(niveis: pd.Series) -> list[tuple[str, str, str]]:
             for nivel, (rotulo, cor) in reversed(list(enumerate(zip(config.ROTULOS_RISCO, config.CORES_RISCO))))]
 
 
+def numeros_das_horas_em_risco(horas: pd.Series) -> list[tuple[str, str, str]]:
+    # Os cartões do mapa das horas em risco alto, como os da chuva: a estação com mais horas e quantas
+    # passam ao menos uma hora no risco alto
+    horas = pd.to_numeric(horas, errors="coerce").dropna()
+    if horas.empty:
+        return []
+    mais = int(horas.max())
+    return [("Mais horas em risco alto", f"{inteiro_br(mais)} <small>h</small>",
+             str(horas.idxmax()) if mais else "em nenhuma estação"),
+            ("Estações em risco alto", inteiro_br(int((horas >= 1).sum())),
+             f"de {inteiro_br(len(horas))}, com 1 h ou mais")]
+
+
 def pagina_risco() -> None:
     # Desde 18/12/2026, com o mapa à esquerda e o painel à direita (mapa_e_painel), como a Chuva: à
     # esquerda, os controles, a linha do tempo e o mapa; no painel, o cartão no lugar do título, as
@@ -4996,11 +5011,14 @@ def quadro_previsto(ao_lado: PainelDaPrevisao, prevista: Prevista, mapa: previsa
                     estacoes: pd.DataFrame, metodo: chuva_calc.Metodo) -> None:
     # O cartão e os números do painel: o mapa, o instante e a rodada, e a previsão do modelo no ponto
     # de cada estação, a mesma que o mapa escreve sobre elas: a maior, a menor e a média, ou, na
-    # chuva, a maior e quantas estações passam de 1 mm, como na Chuva do observado
-    detalhe = f"Rodada de {prevista.rodada:%d/%m %H} UTC"
+    # chuva, a maior e quantas estações passam de 1 mm, como na Chuva do observado; no risco,
+    # quantas estações em cada nível, como no Risco de Fogo do observado, ou, nas horas em risco
+    # alto, a que tem mais e quantas passam de uma hora
+    detalhe = f"Rodada de {prevista.rodada:%d/%m %H} UTC" + (" · regra 30-30-30" if mapa.risco else "")
     if modo == variaveis.DIA:
         dia, hoje = escolha
         estado = (f"De hoje até {previsao.nome_do_dia(dia)}" if mapa.acumulado
+                  else f"Pior nível do dia · {previsao.nome_do_dia(dia)}" if mapa.risco == "nivel"
                   else f"No dia · {previsao.nome_do_dia(dia)}")
         detalhe += f" · método {metodo.nome}" if metodo.em_utc else ""
         tabela = previsao.nas_estacoes(dias_das_estacoes(prevista, metodo), estacoes, mapa, dia, hoje)
@@ -5010,12 +5028,18 @@ def quadro_previsto(ao_lado: PainelDaPrevisao, prevista: Prevista, mapa: previsa
         tabela = previsao.nas_estacoes_na_hora(prevista.horaria_estacoes, estacoes, mapa, hora)
     ao_lado.cartao.html(cartao_do_painel(f"Previsão · {openmeteo.NOMES[prevista.modelo]}", mapa.nome, estado, False,
                                          detalhe))
-    if mapa.risco:
-        return
     valores = tabela.set_index("Estação")[mapa.nome]
-    numeros = numeros_da_chuva(valores) if mapa.grandeza == "Chuva" else numeros_da_variavel(mapa, valores)
+    titulo = "Previsto nas estações"
+    if mapa.risco == "horas":
+        numeros = numeros_das_horas_em_risco(valores)
+    elif mapa.risco:
+        numeros, titulo = numeros_do_risco(valores), "Previsto nas estações, por nível"
+    elif mapa.grandeza == "Chuva":
+        numeros = numeros_da_chuva(valores)
+    else:
+        numeros = numeros_da_variavel(mapa, valores)
     if numeros:
-        ao_lado.numeros.html(numeros_do_painel(numeros, "Previsto nas estações", colunas=len(numeros)))
+        ao_lado.numeros.html(numeros_do_painel(numeros, titulo, colunas=len(numeros)))
 
 
 def mapa_previsto_escolhido(pagina: str, prevista: Prevista, mapa: previsao.MapaPrevisto, modo: str, vista: str,
@@ -5351,9 +5375,9 @@ def chuva_prevista_na_estacao(estacoes: pd.DataFrame, metodo: chuva_calc.Metodo 
 
 
 def risco_previsto_na_estacao(estacoes: pd.DataFrame) -> None:
-    st.header("Risco previsto na estação")
-    estacao_tela, modelos_tela = st.columns([3, 2])
-    nome, modelos = escolha_da_estacao(estacoes, estacao_tela, modelos_tela)
+    # Desde 18/12/2026 no painel ao lado do mapa, com as escolhas uma embaixo da outra
+    st.subheader("Risco previsto na estação")
+    nome, modelos = escolha_da_estacao(estacoes, st, st)
     dados = previsao_da_estacao(estacoes, nome, modelos)
     if dados is None:
         return
@@ -5364,9 +5388,8 @@ def risco_previsto_na_estacao(estacoes: pd.DataFrame) -> None:
         st.warning(f"Nenhum modelo trouxe as três variáveis da regra para {nome}.")
         return
     st.altair_chart(calendario_do_risco_previsto(dias), width="stretch")
-    st.caption("O pior nível de cada dia pela regra 30-30-30 (temperatura ≥ 30 °C, umidade ≤ 30 %, rajada ≥ 30 "
-               "km/h), aplicada a cada hora prevista, como no produto. O modelo dá o valor da hora cheia, e a estação "
-               "mede a máxima e a mínima dentro da hora: o risco previsto tende a sair um pouco abaixo do medido. No "
+    # A conta da regra e a diferença para o medido estão no "Sobre", logo abaixo
+    st.caption("O pior nível de cada dia pela regra 30-30-30, aplicada a cada hora prevista, como no produto. No "
                "balão, as horas em risco alto.")
 
 
@@ -5452,35 +5475,55 @@ def corpo_da_chuva_prevista(lado: DeltaGenerator, painel: DeltaGenerator) -> Non
 
 
 # ----- RISCO DE FOGO ---------------------------------------------------------------------------
+SOBRE_O_RISCO_PREVISTO = (
+    f"Conta quantas das três condições valem **em cada hora prevista**: temperatura ≥ "
+    f"{config.LIMIAR_TEMP_MAX:g} °C, umidade ≤ {config.LIMIAR_UMIDADE_MIN:g} % e rajada ≥ "
+    f"{config.LIMIAR_RAJADA:g} km/h, como no observado. O modelo dá o valor da hora cheia, e a estação "
+    "mede a máxima e a mínima dentro da hora: o risco previsto tende a sair um pouco abaixo do medido.")
+
+
 def pagina_risco_previsto() -> None:
-    st.title("Risco de fogo previsto")
-    aviso = st.container()
+    # Desde 18/12/2026, com o mapa à esquerda e o painel à direita (mapa_e_painel), como a Chuva da
+    # previsão: à esquerda, os controles, o dia ou a hora e o mapa; no painel, o cartão no lugar do
+    # título, as estações em cada nível (ou, nas horas em risco alto, a que tem mais e quantas passam
+    # de uma hora), a legenda e o "Baixar" do mapa, os três modelos no ponto clicado, o calendário da
+    # estação e a regra, em "Sobre o risco de fogo previsto"
+    lado, painel = mapa_e_painel("risco_previsto")
+    with lado:
+        corpo_do_risco_previsto(lado, painel)
+
+
+def corpo_do_risco_previsto(lado: DeltaGenerator, painel: DeltaGenerator) -> None:
+    filtros = filtros_do_mapa(lado, "risco_previsto")
+    cartao, aviso, numeros, info, embaixo = (painel.empty(), *(painel.container() for _ in range(4)))
+    cartao.html(cartao_do_painel("Previsão · modelos", "Risco de fogo previsto", "Regra 30-30-30, hora a hora",
+                                 False))
+    with painel.expander("Sobre o risco de fogo previsto", icon=":material/info:",
+                         key="expansor_sobre_o_risco_previsto"):
+        st.caption(SOBRE_O_RISCO_PREVISTO)
     sem_token()
     modelo, estacoes, imovel = barra_da_previsao(aviso)
-    st.markdown(ESTILO_BALAO, unsafe_allow_html=True)
-    st.caption(f"Conta quantas das três condições valem **em cada hora prevista**: temperatura ≥ "
-               f"{config.LIMIAR_TEMP_MAX:g} °C, umidade ≤ {config.LIMIAR_UMIDADE_MIN:g} % e rajada ≥ "
-               f"{config.LIMIAR_RAJADA:g} km/h, como no observado. O modelo dá o valor da hora cheia, e a estação "
-               "mede a máxima e a mínima dentro da hora: o risco previsto tende a sair um pouco abaixo do medido.")
-    agregacao, opcao_tela, vista_tela = st.columns([1.4, 1.6, 1])
-    rotulo_modo = agregacao.segmented_control("Agregação", list(MODOS_PREVISTOS), default=POR_DIA,
-                                              key="modo_risco_previsto") or POR_DIA
+    st.html(ESTILO_BALAO)   # só estilo: o Streamlit não reserva espaço para ele
+    rotulo_modo = filtros.segmented_control("Agregação", list(MODOS_PREVISTOS), default=POR_DIA,
+                                            key="modo_risco_previsto", width="content") or POR_DIA
     modo = MODOS_PREVISTOS[rotulo_modo]
     if modo == variaveis.DIA:
-        do_dia = opcao_tela.segmented_control(
+        do_dia = filtros.segmented_control(
             "Mapa do dia", MAPAS_DO_PERIODO_NO_RISCO, default=MAPAS_DO_PERIODO_NO_RISCO[0],
-            key="mapa_do_dia_risco_previsto",
+            key="mapa_do_dia_risco_previsto", width="content",
             help="O pior nível que cada lugar alcança no dia, ou em quantas horas dele as três condições valem "
                  "juntas.") or MAPAS_DO_PERIODO_NO_RISCO[0]
         mapa = previsao.MAPAS[RISCO_DO_DIA[do_dia]]
     else:
         mapa = previsao.MAPAS_DA_HORA["Risco de fogo"]
-    vista = vista_tela.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0],
-                                         key="vista_risco_previsto") or VISTAS_DO_MAPA[0]
+    vista = filtros.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0], key="vista_risco_previsto",
+                                      width="content") or VISTAS_DO_MAPA[0]
     prevista = previsao_do_modelo(modelo, estacoes, aviso)
-    mapa_previsto_escolhido(f"risco_{modo}", prevista, mapa, modo, vista, estacoes, imovel)
-    st.divider()
-    risco_previsto_na_estacao(estacoes)
+    mapa_previsto_escolhido(f"risco_{modo}", prevista, mapa, modo, vista, estacoes, imovel,
+                            ao_lado=PainelDaPrevisao("risco_previsto", filtros, cartao, numeros, info))
+    with embaixo:
+        st.divider()
+        risco_previsto_na_estacao(estacoes)
 
 
 # ----- SEMANAS ---------------------------------------------------------------------------------
