@@ -9,8 +9,9 @@
   quarto da hora em que caíram (os pontos que o coletor guarda para sempre), com um play que anda
   de hora em hora ou de 10 em 10 minutos, e os flashes do
   período por km², nas células de 0,1° que o coletor conta, ou por município (desde 10/12/2026),
-  contados um a um pelos pontos, com o ranking. O dia que falta pode ser pedido dali: o coletor o
-  busca no bucket da NOAA.
+  contados um a um pelos pontos, com o ranking e, do município clicado (desde 18/12/2026), os
+  flashes hora a hora e as horas de pico. O dia que falta pode ser pedido dali: o coletor o busca
+  no bucket da NOAA.
 
 O GLM é um sensor óptico em órbita: vê os raios dentro da nuvem e os que chegam ao solo, sem
 separar uns dos outros, com ~8 a 10 km de resolução, e não pega todos. O flash marca onde houve
@@ -593,10 +594,16 @@ def _sem_acento(nome: str) -> str:
 
 
 def por_municipio(longitude, latitude, nomes, geometrias, areas) -> pd.DataFrame:
-    # Os flashes de cada município, do que teve mais ao que teve menos (no empate, pelo nome), com a
-    # posição (o empate divide a posição), a área e os flashes por km². O sem flash fica, com zero
-    indice = municipio_de_cada_flash(longitude, latitude, geometrias)
-    tabela = pd.DataFrame({"Município": list(nomes), "Flashes": np.bincount(indice, minlength=len(geometrias)),
+    return tabela_por_municipio(municipio_de_cada_flash(longitude, latitude, geometrias), nomes, areas)
+
+
+def tabela_por_municipio(indice, nomes, areas) -> pd.DataFrame:
+    # Os flashes de cada município (`indice`: o de cada flash, de municipio_de_cada_flash), do que teve
+    # mais ao que teve menos (no empate, pelo nome), com a posição (o empate divide a posição), a área e
+    # os flashes por km². O sem flash fica, com zero
+    nomes = list(nomes)
+    tabela = pd.DataFrame({"Município": nomes, "Flashes": np.bincount(np.asarray(indice, dtype=np.int64),
+                                                                      minlength=len(nomes)),
                            "Área (km²)": np.asarray(areas, dtype=float)})
     tabela["Flashes/km²"] = tabela["Flashes"] / tabela["Área (km²)"]
     tabela["Posição"] = tabela["Flashes"].rank(method="min", ascending=False).astype(int)
@@ -644,3 +651,48 @@ def ranking_do_boletim(tabela: pd.DataFrame, quantos: int = MUNICIPIOS_NO_BOLETI
     linhas = [f"{linha.Posição}. {linha.Município}: {inteiro(linha.Flashes)}"
               for linha in tabela[tabela["Flashes"] > 0].head(quantos).itertuples()]
     return "\n".join(["Mais flashes:", *linhas]) if linhas else ""
+
+
+# O município clicado no mapa navegável (pedido de 18/12/2026): os flashes dele hora a hora, num
+# histograma com uma barra de duas alças que escolhe as horas mostradas (como o "Horas de Gráfico" da
+# REDEMET), e as horas de pico do período inteiro. A hora é a da contagem do coletor: a hora_utc da
+# raios_glm_pontos é o fim dela, e o flash que começou pouco antes do primeiro arquivo fica nela
+HORAS_DE_PICO = 5
+
+
+def horas_por_municipio(indice, horas, nomes) -> pd.DataFrame:
+    # Os flashes de cada município (`indice`, de municipio_de_cada_flash) em cada hora (`horas`: a
+    # hora_utc de cada flash), só as horas que tiveram algum
+    nomes = np.asarray(list(nomes), dtype=object)
+    if len(indice) == 0:
+        return pd.DataFrame({"Município": pd.Series(dtype=object), "hora_utc": pd.Series(dtype="datetime64[ns, UTC]"),
+                             "Flashes": pd.Series(dtype=np.int64)})
+    contagem = (pd.DataFrame({"indice": np.asarray(indice, dtype=np.int64), "hora_utc": pd.to_datetime(horas, utc=True)})
+                .groupby(["indice", "hora_utc"], sort=True).size().reset_index(name="Flashes"))
+    return pd.DataFrame({"Município": nomes[contagem["indice"].to_numpy()], "hora_utc": contagem["hora_utc"],
+                         "Flashes": contagem["Flashes"].astype(np.int64)})
+
+
+def horas_do_municipio(por_hora: pd.DataFrame, municipio: str, inicio: datetime, fim: datetime, fuso) -> pd.DataFrame:
+    # Todas as horas de (início, fim] do município, as sem flash com zero: o começo e o fim de cada uma
+    # no horário do estado, sem o fuso, como nos outros gráficos (o navegador não o converte)
+    fins = pd.date_range(pd.Timestamp(inicio).tz_convert("UTC").ceil("h") + pd.Timedelta(hours=1),
+                         pd.Timestamp(fim).tz_convert("UTC").floor("h"), freq="h")
+    dele = por_hora.loc[por_hora["Município"] == municipio].set_index("hora_utc")["Flashes"]
+    locais = fins.tz_convert(fuso).tz_localize(None)
+    return pd.DataFrame({"inicio": locais - pd.Timedelta(hours=1), "fim": locais,
+                         "Flashes": dele.reindex(fins, fill_value=0).to_numpy(dtype=np.int64)})
+
+
+def picos(horas: pd.DataFrame, quantos: int = HORAS_DE_PICO) -> pd.DataFrame:
+    # As horas com mais flashes, da que teve mais para a que teve menos (no empate, a mais cedo), só as
+    # que tiveram algum, com a posição e a parte dos flashes do período que caiu nela
+    total = int(horas["Flashes"].sum())
+    pico = (horas[horas["Flashes"] > 0].sort_values(["Flashes", "inicio"], ascending=[False, True], kind="stable")
+            .head(quantos).reset_index(drop=True))
+    return pico.assign(Posição=np.arange(1, len(pico) + 1), parte=pico["Flashes"] / total if total else 0.0)
+
+
+def nome_da_hora(inicio: pd.Timestamp, fim: pd.Timestamp, com_ano: bool = False) -> str:
+    # "17/12 14:00 às 15:00": a hora inteira, no horário do estado
+    return f"{inicio:%d/%m}" + (f"/{inicio:%Y}" if com_ano else "") + f" {inicio:%H:%M} às {fim:%H:%M}"

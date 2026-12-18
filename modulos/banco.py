@@ -857,10 +857,14 @@ def ler_pontos_de_raios(conexao: psycopg.Connection, hora) -> pd.DataFrame:
 
 @_sem_deixar_transacao
 def ler_pontos_do_periodo(conexao: psycopg.Connection, inicio, fim) -> pd.DataFrame:
-    # Os flashes de dentro do estado das horas de (início, fim], só o lugar de cada um: a contagem por
-    # município do Período. Trinta dias de novembro de 2026 são ~2 milhões de linhas, lidas em ~1,5 s
-    tabela = _tabela(conexao, "SELECT longitude, latitude FROM raios_glm_pontos WHERE hora_utc > %s AND hora_utc <= %s",
+    # Os flashes de dentro do estado das horas de (início, fim]: a hora da contagem (o fim dela) e o lugar
+    # de cada um, para a contagem por município do Período e as horas do município clicado (desde
+    # 18/12/2026). A hora vem em segundos desde 1970, e não como data com fuso: são milhões de linhas.
+    # Trinta dias de novembro de 2026 são ~2 milhões, lidas em ~1,5 s
+    tabela = _tabela(conexao, "SELECT EXTRACT(EPOCH FROM hora_utc)::bigint AS hora_utc, longitude, latitude "
+                              "FROM raios_glm_pontos WHERE hora_utc > %s AND hora_utc <= %s",
                      (_em_utc(inicio), _em_utc(fim)))
+    tabela["hora_utc"] = pd.to_datetime(tabela["hora_utc"].astype("int64"), unit="s", utc=True)
     return _numeros(tabela, ["longitude", "latitude"])
 
 

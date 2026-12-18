@@ -398,9 +398,10 @@ def pontos_de_raios(hora: datetime) -> pd.DataFrame:
 
 
 def pontos_do_periodo(inicio: datetime, fim: datetime) -> pd.DataFrame:
-    # Os flashes de dentro do estado das horas de (início, fim], só a longitude e a latitude
+    # Os flashes de dentro do estado das horas de (início, fim]: a hora da contagem (o fim dela), a
+    # longitude e a latitude
     if not _do_banco():
-        return pd.DataFrame(columns=COLUNAS_RAIOS_RECENTES[1:])
+        return pd.DataFrame(columns=COLUNAS_RAIOS_RECENTES)
     with _conexao() as conexao:
         return banco.ler_pontos_do_periodo(conexao, inicio, fim)
 

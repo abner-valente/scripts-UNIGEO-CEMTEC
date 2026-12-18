@@ -190,6 +190,41 @@ def test_a_contagem_por_municipio_e_o_ranking():
     assert empate["Posição"].tolist() == [1, 1, 3]
 
 
+def test_os_flashes_de_cada_municipio_por_hora():
+    # Os quatro flashes de test_a_contagem_por_municipio_e_o_ranking, em três horas
+    indice = raios.municipio_de_cada_flash([-54.5, -53.5, -53.4, -53.3], [-20.5] * 4, geometrias())
+    horas = pd.to_datetime(["2026-12-17 15:00", "2026-12-17 15:00", "2026-12-17 15:00", "2026-12-17 18:00"], utc=True)
+    por_hora = raios.horas_por_municipio(indice, horas, NOMES)
+    assert por_hora.columns.tolist() == ["Município", "hora_utc", "Flashes"]
+    assert por_hora.values.tolist() == [["Água Clara", pd.Timestamp("2026-12-17 15:00", tz="UTC"), 1],
+                                        ["Amambai", pd.Timestamp("2026-12-17 15:00", tz="UTC"), 2],
+                                        ["Amambai", pd.Timestamp("2026-12-17 18:00", tz="UTC"), 1]]
+    vazio = raios.horas_por_municipio(np.array([], dtype=np.int64), pd.Series([], dtype="datetime64[ns, UTC]"), NOMES)
+    assert vazio.empty and vazio.columns.tolist() == ["Município", "hora_utc", "Flashes"]
+
+
+def test_as_horas_do_municipio_clicado_e_os_picos():
+    por_hora = pd.DataFrame({"Município": ["Amambai", "Amambai", "Amambai", "Água Clara"],
+                             "hora_utc": pd.to_datetime(["2026-12-17 15:00", "2026-12-17 17:00", "2026-12-17 18:00",
+                                                         "2026-12-17 16:00"], utc=True),
+                             "Flashes": [5, 9, 5, 7]})
+    # As horas de (14:00, 18:00] UTC, com zero na sem flash, no horário de MS (UTC-4)
+    horas = raios.horas_do_municipio(por_hora, "Amambai", datetime(2026, 12, 17, 14, tzinfo=timezone.utc),
+                                     datetime(2026, 12, 17, 18, tzinfo=timezone.utc), MS)
+    assert horas["inicio"].dt.strftime("%H:%M").tolist() == ["10:00", "11:00", "12:00", "13:00"]
+    assert horas["fim"].dt.strftime("%H:%M").tolist() == ["11:00", "12:00", "13:00", "14:00"]
+    assert horas["Flashes"].tolist() == [5, 0, 9, 5]
+    # A que teve mais primeiro; no empate, a mais cedo; a sem flash fica de fora
+    pico = raios.picos(horas)
+    assert pico["Flashes"].tolist() == [9, 5, 5] and pico["Posição"].tolist() == [1, 2, 3]
+    assert pico["inicio"].dt.strftime("%H:%M").tolist() == ["12:00", "10:00", "13:00"]
+    assert pico["parte"].round(3).tolist() == [0.474, 0.263, 0.263]
+    assert raios.picos(horas, quantos=1)["Flashes"].tolist() == [9]
+    assert raios.picos(horas.assign(Flashes=0)).empty
+    assert raios.nome_da_hora(pico["inicio"][0], pico["fim"][0]) == "17/12 12:00 às 13:00"
+    assert raios.nome_da_hora(pico["inicio"][0], pico["fim"][0], com_ano=True) == "17/12/2026 12:00 às 13:00"
+
+
 def test_a_area_e_o_lugar_do_numero_de_cada_municipio():
     # Um grau por um grau perto de 20° S tem ~11.6 mil km²
     assert raios.areas_km2([OESTE])[0] == pytest.approx(11_620, rel=0.01)

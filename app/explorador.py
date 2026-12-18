@@ -6238,13 +6238,15 @@ def municipios_dos_raios(uf: str) -> gpd.GeoDataFrame:
 
 
 @st.cache_data(ttl=300, show_spinner=False, max_entries=20)
-def carregar_raios_por_municipio(inicio: datetime, fim: datetime, uf: str) -> pd.DataFrame:
+def carregar_raios_por_municipio(inicio: datetime, fim: datetime, uf: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     # Os pontos do período (~2 milhões em 30 dias de novembro, ~1,5 s) e a conta de quantos caíram
-    # em cada município (~1,5 s): fica só a tabela dos municípios
+    # em cada município (~1,5 s): ficam só a tabela dos municípios e os flashes de cada um por hora,
+    # para o município clicado
     flashes = fonte.pontos_do_periodo(inicio, fim)
     municipios = municipios_dos_raios(uf)
-    return raios.por_municipio(flashes["longitude"], flashes["latitude"], municipios["Município"],
-                               municipios.geometry.to_numpy(), municipios["Área (km²)"])
+    indice = raios.municipio_de_cada_flash(flashes["longitude"], flashes["latitude"], municipios.geometry.to_numpy())
+    return (raios.tabela_por_municipio(indice, municipios["Município"], municipios["Área (km²)"]),
+            raios.horas_por_municipio(indice, flashes["hora_utc"], municipios["Município"]))
 
 
 def municipios_com_os_raios(uf: str, tabela: pd.DataFrame) -> gpd.GeoDataFrame:
@@ -6317,13 +6319,102 @@ def barras_dos_municipios(tabela: pd.DataFrame, quantos: int) -> alt.Chart:
     return (barras + numeros).properties(height=34 * len(dados) + 60)
 
 
+def municipio_clicado_nos_raios(evento, tabela: pd.DataFrame) -> str | None:
+    # O município marcado no mapa. O Streamlit guarda a marca de uma execução para a outra pela posição
+    # do município nos dados, e eles vão sempre na ordem dos contornos (mapa_navegavel_dos_municipios):
+    # trocar o período mantém o mesmo município. O clique fora dele desmarca
+    objetos = (evento.selection.get("objects", {}) if evento is not None else {}).get("municipios_dos_raios") or []
+    if not objetos:
+        return None
+    nome = (objetos[0].get("properties") or objetos[0]).get("titulo")
+    return nome if nome in set(tabela["Município"]) else None
+
+
+# As barras das horas do município clicado: as horas de pico do período num tom mais escuro, com a
+# posição em cima; um vão de 3 minutos de cada lado separa as barras
+COR_DAS_HORAS = raios.CORES_DENSIDADE[3]
+COR_DOS_PICOS = raios.CORES_DENSIDADE[7]
+VAO_DAS_BARRAS = pd.Timedelta(minutes=3)
+
+
+def _data_do_eixo(momento) -> alt.DateTime:
+    momento = pd.Timestamp(momento)
+    return alt.DateTime(year=momento.year, month=momento.month, date=momento.day, hours=momento.hour)
+
+
+def grafico_das_horas_do_municipio(horas: pd.DataFrame, pico: pd.DataFrame, de, ate) -> alt.LayerChart:
+    # O histograma das horas de `de` a `ate` (o começo da primeira e o da última), escolhidas na barra
+    mostradas = horas[(horas["inicio"] >= pd.Timestamp(de)) & (horas["inicio"] <= pd.Timestamp(ate))]
+    posicao = dict(zip(pico["inicio"], pico["Posição"]))
+    dados = pd.DataFrame({
+        "inicio": mostradas["inicio"] + VAO_DAS_BARRAS, "fim": mostradas["fim"] - VAO_DAS_BARRAS,
+        "meio": mostradas["inicio"] + pd.Timedelta(minutes=30), "Flashes": mostradas["Flashes"],
+        "hora": [raios.nome_da_hora(comeco, final) for comeco, final in zip(mostradas["inicio"], mostradas["fim"])],
+        "texto": mostradas["Flashes"].map(raios.inteiro),
+        "pico": [f"{posicao[comeco]}º" if comeco in posicao else "" for comeco in mostradas["inicio"]]})
+    base = grafico(dados)
+    eixo = alt.X("inicio:T", title=None,
+                 scale=alt.Scale(domain=[_data_do_eixo(de), _data_do_eixo(pd.Timestamp(ate) + pd.Timedelta(hours=1))]),
+                 axis=alt.Axis(grid=True, gridOpacity=0.25, labelAngle=0, labelFontSize=FONTE_DOS_EIXOS,
+                               labelExpr="[timeFormat(datum.value, '%H:%M'), timeFormat(datum.value, '%d/%m')]"))
+    # Com o x em intervalo (x e x2), o Vega-Lite faria uma barra deitada na altura do y: o y2 no zero a põe
+    # em pé
+    barras = base.mark_bar().encode(
+        x=eixo, x2="fim:T", y2=alt.datum(0),
+        y=alt.Y("Flashes:Q", title="Flashes por hora",
+                axis=alt.Axis(grid=True, gridOpacity=0.25, labelFontSize=FONTE_DOS_EIXOS, titleFontSize=13,
+                              format=",d", labelExpr="replace(datum.label, regexp(',', 'g'), '.')")),
+        color=alt.condition("datum.pico != ''", alt.value(COR_DOS_PICOS), alt.value(COR_DAS_HORAS)),
+        tooltip=[alt.Tooltip("hora:N", title="Hora"), alt.Tooltip("texto:N", title="Flashes"),
+                 alt.Tooltip("pico:N", title="Pico do período")])
+    posicoes = base.transform_filter("datum.pico != ''").mark_text(dy=-8, color="#d0d0d0",
+                                                                    fontSize=FONTE_DOS_ROTULOS).encode(
+        x=alt.X("meio:T"), y=alt.Y("Flashes:Q"), text=alt.Text("pico:N"))
+    return alt.layer(barras, posicoes).properties(height=260)
+
+
+@st.fragment
+def horas_do_municipio_nos_raios(municipio: str, linha: pd.Series, quantos: int, horas: pd.DataFrame,
+                                 quando: str) -> None:
+    # O município clicado (pedido de 18/12/2026): os números dele, os flashes hora a hora com uma barra de
+    # duas alças que escolhe as horas do gráfico (como o "Horas de Gráfico" da REDEMET) e as horas de pico
+    # do período inteiro. Num fragmento: mexer na barra refaz só este trecho, e não o mapa
+    st.subheader(municipio)
+    st.html(numeros_do_painel([
+        ("Flashes", inteiro_br(int(linha["Flashes"])), "no período, contados um a um"),
+        ("Posição", f"{int(linha['Posição'])}º de {quantos}", "no ranking dos municípios"),
+        ("Flashes/km²", f"{linha['Flashes/km²']:.2f}".replace(".", ","), "os flashes pela área do município")],
+        "No período"))
+    if not int(horas["Flashes"].sum()):
+        st.caption(f"Nenhum flash em {municipio} em {quando}.")
+        return
+    pico = raios.picos(horas)
+    de, ate = horas["inicio"].iloc[0].to_pydatetime(), horas["inicio"].iloc[-1].to_pydatetime()
+    if ate > de:
+        de, ate = st.slider("Horas do gráfico", min_value=de, max_value=ate, value=(de, ate), step=timedelta(hours=1),
+                            format="DD/MM HH:mm", key=f"horas_raios_{municipio}_{de:%Y%m%d%H}_{ate:%Y%m%d%H}",
+                            help="Arraste as duas alças para escolher a primeira e a última hora do gráfico. As horas "
+                                 "de pico, embaixo, são sempre as do período inteiro.")
+    st.altair_chart(grafico_das_horas_do_municipio(horas, pico, de, ate), width="stretch")
+    st.caption(f"Os flashes de {municipio} em cada hora, no horário de {config.UF}. As {len(pico)} horas com mais "
+               f"flashes no período, num tom mais escuro, levam a posição em cima.")
+    st.html(f'<div class="num-painel-titulo">As {len(pico)} horas de pico no período</div>')
+    st.dataframe(pd.DataFrame({"Posição": pico["Posição"].map(lambda posicao: f"{posicao}º"),
+                               "Hora": [raios.nome_da_hora(comeco, final, com_ano=True)
+                                        for comeco, final in zip(pico["inicio"], pico["fim"])],
+                               "Flashes": pico["Flashes"],
+                               "Do período": pico["parte"].map(lambda parte: f"{100 * parte:.1f}%".replace(".", ","))}),
+                 width="stretch", hide_index=True,
+                 column_config={"Flashes": st.column_config.NumberColumn(format="localized")})
+
+
 def raios_por_municipio(uf: str, inicio: datetime, fim: datetime, quando: str, sem_pontos: list[date],
                         navegavel: bool, lado: DeltaGenerator, painel: DeltaGenerator) -> None:
     # A quantidade de flashes por município no período (pedido de 10/12/2026): o mapa com o número em
     # cima de cada um, no navegável ou no PNG do boletim, à esquerda; o ranking, no painel à direita
     try:
         with lado, st.spinner("Contando os flashes de cada município"):
-            tabela = carregar_raios_por_municipio(inicio, fim, uf)
+            tabela, por_hora = carregar_raios_por_municipio(inicio, fim, uf)
     except fonte.ErroFonte as erro:
         painel.error(f"Não foi possível ler os pontos dos raios no banco ({erro}).")
         return
@@ -6332,26 +6423,40 @@ def raios_por_municipio(uf: str, inicio: datetime, fim: datetime, quando: str, s
     if sem_pontos:
         painel.info(f"A conta por município sai dos flashes um a um, e os de {_dias_br(sem_pontos)} não estão no "
                     "banco: esses dias ficam de fora. Buscados de novo na NOAA (o botão logo acima), eles entram.")
+    clicado = None
     if navegavel:
         # A tela cheia só com o mapa: o ranking, que também tem a dele, fica fora do bloco
         with lado.container(key="tela_cheia_raios_municipios"), st.container(key="caixa_do_mapa_raios_municipios"):
-            st.pydeck_chart(mapa_navegavel_dos_municipios(uf, tabela), key="mapa_raios_municipios", height="stretch")
+            evento = st.pydeck_chart(mapa_navegavel_dos_municipios(uf, tabela), key="mapa_raios_municipios",
+                                     height="stretch", on_select="rerun", selection_mode="single-object")
             escala_no_mapa("escala_raios_municipios",
                            camadas.legenda(raios.legenda_dos_municipios(tabela["Flashes"]), raios.UNIDADE_MUNICIPIO,
                                            sobre_o_mapa=True))
+        clicado = municipio_clicado_nos_raios(evento, tabela)
         texto = (f"{quando}: quantos flashes caíram em cada município de {uf}, contados um a um ({inteiro_br(total)} "
-                 "ao todo). **Passe o mouse** num município para ver a posição dele no ranking e os flashes por km².")
+                 "ao todo). **Passe o mouse** num município para ver a posição dele no ranking e os flashes por km², "
+                 "e **clique** para ver os flashes dele hora a hora.")
     else:
         with lado.container(key="caixa_do_mapa_raios_municipios"):
             st.image(mapa_de_municipios(tabela, quando, uf), width="stretch")
         texto = (f"{quando}: quantos flashes caíram em cada município de {uf}, contados um a um ({inteiro_br(total)} "
                  "ao todo), como no PNG do boletim.")
-    inicio_local, fim_local = (momento.astimezone(config.recorte_de(uf).fuso) for momento in (inicio, fim))
+    recorte = config.recorte_de(uf)
+    inicio_local, fim_local = (momento.astimezone(recorte.fuso) for momento in (inicio, fim))
     nome = f"raios_por_municipio_{uf}_{inicio_local:%Y%m%d_%H}h_a_{fim_local:%Y%m%d_%H}h"
     with painel:
         st.caption(texto)
         with menu_de_baixar("raios_municipios"):
             botao_do_boletim("raios_municipios", f"Mapa_{nome}.png", desenho_dos_municipios(tabela, quando, uf, rodape))
+        if clicado is not None:
+            linha = tabela.loc[tabela["Município"] == clicado].iloc[0]
+            horas_do_municipio_nos_raios(clicado, linha, len(tabela),
+                                         raios.horas_do_municipio(por_hora, clicado, inicio, fim, recorte.fuso), quando)
+        else:
+            st.html(dica_do_painel("Clique num município do mapa para ver os flashes dele hora a hora e as horas de "
+                                   "pico." if navegavel else
+                                   "No mapa Densidade (o navegável), um clique no município mostra aqui os flashes "
+                                   "dele hora a hora e as horas de pico."))
         st.subheader("Ranking dos municípios")
         if total:
             st.altair_chart(barras_dos_municipios(tabela, raios.MUNICIPIOS_NO_GRAFICO), width="stretch")
