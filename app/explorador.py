@@ -58,7 +58,8 @@ CONVERSOES = {"VEN_VEL": 3.6, "VEN_RAJ": 3.6}
 # Direção é ângulo: entre 350° e 10° o vento mal mudou, mas uma linha desceria o gráfico inteiro
 COLUNAS_CIRCULARES = {"VEN_DIR"}
 FAIXAS_VENTO = [(0, 10), (10, 20), (20, 30), (30, float("inf"))]
-ROSAS_MAXIMAS = 5  # rosas por linha: mais que isso e cada uma fica pequena demais para se ler
+ROSAS_MAXIMAS = 6  # as das primeiras estações escolhidas: mais que isso e o painel vira só rosas
+ROSAS_POR_LINHA = 2  # no painel ao lado do mapa: mais que isso e cada uma fica pequena demais para se ler
 CORES_VENTO = ["#c6dbef", "#6baed6", "#2171b5", "#08306b"]  # sequencial: claro = fraco, escuro = forte
 # Nomes curtos para o eixo dos mapas de calor da qualidade, onde os códigos da API não ajudam
 NOMES_CURTOS = {
@@ -2309,9 +2310,9 @@ def grafico_da_variavel_na_estacao(serie: pd.DataFrame, produto: variaveis.Produ
 def mapa_navegavel_da_variavel(produto: variaveis.Produto, modo: str, momento, rotulo: str,
                                leituras: pd.DataFrame, apoio: pd.DataFrame, estacoes: pd.DataFrame, fora: set[str],
                                escritos: bool, niveis, uf: str, intervalo: tuple,
-                               imovel: car.Imovel | None = None) -> None:
+                               imovel: car.Imovel | None = None, info: DeltaGenerator | None = None) -> None:
     # A vista navegável da página Mapas: a superfície da variável num mapa que se aproxima e se
-    # arrasta. O clique numa estação ou num ponto abre a série dele embaixo
+    # arrasta. O clique numa estação ou num ponto abre a série dele no painel ao lado (info)
     fatia, fatia_apoio = (retiradas.retirar(variaveis.recorte(dados, modo, momento), fora)
                           for dados in (leituras, apoio))
     valores = variaveis.por_estacao(produto, fatia)
@@ -2330,75 +2331,85 @@ def mapa_navegavel_da_variavel(produto: variaveis.Produto, modo: str, momento, r
         pontos = interativo.com_direcao(pontos, setas)
     rumos = pd.concat([setas, variaveis.direcoes(produto, fatia_apoio)]) if not setas.empty else None
     celulas = celulas_do_ponto(valores, valores_apoio, produto.nome, rotulo, uf, rumos)
-    evento = st.pydeck_chart(mapa_interativo(imagem, pontos, uf, escritos, celulas, imovel=imovel),
-                             on_select="rerun", selection_mode="single-object",
-                             key=chave_do_mapa("mapa_variavel_interativo", imovel=imovel), height=ALTURA_MAPA)
-    if niveis is not None:
-        barra_no_mapa("escala_mapa_variavel_interativo", produto.paleta, tuple(niveis), produto.unidade)
-    casas = produto.decimais
-    st.caption(f"{produto.nome}, {rotulo}: de {medidas.min():.{casas}f} a {medidas.max():.{casas}f} "
-               f"{produto.unidade} em {len(medidas)} estações · {produto.regra}. A superfície é a do mapa do "
-               "boletim (o IDW das estações, com as vizinhas na borda)"
-               + ("; a seta aponta para onde o vento vai" if not setas.empty else "")
-               + ". **Passe o mouse** em qualquer ponto para ler o valor interpolado, e **clique** para ver a "
-                 "série do ponto, ou a de uma estação."
-                 + nota_das_retiradas(fora))
-    carimbo = carimbo_do_momento(modo, momento, intervalo)
-    with menu_de_baixar(f"interativo_{produto.nome}"):
-        botoes_do_sig(f"interativo_{produto.nome}",
-                      boletim.nome_do_arquivo(produto.nome, uf, carimbo), valores, valores_apoio, produto.nome,
-                      produto.unidade, casas, uf, f"{momento:%d/%m/%Y %H:%M}" if modo == variaveis.HORA else rotulo)
+    with st.container(key="caixa_do_mapa_mapas"):
+        evento = st.pydeck_chart(mapa_interativo(imagem, pontos, uf, escritos, celulas, imovel=imovel),
+                                 on_select="rerun", selection_mode="single-object",
+                                 key=chave_do_mapa("mapa_variavel_interativo", imovel=imovel), height="stretch")
+        if niveis is not None:
+            barra_no_mapa("escala_mapa_variavel_interativo", produto.paleta, tuple(niveis), produto.unidade)
+    with info if info is not None else nullcontext():
+        casas = produto.decimais
+        st.caption(f"{produto.nome}, {rotulo}: de {medidas.min():.{casas}f} a {medidas.max():.{casas}f} "
+                   f"{produto.unidade} em {len(medidas)} estações · {produto.regra}. A superfície é a do mapa do "
+                   "boletim (o IDW das estações, com as vizinhas na borda)"
+                   + ("; a seta aponta para onde o vento vai" if not setas.empty else "")
+                   + ". **Passe o mouse** em qualquer ponto para ler o valor interpolado, e **clique** para ver a "
+                     "série do ponto, ou a de uma estação."
+                     + nota_das_retiradas(fora))
+        carimbo = carimbo_do_momento(modo, momento, intervalo)
+        with menu_de_baixar(f"interativo_{produto.nome}"):
+            botoes_do_sig(f"interativo_{produto.nome}",
+                          boletim.nome_do_arquivo(produto.nome, uf, carimbo), valores, valores_apoio, produto.nome,
+                          produto.unidade, casas, uf, f"{momento:%d/%m/%Y %H:%M}" if modo == variaveis.HORA else rotulo)
 
-    # No período inteiro, a série é a do dia: o produto do período é o diário somado no tempo
-    modo_serie = variaveis.DIA if modo == variaveis.PERIODO else modo
-    marca = None if momento is None else pd.Timestamp(momento).tz_localize(None)
-    # A série do ponto e a do imóvel são o IDW refeito a cada instante: sem as retiradas, como o mapa
-    do_mapa = retiradas.retirar(pd.concat([leituras, apoio], ignore_index=True), fora)
-    if imovel is not None:
-        paineis_dos_imoveis(imovel, celulas, uf, produto.nome, na_tabela(produto.decimais, produto.unidade),
-                            lambda escolhido: painel_do_imovel(produto, celulas, escolhido, do_mapa, uf, modo_serie,
-                                                               marca), "imovel_do_grafico_variavel")
-    objetos = evento.selection.get("objects", {}) if evento is not None else {}
-    if objetos.get("estacoes"):
-        st.session_state["escolha_mapa_interativo"] = ("estacao", objetos["estacoes"][0]["titulo"])
-    elif objetos.get("pontos"):
-        st.session_state["escolha_mapa_interativo"] = ("ponto", int(objetos["pontos"][0]["celula"]))
-    tipo, escolhida = st.session_state.get("escolha_mapa_interativo", (None, None))
-    if tipo == "ponto":
-        painel_do_ponto(produto, celulas, escolhida, do_mapa, uf, modo_serie, marca)
-    elif tipo == "estacao" and escolhida in set(estacoes["Estação"]):
-        serie = (interativo.serie_da_variavel(produto, leituras, escolhida, modo_serie)
-                 if modo_serie in produto.modos else pd.DataFrame())
-        st.subheader(escolhida)
-        if modo_serie not in produto.modos:
-            st.info(f"{produto.nome} só existe para o período inteiro: não há série dia a dia.")
-        elif serie.empty:
-            st.info(f"A estação não mediu {produto.nome.lower()} no período.")
-        else:
-            st.altair_chart(grafico_da_variavel_na_estacao(serie, produto, modo_serie == variaveis.DIA, marca),
-                            width="stretch")
-            st.caption(f"{produto.nome} na estação, " + ("dia a dia" if modo_serie == variaveis.DIA else "hora a hora")
-                       + " no período." + (" A linha azul é o instante do mapa." if marca is not None else "")
-                       + NAVEGAR_NO_GRAFICO)
+        # No período inteiro, a série é a do dia: o produto do período é o diário somado no tempo
+        modo_serie = variaveis.DIA if modo == variaveis.PERIODO else modo
+        marca = None if momento is None else pd.Timestamp(momento).tz_localize(None)
+        # A série do ponto e a do imóvel são o IDW refeito a cada instante: sem as retiradas, como o mapa
+        do_mapa = retiradas.retirar(pd.concat([leituras, apoio], ignore_index=True), fora)
+        if imovel is not None:
+            paineis_dos_imoveis(imovel, celulas, uf, produto.nome, na_tabela(produto.decimais, produto.unidade),
+                                lambda escolhido: painel_do_imovel(produto, celulas, escolhido, do_mapa, uf, modo_serie,
+                                                                   marca), "imovel_do_grafico_variavel")
+        objetos = evento.selection.get("objects", {}) if evento is not None else {}
+        if objetos.get("estacoes"):
+            st.session_state["escolha_mapa_interativo"] = ("estacao", objetos["estacoes"][0]["titulo"])
+        elif objetos.get("pontos"):
+            st.session_state["escolha_mapa_interativo"] = ("ponto", int(objetos["pontos"][0]["celula"]))
+        tipo, escolhida = st.session_state.get("escolha_mapa_interativo", (None, None))
+        if tipo is None and imovel is None:
+            st.html(dica_do_painel("Clique num ponto do mapa ou numa estação para ver a série dele aqui."))
+        if tipo == "ponto":
+            painel_do_ponto(produto, celulas, escolhida, do_mapa, uf, modo_serie, marca)
+        elif tipo == "estacao" and escolhida in set(estacoes["Estação"]):
+            serie = (interativo.serie_da_variavel(produto, leituras, escolhida, modo_serie)
+                     if modo_serie in produto.modos else pd.DataFrame())
+            st.subheader(escolhida)
+            if modo_serie not in produto.modos:
+                st.info(f"{produto.nome} só existe para o período inteiro: não há série dia a dia.")
+            elif serie.empty:
+                st.info(f"A estação não mediu {produto.nome.lower()} no período.")
+            else:
+                st.altair_chart(grafico_da_variavel_na_estacao(serie, produto, modo_serie == variaveis.DIA, marca),
+                                width="stretch")
+                st.caption(f"{produto.nome} na estação, "
+                           + ("dia a dia" if modo_serie == variaveis.DIA else "hora a hora")
+                           + " no período." + (" A linha azul é o instante do mapa." if marca is not None else "")
+                           + NAVEGAR_NO_GRAFICO)
 
 
 def boletim_da_variavel(produto: variaveis.Produto, modo: str, momento, rotulo: str, leituras: pd.DataFrame,
                         apoio: pd.DataFrame, paradas: list, fora: set[str], escritos: bool, niveis,
-                        horas_janela: float, uf: str, intervalo: tuple, periodo_painel: config.Periodo) -> None:
-    # A vista do boletim da página Mapas: o PNG do mapa como o main.py desenha, com o menu de baixar,
-    # que no hora a hora e no por dia tem também o GIF da sequência
+                        horas_janela: float, uf: str, intervalo: tuple, periodo_painel: config.Periodo,
+                        info: DeltaGenerator) -> None:
+    # A vista do boletim da página Mapas: o PNG do mapa como o main.py desenha, na altura que sobra à
+    # esquerda, com a legenda e o menu de baixar no painel (info), que no hora a hora e no por dia tem
+    # também o GIF da sequência
     carimbo = carimbo_do_momento(modo, momento, intervalo)
     fatia, fatia_apoio = (retiradas.retirar(variaveis.recorte(dados, modo, momento), fora)
                           for dados in (leituras, apoio))
     setas = variaveis.direcoes(produto, fatia)
-    _, meio, _ = st.columns([1, 3, 1])
-    with meio:
-        with st.spinner("Desenhando o mapa..."):
-            menu = painel_do_mapa(produto, variaveis.por_estacao(produto, fatia), rotulo,
-                                  boletim.subtitulo(modo, momento, periodo_painel), carimbo, escritos, uf, niveis,
-                                  None if setas.empty else setas, variaveis.por_estacao(produto, fatia_apoio))
-        # No período inteiro não há sequência: é um mapa só para a janela toda
-        if menu is not None and modo != variaveis.PERIODO:
+    # O "Desenhando o mapa" no painel: no lado do mapa, a mensagem (um elemento passageiro, desde o
+    # Streamlit 1.4x) deixava uma régua repetida embaixo do mapa quando se trocava do por dia para o
+    # período inteiro, que não tem linha do tempo, antes de a página acabar de rodar (18/12/2026)
+    with info.spinner("Desenhando o mapa..."):
+        menu = painel_do_mapa(produto, variaveis.por_estacao(produto, fatia), rotulo,
+                              boletim.subtitulo(modo, momento, periodo_painel), carimbo, escritos, uf, niveis,
+                              None if setas.empty else setas, variaveis.por_estacao(produto, fatia_apoio),
+                              info=info, caixa="caixa_do_mapa_mapas")
+    # No período inteiro não há sequência: é um mapa só para a janela toda
+    if menu is not None and modo != variaveis.PERIODO:
+        with info:
             painel_do_gif(menu, produto, retiradas.retirar(leituras, fora), modo, paradas, escritos, horas_janela,
                           uf)
 
@@ -3065,41 +3076,81 @@ def carregar_todas_as_estacoes(uf: str, estacoes: pd.DataFrame, chave: str) -> b
 
 # ----- MAPAS ---------------------------------------------------------------------------------
 def pagina_mapas() -> None:
-    st.title("Mapas")
-    aviso = st.container()
+    # Desde 18/12/2026, com o mapa à esquerda e o painel à direita (mapa_e_painel), como a Chuva e o
+    # Risco de Fogo: à esquerda, os controles, a linha do tempo e o mapa; no painel, o cartão no lugar
+    # do título, a maior, a menor e a média das estações, a legenda e o "Baixar" do mapa, a série do
+    # ponto clicado, a gaveta das retiradas, as séries temporais e, num expansor, a qualidade dos dados,
+    # que era uma aba
+    lado, painel = mapa_e_painel("mapas")
+    with lado:
+        corpo_dos_mapas(lado, painel)
+
+
+def corpo_dos_mapas(lado: DeltaGenerator, painel: DeltaGenerator) -> None:
+    filtros = filtros_do_mapa(lado, "mapas")
+    cartao, aviso, lugar_dos_numeros, info, lugar_da_gaveta, embaixo = (
+        painel.empty(), *(painel.container() for _ in range(5)))
+    cartao.html(cartao_do_painel("Observado · estações", "Mapas", "Uma variável por vez", False))
     sem_token()
     uf, recorte, intervalo, estacoes, imovel = barra_do_observado(aviso)
     inicio, fim = janela_do_periodo(intervalo, recorte)
-    aba_mapas, aba_qualidade = st.tabs(["Mapas", "Qualidade dos dados"])
-    with aba_mapas:
-        mapa_das_variaveis(uf, recorte, intervalo, estacoes, inicio, fim, imovel)
+    mapa_das_variaveis(uf, recorte, intervalo, estacoes, inicio, fim, imovel,
+                       filtros, cartao, lugar_dos_numeros, info, lugar_da_gaveta)
+    with embaixo:
         st.divider()
         tabela, falharam, nomes = series_das_estacoes(uf, intervalo, estacoes, inicio, fim)
-    with aba_qualidade:
-        qualidade_dos_dados(uf, estacoes, inicio, fim, tabela, falharam, nomes)
+        with st.expander("Qualidade dos dados", icon=":material/fact_check:", key="expansor_qualidade_dos_dados"):
+            qualidade_dos_dados(uf, estacoes, inicio, fim, tabela, falharam, nomes)
+
+
+def numeros_da_variavel(produto: variaveis.Produto, valores: pd.Series) -> list[tuple[str, str, str]]:
+    # Os cartões do painel: a maior e a menor medida, com a estação, e a média delas, do estado e sem
+    # as retiradas, como no mapa
+    medidas = valores.dropna()
+    if medidas.empty:
+        return []
+
+    def com_unidade(numero: float) -> str:
+        return f"{numero_br(numero, produto.decimais)} <small>{html.escape(produto.unidade)}</small>"
+
+    return [("Maior", com_unidade(medidas.max()), str(medidas.idxmax())),
+            ("Menor", com_unidade(medidas.min()), str(medidas.idxmin())),
+            ("Média das estações", com_unidade(medidas.mean()), f"de {inteiro_br(len(medidas))} estações")]
 
 
 def mapa_das_variaveis(uf: str, recorte: config.Recorte, intervalo: tuple, estacoes: pd.DataFrame,
-                       inicio: datetime, fim: datetime, imovel: car.Imovel | None) -> None:
-    agregacao, variavel, vista_tela = st.columns([1.4, 1.6, 1])
-    rotulo_modo = agregacao.segmented_control("Agregação", list(MODOS_MAPA), default=list(MODOS_MAPA)[0],
-                                              key="modo_mapa") or list(MODOS_MAPA)[0]
+                       inicio: datetime, fim: datetime, imovel: car.Imovel | None, filtros: DeltaGenerator,
+                       cartao, lugar_dos_numeros: DeltaGenerator, info: DeltaGenerator,
+                       lugar_da_gaveta: DeltaGenerator) -> None:
+    rotulo_modo = filtros.segmented_control("Agregação", list(MODOS_MAPA), default=list(MODOS_MAPA)[0],
+                                            key="modo_mapa", width="content") or list(MODOS_MAPA)[0]
     modo = MODOS_MAPA[rotulo_modo]
     # A chuva tem página própria: os acumulados dela olham para trás do período
     catalogo = [produto.nome for produto in variaveis.disponiveis(modo, variaveis.MAPA) if produto.grandeza != "Chuva"]
     catalogo.append(LOCALIZACAO)
     padrao = next((nome for nome in variaveis.PADRAO_MAPA[modo] if nome in catalogo), catalogo[0])
-    nome = variavel.selectbox("Variável", catalogo, index=catalogo.index(padrao), key=f"variavel_mapa_{modo}",
-                              help="Uma por vez. Cada uma traz a sua regra: a máxima do dia é a maior das máximas "
-                                   "horárias, nunca a média delas. A última mostra onde fica cada estação.")
+    nome = filtros.selectbox("Variável", catalogo, index=catalogo.index(padrao), key=f"variavel_mapa_{modo}",
+                             width=280,
+                             help="Uma por vez. Cada uma traz a sua regra: a máxima do dia é a maior das máximas "
+                                  "horárias, nunca a média delas. A última mostra onde fica cada estação.")
     if nome == LOCALIZACAO:
         # Onde fica cada estação é a referência dos pontos dos outros mapas: não tem boletim
-        vista_tela.segmented_control("Mapa", VISTAS_DO_MAPA[:1], default=VISTAS_DO_MAPA[0], disabled=True,
-                                     key="vista_localizacao", help="A localização das estações não tem boletim.")
-        localizacao_das_estacoes(uf)
+        filtros.segmented_control("Mapa", VISTAS_DO_MAPA[:1], default=VISTAS_DO_MAPA[0], disabled=True,
+                                  key="vista_localizacao", help="A localização das estações não tem boletim.",
+                                  width="content")
+        localizacao_das_estacoes(uf, filtros, cartao, lugar_dos_numeros, info)
         return
-    vista = vista_tela.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0],
-                                         key="vista_mapa") or VISTAS_DO_MAPA[0]
+    vista = filtros.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0], key="vista_mapa",
+                                      width="content") or VISTAS_DO_MAPA[0]
+    # As opções do desenho num menu, para a linha de cima caber numa linha só
+    with filtros.popover("Opções", icon=":material/tune:", key="opcoes_mapas"):
+        escritos = st.checkbox("Mostrar o valor de cada estação", value=True, key="valores_mapa",
+                               help="Lado a lado os valores se cobrem: desligue para ler só o padrão das cores, ou "
+                                    "aproxime o mapa.")
+        ajustar = st.checkbox("Ajustar a escala ao dado", value=False, key="ajustar_mapa",
+                              help="Desligada, a escala é fixa: a mesma cor quer dizer o mesmo valor em qualquer "
+                                   "dia. Ligue para ver o padrão de um dia sem variação, sabendo que as cores "
+                                   "mudam de significado.")
     if not carregar_todas_as_estacoes(uf, estacoes, "liberar_mapas"):
         return
     leituras, ausentes = carregar_leituras(tuple(estacoes["CD_ESTACAO"]), tuple(estacoes["Estação"]), inicio, fim, uf)
@@ -3114,7 +3165,8 @@ def mapa_das_variaveis(uf: str, recorte: config.Recorte, intervalo: tuple, estac
         return
     # As estações retiradas da variável saem do ponto e da superfície nas duas vistas; a série da
     # estação clicada fica com todas
-    gaveta_das_retiradas("mapas", [produto.grandeza], estacoes, vizinhas)
+    with lugar_da_gaveta:
+        gaveta_das_retiradas("mapas", [produto.grandeza], estacoes, vizinhas)
     fora = retiradas_da_variavel(produto.grandeza)
     paradas = variaveis.momentos(leituras, modo, produto.colunas)
     if modo == variaveis.PERIODO:
@@ -3127,46 +3179,46 @@ def mapa_das_variaveis(uf: str, recorte: config.Recorte, intervalo: tuple, estac
                     else (lambda marca: f"{marca:%d/%m %H:%M}"))
         momento = linha_do_tempo("Quando", paradas, f"quando_mapa_{modo}", formatar)
         rotulo = formatar(momento)
-    marcar, ajustar_tela = st.columns(2)
-    escritos = marcar.checkbox("Mostrar o valor de cada estação", value=True, key="valores_mapa",
-                               help="Lado a lado os valores se cobrem: desligue para ler só o padrão das cores, ou "
-                                    "aproxime o mapa.")
-    ajustar = ajustar_tela.checkbox("Ajustar a escala ao dado", value=False, key="ajustar_mapa",
-                                    help="Desligada, a escala é fixa: a mesma cor quer dizer o mesmo valor em qualquer "
-                                         "dia. Ligue para ver o padrão de um dia sem variação, sabendo que as cores "
-                                         "mudam de significado.")
+    # O cartão e os números do que o mapa mostra: as estações do estado, sem as retiradas
+    estado = (f"No período · {rotulo}" if modo == variaveis.PERIODO
+              else f"No dia · {rotulo}" if modo == variaveis.DIA else f"Na hora · {momento:%d/%m/%Y %H:%M}")
+    cartao.html(cartao_do_painel(f"Observado · {uf}", produto.nome, estado, False,
+                                 produto.regra[:1].upper() + produto.regra[1:]))
+    numeros = numeros_da_variavel(produto, variaveis.por_estacao(
+        produto, retiradas.retirar(variaveis.recorte(leituras, modo, momento), fora)))
+    if numeros:
+        lugar_dos_numeros.html(numeros_do_painel(numeros, "Nas estações", colunas=len(numeros)))
     horas_janela = {variaveis.HORA: 1.0, variaveis.DIA: 24.0}.get(modo, (fim - inicio).total_seconds() / 3600)
     niveis = niveis_da_escala(produto, horas_janela, ajustar)
     if vista == VISTAS_DO_MAPA[0]:
         mapa_navegavel_da_variavel(produto, modo, momento, rotulo, leituras, apoio, estacoes, fora, escritos,
-                                   niveis, uf, intervalo, imovel)
+                                   niveis, uf, intervalo, imovel, info)
     else:
         boletim_da_variavel(produto, modo, momento, rotulo, leituras, apoio, paradas, fora, escritos, niveis,
-                            horas_janela, uf, intervalo, config.Periodo.de_datas(*intervalo, fuso=recorte.fuso))
-        st.caption(f"Interpolação IDW (potência {config.IDW_POTENCIA}, {config.IDW_VIZINHOS} vizinhos) sobre as "
-                   f"{len(estacoes)} estações do estado mais {len(vizinhas)} de fora dele, que seguram a superfície "
-                   "na borda sem entrar em tabela nem ranking.")
+                            horas_janela, uf, intervalo, config.Periodo.de_datas(*intervalo, fuso=recorte.fuso), info)
+        info.caption(f"Interpolação IDW (potência {config.IDW_POTENCIA}, {config.IDW_VIZINHOS} vizinhos) sobre as "
+                     f"{len(estacoes)} estações do estado mais {len(vizinhas)} de fora dele, que seguram a "
+                     "superfície na borda sem entrar em tabela nem ranking.")
     if ausentes:
-        st.caption(f"Sem dados no período ({len(ausentes)}): {', '.join(ausentes)}")
+        info.caption(f"Sem dados no período ({len(ausentes)}): {', '.join(ausentes)}")
 
 
 def series_das_estacoes(uf: str, intervalo: tuple, estacoes: pd.DataFrame, inicio: datetime,
                         fim: datetime) -> tuple[pd.DataFrame, list[str], list[str]]:
-    # As séries das estações escolhidas, embaixo do mapa. Elas e as grandezas são escolhidas aqui, e não
-    # na barra lateral: só as séries (e a Qualidade dos dados) usam essa escolha
-    st.header("Séries temporais")
-    escolha_estacoes, escolha_grandezas = st.columns([3, 2])
+    # As séries das estações escolhidas, no painel, embaixo do que é do mapa. Elas e as grandezas são
+    # escolhidas aqui, e não na barra lateral: só as séries (e a Qualidade dos dados) usam essa escolha
+    st.subheader("Séries temporais")
     # As escolhidas que não são do estado saem antes do widget: trocando o estado, as do anterior não
     # estão mais entre as opções, e o Streamlit recusaria o valor guardado
     st.session_state["estacoes"] = [nome for nome in st.session_state.get("estacoes", [])
                                     if nome in set(estacoes["Estação"])]
-    nomes = escolha_estacoes.multiselect("Estações", estacoes["Estação"].tolist(), key="estacoes",
-                                         help="Cada estação vira uma linha no gráfico. Os mapas usam sempre todas "
-                                              "as estações do estado.")
+    nomes = st.multiselect("Estações", estacoes["Estação"].tolist(), key="estacoes",
+                           help="Cada estação vira uma linha no gráfico. Os mapas usam sempre todas as estações do "
+                                "estado.")
     # Uma grandeza dá um gráfico, com as suas séries dentro (máxima, mínima, média): escalas diferentes
     # nunca se misturam num eixo só. A chuva fica na página dela, em cascata
     st.session_state.setdefault("grandezas", ["Temperatura", "Vento"])
-    escolhidas = escolha_grandezas.multiselect(
+    escolhidas = st.multiselect(
         "Grandezas", [nome for nome in variaveis.grandezas(variaveis.HORA, variaveis.GRAFICO) if nome != "Chuva"],
         key="grandezas", help="Cada grandeza ganha o seu gráfico, com as séries que a equipe de meteorologia definiu.")
     if not nomes:
@@ -3218,13 +3270,14 @@ def series_das_estacoes(uf: str, intervalo: tuple, estacoes: pd.DataFrame, inici
             st.caption("De onde o vento veio, em horas. Cada anel é uma faixa de velocidade; a faixa mais escura "
                        f"é a que interessa ao risco de fogo (≥ {FAIXAS_VENTO[-1][0]:g} km/h).")
             mostradas = nomes[:ROSAS_MAXIMAS]
-            # Sempre ROSAS_MAXIMAS colunas, deixando vazias as das pontas: assim uma rosa sozinha sai do
-            # mesmo tamanho das outras e no meio da tela, em vez de esticada na largura inteira
-            colunas = st.columns(ROSAS_MAXIMAS)
-            recuo = (ROSAS_MAXIMAS - len(mostradas)) // 2
-            for coluna_tela, nome_estacao in zip(colunas[recuo:], mostradas):
-                with coluna_tela:
-                    st.pyplot(rosa_dos_ventos(tabela, nome_estacao), width="stretch")
+            # Duas por linha no painel; a que fica sozinha na linha sai do mesmo tamanho das outras e no
+            # meio, em vez de esticada na largura inteira
+            for comeco in range(0, len(mostradas), ROSAS_POR_LINHA):
+                fila = mostradas[comeco:comeco + ROSAS_POR_LINHA]
+                colunas = st.columns(ROSAS_POR_LINHA) if len(fila) > 1 else st.columns([1, 2, 1])[1:2]
+                for coluna_tela, nome_estacao in zip(colunas, fila):
+                    with coluna_tela:
+                        st.pyplot(rosa_dos_ventos(tabela, nome_estacao), width="stretch")
             if len(nomes) > ROSAS_MAXIMAS:
                 st.caption(f"Mostrando as {ROSAS_MAXIMAS} primeiras de {len(nomes)} estações escolhidas.")
 
@@ -3251,8 +3304,8 @@ def qualidade_dos_dados(uf: str, estacoes: pd.DataFrame, inicio: datetime, fim: 
     if todas:
         base, ausentes = carregar_leituras(tuple(estacoes["CD_ESTACAO"]), tuple(estacoes["Estação"]), inicio, fim, uf)
     elif not nomes:
-        st.info("Escolha as estações nas **Séries temporais**, embaixo do mapa na aba Mapas, ou marque a caixa "
-                "acima para analisar todas.")
+        st.info("Escolha as estações nas **Séries temporais**, logo acima, ou marque a caixa para analisar "
+                "todas.")
         return
     else:
         base, ausentes = tabela, falharam
@@ -3264,11 +3317,13 @@ def qualidade_dos_dados(uf: str, estacoes: pd.DataFrame, inicio: datetime, fim: 
     impossiveis = qualidade.valores_impossiveis(base)
     travados = qualidade.sensores_travados(base)
 
-    metricas = st.columns(4)
-    metricas[0].metric("Estações analisadas", f"{len(resumo)}")
-    metricas[1].metric("Completude média", f"{resumo['Completude'].mean():.0f}%")
-    metricas[2].metric("Valores impossíveis", f"{len(impossiveis)}")
-    metricas[3].metric("Horas travadas", f"{int(resumo['Horas travadas'].sum())}")
+    # Os números como os do painel, dois por linha: quatro métricas lado a lado não cabem nele
+    st.html(numeros_do_painel([
+        ("Estações analisadas", inteiro_br(len(resumo)), f"todas de {uf}" if todas else "as escolhidas nas séries"),
+        ("Completude média", f"{resumo['Completude'].mean():.0f} <small>%</small>", "das horas do período"),
+        ("Valores impossíveis", inteiro_br(len(impossiveis)), "fora da faixa plausível"),
+        ("Horas travadas", inteiro_br(int(resumo["Horas travadas"].sum())), "a mesma leitura repetida"),
+    ], "No período", colunas=2))
     if ausentes:
         st.warning(f"Sem dados ou falha na consulta ({len(ausentes)}): {', '.join(ausentes)}")
 
@@ -5448,12 +5503,14 @@ def mapa_das_estacoes(tabela: pd.DataFrame, destacadas: pd.Series, uf: str) -> p
                         tooltip=interativo.balao(balao))
 
 
-def localizacao_das_estacoes(uf: str) -> None:
+def localizacao_das_estacoes(uf: str, filtros: DeltaGenerator, cartao, lugar_dos_numeros: DeltaGenerator,
+                             info: DeltaGenerator) -> None:
     # Onde fica cada estação do INMET, e cada pluviômetro do CEMADEN (lendo do banco): o mapa, a lista
     # com busca e o PNG de referência. Os mapas das variáveis mostram números em pontos; para o
     # meteorologista é óbvio de quem é cada ponto, para o público não (pedido de uma colega da equipe,
     # 22/10/2026). Era uma página própria até a v0.4.4; desde a v0.4.5 é uma das variáveis da página
-    # Mapas, só navegável. Só as em operação, que são as dos mapas
+    # Mapas, só navegável. Só as em operação, que são as dos mapas. Desde 18/12/2026 a busca vai na
+    # linha dos filtros, o mapa na altura que sobra e a lista no painel ao lado (info)
     aviso = st.container()
     try:
         tabela = tabela_das_estacoes(uf)
@@ -5461,32 +5518,38 @@ def localizacao_das_estacoes(uf: str) -> None:
         sem_lista_de_estacoes(aviso, uf)
     do_cemaden = int((tabela["Rede"] == "CEMADEN").sum())
     do_inmet = len(tabela) - do_cemaden
-    st.caption(f"As {do_inmet} estações automáticas do INMET em operação em {uf}"
+    hoje = date.today()
+    cartao.html(cartao_do_painel(f"Estações · {uf}", LOCALIZACAO, f"Em operação em {hoje:%d/%m/%Y}", False,
+                                 "Os pontos dos mapas do painel"))
+    lugar_dos_numeros.html(numeros_do_painel(
+        [("INMET", inteiro_br(do_inmet), "estações automáticas")]
+        + ([("CEMADEN", inteiro_br(do_cemaden), "pluviômetros")] if do_cemaden else []), "Em operação",
+        colunas=2 if do_cemaden else 1))
+    info.caption(f"As {do_inmet} estações automáticas do INMET em operação em {uf}"
                + (f", em azul, e os {do_cemaden} pluviômetros do CEMADEN em operação, em laranja" if do_cemaden else "")
                + ". São os pontos dos mapas do painel: o número que cada mapa mostra num ponto é o que aquela "
                  "estação mediu."
                + (" Os pluviômetros só medem chuva, e só entram nos mapas de chuva. "
                   f"Dados: {mapas.CREDITO_COM_CEMADEN}." if do_cemaden else ""))
 
-    busca = st.text_input("Procurar", key="busca_estacoes",
-                          placeholder="nome da estação, município, código ou rede (ex.: Dourados, A702, CEMADEN)")
+    busca = filtros.text_input("Procurar", key="busca_estacoes", width=210, placeholder="estação, município, código",
+                               help="O nome da estação, o município, o código ou a rede (ex.: Dourados, A702, "
+                                    "CEMADEN). As achadas ficam em vermelho no mapa, e só elas na lista.")
     achadas = referencia.procurar(tabela, busca)
     procurando = bool(busca.strip())
     if procurando and not achadas.any():
         st.info(f"Nenhuma estação com \"{busca.strip()}\" no nome, no município ou no código.")
 
-    mapa, lista = st.columns([3, 2])
-    with mapa:
-        st.pydeck_chart(mapa_das_estacoes(tabela, achadas & procurando, uf), height=ALTURA_MAPA)
-        st.caption("Passe o mouse numa estação para ver o município, o código e a altitude; aproxime o mapa "
-                   "para os nomes deixarem de se cobrir. As que a busca achou ficam em vermelho. O mapa base "
-                   "vem do Carto, fora da SEMADESC.")
-    with lista:
-        colunas = ["Nº", "Estação", "Rede", "Município", "Código", "Altitude (m)", "Em operação desde"]
-        st.dataframe(tabela[achadas][colunas], hide_index=True, height=ALTURA_MAPA)
+    with st.container(key="caixa_do_mapa_mapas"):
+        st.pydeck_chart(mapa_das_estacoes(tabela, achadas & procurando, uf), height="stretch")
+    info.caption("Passe o mouse numa estação para ver o município, o código e a altitude; aproxime o mapa para os "
+                 "nomes deixarem de se cobrir. As que a busca achou ficam em vermelho. O mapa base vem do Carto, "
+                 "fora da SEMADESC.")
+    colunas = ["Nº", "Estação", "Rede", "Município", "Código", "Altitude (m)", "Em operação desde"]
+    info.dataframe(tabela[achadas][colunas], hide_index=True, height=420,
+                   column_config={"Estação": st.column_config.TextColumn(pinned=True)})
 
     # O PNG só é desenhado no clique, numa thread à parte: chega com a tabela e a base prontas
-    hoje = date.today()
     base = base_cartografica(uf)
     if do_cemaden:
         titulo = f"Estações meteorológicas do INMET e pluviômetros do CEMADEN em {uf}"
@@ -5496,7 +5559,7 @@ def localizacao_das_estacoes(uf: str) -> None:
         titulo = f"Estações meteorológicas do INMET em {uf}"
         subtitulo = f"{len(tabela)} estações automáticas em operação em {hoje:%d/%m/%Y}"
         arquivo, credito = f"Mapa_Estacoes_INMET_{uf}_{hoje:%Y%m%d}.png", mapas.CREDITO
-    with menu_de_baixar("referencia"):
+    with menu_de_baixar("referencia", info):
         st.download_button("Mapa de referência (PNG)",
                            lambda: boletim.png(mapas.mapa_de_referencia(tabela, titulo, subtitulo, base,
                                                                         credito=credito)),
