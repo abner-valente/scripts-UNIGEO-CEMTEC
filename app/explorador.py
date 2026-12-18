@@ -4995,20 +4995,25 @@ def hora_prevista(prevista: Prevista, chave: str) -> tuple[pd.Timestamp, pd.Time
 def quadro_previsto(ao_lado: PainelDaPrevisao, prevista: Prevista, mapa: previsao.MapaPrevisto, modo: str, escolha,
                     estacoes: pd.DataFrame, metodo: chuva_calc.Metodo) -> None:
     # O cartão e os números do painel: o mapa, o instante e a rodada, e a previsão do modelo no ponto
-    # de cada estação (a maior, a menor e a média), a mesma que o mapa escreve sobre elas
+    # de cada estação, a mesma que o mapa escreve sobre elas: a maior, a menor e a média, ou, na
+    # chuva, a maior e quantas estações passam de 1 mm, como na Chuva do observado
+    detalhe = f"Rodada de {prevista.rodada:%d/%m %H} UTC"
     if modo == variaveis.DIA:
         dia, hoje = escolha
-        estado = f"No dia · {previsao.nome_do_dia(dia)}"
+        estado = (f"De hoje até {previsao.nome_do_dia(dia)}" if mapa.acumulado
+                  else f"No dia · {previsao.nome_do_dia(dia)}")
+        detalhe += f" · método {metodo.nome}" if metodo.em_utc else ""
         tabela = previsao.nas_estacoes(dias_das_estacoes(prevista, metodo), estacoes, mapa, dia, hoje)
     else:
         hora = escolha[0]
         estado = f"Na hora · {hora.tz_convert(config.FUSO_MS):%d/%m/%Y %H:%M}"
         tabela = previsao.nas_estacoes_na_hora(prevista.horaria_estacoes, estacoes, mapa, hora)
     ao_lado.cartao.html(cartao_do_painel(f"Previsão · {openmeteo.NOMES[prevista.modelo]}", mapa.nome, estado, False,
-                                         f"Rodada de {prevista.rodada:%d/%m %H} UTC"))
+                                         detalhe))
     if mapa.risco:
         return
-    numeros = numeros_da_variavel(mapa, tabela.set_index("Estação")[mapa.nome])
+    valores = tabela.set_index("Estação")[mapa.nome]
+    numeros = numeros_da_chuva(valores) if mapa.grandeza == "Chuva" else numeros_da_variavel(mapa, valores)
     if numeros:
         ao_lado.numeros.html(numeros_do_painel(numeros, "Previsto nas estações", colunas=len(numeros)))
 
@@ -5333,11 +5338,10 @@ def series_previstas(estacoes: pd.DataFrame) -> None:
 
 
 def chuva_prevista_na_estacao(estacoes: pd.DataFrame, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
-    st.header("Chuva prevista na estação")
-    estacao_tela, modelos_tela = st.columns([3, 2])
-    nome, modelos = escolha_da_estacao(estacoes, estacao_tela, modelos_tela)
+    # Desde 18/12/2026 no painel ao lado do mapa, com as escolhas uma embaixo da outra
+    st.subheader("Chuva prevista na estação")
+    nome, modelos = escolha_da_estacao(estacoes, st, st)
     modo = modo_dos_graficos()
-    st.markdown(ESTILO_BALAO, unsafe_allow_html=True)
     por_dia = modo == variaveis.DIA
     dados = previsao_da_estacao(estacoes, nome, modelos, metodo if por_dia else chuva_calc.LOCAL)
     if dados is None:
@@ -5405,35 +5409,46 @@ def corpo_dos_mapas_previstos(lado: DeltaGenerator, painel: DeltaGenerator) -> N
 
 # ----- CHUVA -----------------------------------------------------------------------------------
 def pagina_chuva_prevista() -> None:
-    st.title("Chuva prevista")
-    aviso = st.container()
+    # Desde 18/12/2026, com o mapa à esquerda e o painel à direita (mapa_e_painel), como a Mapas da
+    # previsão: à esquerda, os controles, o dia ou a hora e o mapa; no painel, o cartão no lugar do
+    # título, a maior chuva prevista nas estações e quantas passam de 1 mm, a legenda e o "Baixar" do
+    # mapa, os três modelos no ponto clicado e o gráfico da estação
+    lado, painel = mapa_e_painel("chuva_prevista")
+    with lado:
+        corpo_da_chuva_prevista(lado, painel)
+
+
+def corpo_da_chuva_prevista(lado: DeltaGenerator, painel: DeltaGenerator) -> None:
+    filtros = filtros_do_mapa(lado, "chuva_prevista")
+    cartao, aviso, numeros, info, embaixo = (painel.empty(), *(painel.container() for _ in range(4)))
+    cartao.html(cartao_do_painel("Previsão · modelos", "Chuva prevista", "ECMWF, GFS e ICON", False))
     sem_token()
     modelo, estacoes, imovel = barra_da_previsao(aviso)
-    st.markdown(ESTILO_BALAO, unsafe_allow_html=True)
-    agregacao, metodo_tela, vista_tela = st.columns([2, 1.5, 1])
-    rotulo_modo = agregacao.segmented_control(
-        "Agregação", MODOS_DA_CHUVA, default=MODOS_DA_CHUVA[0], key="modo_chuva_prevista",
+    st.html(ESTILO_BALAO)   # só estilo: o Streamlit não reserva espaço para ele
+    rotulo_modo = filtros.segmented_control(
+        "Agregação", MODOS_DA_CHUVA, default=MODOS_DA_CHUVA[0], key="modo_chuva_prevista", width="content",
         help="Acumulado soma a chuva de hoje até o dia escolhido; por dia, a de cada dia; hora a hora, a de cada "
              "hora.") or MODOS_DA_CHUVA[0]
-    nome_do_metodo = metodo_tela.segmented_control(
+    nome_do_metodo = filtros.segmented_control(
         "Método", chuva_calc.METODOS_DO_DIA, default=chuva_calc.LOCAL.nome, key="metodo_chuva_prevista",
-        format_func=lambda nome: previsao.UF if nome == chuva_calc.LOCAL.nome else nome,
+        width="content", format_func=lambda nome: previsao.UF if nome == chuva_calc.LOCAL.nome else nome,
         disabled=rotulo_modo == "Hora a hora",
         help=f"Onde o dia vira. **{previsao.UF}**: de 00:00 a 24:00 no horário do estado. **INMET**: de 12 a 12 UTC, "
              "com a data do fim. **OMM**: de 00 a 24 UTC. Hoje é o dia do método que está correndo. Na hora a hora, "
              "não muda nada.")
     metodo = (chuva_calc.METODOS.get(nome_do_metodo or "", chuva_calc.LOCAL) if rotulo_modo != "Hora a hora"
               else chuva_calc.LOCAL)
-    vista = vista_tela.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0],
-                                         key="vista_chuva_prevista") or VISTAS_DO_MAPA[0]
+    vista = filtros.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0], key="vista_chuva_prevista",
+                                      width="content") or VISTAS_DO_MAPA[0]
     modo = variaveis.HORA if rotulo_modo == "Hora a hora" else variaveis.DIA
     catalogo = previsao.MAPAS_DA_HORA if modo == variaveis.HORA else previsao.MAPAS
     prevista = previsao_do_modelo(modelo, estacoes, aviso)
     # O acumulado e o por dia andam no mesmo dia: trocar de um para o outro não muda o dia escolhido
     mapa_previsto_escolhido(f"chuva_{modo}", prevista, catalogo[CHUVA_PREVISTA[rotulo_modo]], modo, vista, estacoes,
-                            imovel, metodo)
-    st.divider()
-    chuva_prevista_na_estacao(estacoes, metodo)
+                            imovel, metodo, PainelDaPrevisao("chuva_prevista", filtros, cartao, numeros, info))
+    with embaixo:
+        st.divider()
+        chuva_prevista_na_estacao(estacoes, metodo)
 
 
 # ----- RISCO DE FOGO ---------------------------------------------------------------------------
