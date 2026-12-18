@@ -1647,14 +1647,11 @@ def _pontos_previstos(estacoes: pd.DataFrame, nome: str):
 def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: datetime, dia: date,
                             hoje: date, rotulos: bool, ajustar: bool, diaria_grade: pd.DataFrame,
                             pontos_grade: pd.DataFrame, diaria_estacoes: pd.DataFrame,
-                            estacoes: pd.DataFrame, horaria_grade: pd.DataFrame,
-                            metodo: chuva_calc.Metodo = chuva_calc.LOCAL,
-                            ao_lado: PainelDaPrevisao | None = None) -> DeltaGenerator | None:
-    # Com `ao_lado`, a imagem e a escala no lado do mapa, e a legenda e o menu no painel, sem o nome,
-    # que o cartão já traz
-    texto, caixa = (st, None) if ao_lado is None else (ao_lado.info, ao_lado.caixa)
-    if ao_lado is None:
-        st.markdown(f"**{mapa.nome}**")
+                            estacoes: pd.DataFrame, horaria_grade: pd.DataFrame, metodo: chuva_calc.Metodo,
+                            ao_lado: PainelDaPrevisao) -> DeltaGenerator | None:
+    # A imagem e a escala na caixa do mapa, e a legenda e o menu no painel, sem o nome, que o cartão já
+    # traz
+    texto, caixa = ao_lado.info, ao_lado.caixa
     if mapa.risco:
         return painel_do_risco_previsto(mapa, modelo, rodada, dia, hoje, rotulos, horaria_grade, pontos_grade,
                                         diaria_estacoes, estacoes, ao_lado)
@@ -1680,7 +1677,7 @@ def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: da
                           previsao.UF, subtitulo_previsto(mapa, dia, hoje, metodo), mapa.setas,
                           credito=previsao.CREDITO, coluna=mapa.nome)
     gdf = _pontos_previstos(pontos, mapa.nome)
-    menu = menu_de_baixar(f"previsto_{mapa.nome}", None if ao_lado is None else ao_lado.info)
+    menu = menu_de_baixar(f"previsto_{mapa.nome}", ao_lado.info)
     with menu:
         botao_do_png(png, f"baixar_previsto_{mapa.nome}", f"Mapa_{mapa.titulo.replace(' ', '_')}_{carimbo}.png")
         botao_do_boletim(f"previsto_{mapa.nome}",
@@ -1698,9 +1695,9 @@ def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: da
 def painel_do_risco_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: datetime, dia: date,
                              hoje: date, rotulos: bool, horaria_grade: pd.DataFrame,
                              pontos_grade: pd.DataFrame, diaria_estacoes: pd.DataFrame,
-                             estacoes: pd.DataFrame, ao_lado: PainelDaPrevisao | None = None) -> DeltaGenerator | None:
-    # Com `ao_lado`, como no painel_do_mapa_previsto
-    texto, caixa = (st, None) if ao_lado is None else (ao_lado.info, ao_lado.caixa)
+                             estacoes: pd.DataFrame, ao_lado: PainelDaPrevisao) -> DeltaGenerator | None:
+    # Como no painel_do_mapa_previsto
+    texto, caixa = ao_lado.info, ao_lado.caixa
     base = base_cartografica(previsao.UF)
     calculado = risco_na_grade_prevista(modelo, rodada, dia, _horaria=horaria_grade, _pontos=pontos_grade)
     if calculado is None:
@@ -1737,7 +1734,7 @@ def painel_do_risco_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: d
         desenhar = lambda: mapas.mapa_de_grade(horas_alto, gdf, espec, base, niveis=niveis)  # noqa: E731
 
     arquivo = mapa.titulo.replace(" — ", " ")   # sem o travessão no nome do arquivo
-    menu = menu_de_baixar(f"previsto_{mapa.nome}", None if ao_lado is None else ao_lado.info)
+    menu = menu_de_baixar(f"previsto_{mapa.nome}", ao_lado.info)
     with menu:
         botao_do_png(png, f"baixar_previsto_{mapa.nome}", f"Mapa_{arquivo.replace(' ', '_')}_{carimbo}.png")
         botao_do_boletim(f"previsto_{mapa.nome}",
@@ -4316,9 +4313,9 @@ def legenda_da_rodada(modelo: str, rodada: datetime) -> None:
 # --- por dia ------------------------------------------------------------------------------
 def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date, hoje: date, escritos: bool,
                      ajustar: bool, em_3d: bool, estacoes: pd.DataFrame, imovel: car.Imovel | None,
-                     metodo: chuva_calc.Metodo = chuva_calc.LOCAL, ao_lado: PainelDaPrevisao | None = None) -> None:
-    # A vista navegável de um mapa do dia, já escolhidos o mapa, o dia e as caixas. Com `ao_lado`, o
-    # "Baixar" e o clique no painel
+                     metodo: chuva_calc.Metodo, ao_lado: PainelDaPrevisao) -> None:
+    # A vista navegável de um mapa do dia, já escolhidos o mapa, o dia e as caixas, com o "Baixar" e o
+    # clique no painel
     modelo, rodada, horaria = prevista.modelo, prevista.rodada, prevista.horaria
     pontos_grade, origem = prevista.pontos_grade, prevista.origem
     diaria_grade = diario_previsto("grade", modelo, rodada, horaria, metodo.nome)
@@ -4397,13 +4394,13 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
         bool(mapa.risco), mapa.risco == "nivel", niveis, mapa.paleta, "horas" if mapa.risco else mapa.unidade,
         legenda_do_mapa(mapa.nome, previsao.nome_do_dia(dia), resumo, mapa.regra, conta, em_3d)
         + chuva_calc.nota_dos_dias(metodo), escritos, ao_lado)
-    with menu_de_baixar("previsto_interativo_dia", None if ao_lado is None else ao_lado.info):
+    with menu_de_baixar("previsto_interativo_dia", ao_lado.info):
         botao_do_geotiff("previsto_interativo_dia",
                          nome_do_geotiff(boletim.nome_do_arquivo(mapa.titulo.replace(" — ", " "), previsao.UF,
                                                                  carimbo_previsto(modelo, rodada, mapa, dia, hoje,
                                                                                   metodo))),
                          gravar, ajuda)
-    with nullcontext() if ao_lado is None else ao_lado.info:
+    with ao_lado.info:
         if imovel is not None:
             paineis_dos_imoveis(imovel, celulas, previsao.UF, mapa.nome,
                                 risco_na_tabela if mapa.risco == "nivel" else horas_na_tabela if mapa.risco == "horas"
@@ -4411,7 +4408,7 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
                                 lambda escolhido: painel_previsto_no_imovel(mapa, celulas, escolhido, pontos_grade,
                                                                             modelo, dia, hoje, metodo),
                                 "imovel_do_grafico_previsto")
-        if ao_lado is not None and tipo is None and imovel is None:
+        if tipo is None and imovel is None:
             st.html(dica_do_painel(DICA_DO_CLIQUE_PREVISTO))
         if tipo == "ponto":
             painel_previsto_no_ponto(mapa, celulas, escolhida, pontos_grade, modelo, dia, hoje, metodo)
@@ -4578,9 +4575,9 @@ def painel_previsto_no_imovel(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame
 # --- hora a hora --------------------------------------------------------------------------
 def horas_interativas(prevista: Prevista, mapa: previsao.MapaPrevisto, hora: pd.Timestamp, desde: pd.Timestamp,
                       escritos: bool, ajustar: bool, em_3d: bool, estacoes: pd.DataFrame,
-                      imovel: car.Imovel | None, ao_lado: PainelDaPrevisao | None = None) -> None:
-    # A vista navegável de um mapa da hora, já escolhidos o mapa, a hora e as caixas. Com `ao_lado`, o
-    # "Baixar" e o clique no painel
+                      imovel: car.Imovel | None, ao_lado: PainelDaPrevisao) -> None:
+    # A vista navegável de um mapa da hora, já escolhidos o mapa, a hora e as caixas, com o "Baixar" e o
+    # clique no painel
     modelo, rodada, horaria = prevista.modelo, prevista.rodada, prevista.horaria
     horaria_estacoes, pontos_grade, origem = prevista.horaria_estacoes, prevista.pontos_grade, prevista.origem
 
@@ -4647,19 +4644,19 @@ def horas_interativas(prevista: Prevista, mapa: previsao.MapaPrevisto, hora: pd.
         legenda_do_mapa(mapa.nome, previsao.nome_da_hora(hora), resumo, mapa.regra, conta, em_3d), escritos,
         ao_lado)
     carimbo = f"{openmeteo.NOMES[modelo]}_{hora_local:%Y%m%d_%H}h_rodada_{rodada:%Y%m%d_%H}UTC"
-    with menu_de_baixar("previsto_interativo_hora", None if ao_lado is None else ao_lado.info):
+    with menu_de_baixar("previsto_interativo_hora", ao_lado.info):
         botao_do_geotiff("previsto_interativo_hora",
                          nome_do_geotiff(boletim.nome_do_arquivo(mapa.titulo.replace(" — ", " "), previsao.UF,
                                                                  carimbo)),
                          gravar, ajuda)
-    with nullcontext() if ao_lado is None else ao_lado.info:
+    with ao_lado.info:
         if imovel is not None:
             paineis_dos_imoveis(imovel, celulas, previsao.UF, mapa.nome,
                                 risco_na_tabela if mapa.risco else na_tabela(mapa.decimais, mapa.unidade),
                                 lambda escolhido: painel_horario_no_imovel(mapa, celulas, escolhido, pontos_grade,
                                                                            modelo, hora, desde),
                                 "imovel_do_grafico_horario")
-        if ao_lado is not None and tipo is None and imovel is None:
+        if tipo is None and imovel is None:
             st.html(dica_do_painel(DICA_DO_CLIQUE_PREVISTO))
         if tipo == "ponto":
             painel_horario_no_ponto(mapa, celulas, escolhida, pontos_grade, modelo, hora, desde)
@@ -5041,14 +5038,13 @@ def quadro_previsto(ao_lado: PainelDaPrevisao, prevista: Prevista, mapa: previsa
 
 
 def mapa_previsto_escolhido(pagina: str, prevista: Prevista, mapa: previsao.MapaPrevisto, modo: str, vista: str,
-                            estacoes: pd.DataFrame, imovel: car.Imovel | None,
-                            metodo: chuva_calc.Metodo = chuva_calc.LOCAL,
-                            ao_lado: PainelDaPrevisao | None = None) -> None:
+                            estacoes: pd.DataFrame, imovel: car.Imovel | None, ao_lado: PainelDaPrevisao,
+                            metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     # O instante, as caixas e o mapa de um mapa já escolhido, nas duas vistas: o mesmo caminho nas três
-    # páginas dos modelos de 14 dias. `pagina` separa o instante de cada página; `metodo`, só na chuva.
-    # Com `ao_lado`, a página com o mapa à esquerda e o painel à direita: as caixas no menu "Opções" dos
-    # filtros, e no painel o cartão, os números, a legenda, o "Baixar" e o clique, com a rodada e a
-    # conta da superfície no fim
+    # páginas dos modelos de 14 dias, com o mapa à esquerda e o painel à direita. `pagina` separa o
+    # instante de cada página; `metodo`, só na chuva. As caixas vão no menu "Opções" dos filtros, e no
+    # painel o cartão, os números, a legenda, o "Baixar" e o clique, com a rodada e a conta da
+    # superfície no fim
     escolha = (dia_previsto(prevista, f"dia_previsto_{pagina}", metodo) if modo == variaveis.DIA
                else hora_prevista(prevista, f"hora_prevista_{pagina}"))
     if escolha is None:
@@ -5057,69 +5053,55 @@ def mapa_previsto_escolhido(pagina: str, prevista: Prevista, mapa: previsao.Mapa
     com_nivel = mapa.risco in ("nivel", "hora")
     textos = (("O nível previsto no ponto de cada estação, pelo mesmo modelo.", "Mostrar o nível de cada estação")
               if com_nivel else (AJUDA_DOS_VALORES, "Mostrar o valor de cada estação"))
-    com_relevo = mapa.grandeza in GRANDEZAS_EM_RELEVO
-    if ao_lado is None:
-        escritos, ajustar, em_3d = caixas_do_mapa(not mapa.risco, navegavel and com_relevo, *textos)
-        legenda_da_rodada(prevista.modelo, prevista.rodada)
-    else:
-        opcoes = ao_lado.filtros.popover("Opções", icon=":material/tune:", key=f"opcoes_{ao_lado.chave}")
-        escritos, ajustar, em_3d = caixas_do_mapa(not mapa.risco, com_relevo, *textos, opcoes, navegavel)
-        quadro_previsto(ao_lado, prevista, mapa, modo, escolha, estacoes, metodo)
-    no_painel = nullcontext() if ao_lado is None else ao_lado.info
+    opcoes = ao_lado.filtros.popover("Opções", icon=":material/tune:", key=f"opcoes_{ao_lado.chave}")
+    escritos, ajustar, em_3d = caixas_do_mapa(not mapa.risco, mapa.grandeza in GRANDEZAS_EM_RELEVO, *textos, opcoes,
+                                              navegavel)
+    quadro_previsto(ao_lado, prevista, mapa, modo, escolha, estacoes, metodo)
     if navegavel:
-        if ao_lado is None:
-            aviso_da_grade(pontos_da_origem(prevista.origem, prevista.pontos_grade))
         if modo == variaveis.DIA:
             dia, hoje = escolha
             dias_interativos(prevista, mapa, dia, hoje, escritos, ajustar, em_3d, estacoes, imovel, metodo, ao_lado)
         else:
             hora, desde, _ = escolha
             horas_interativas(prevista, mapa, hora, desde, escritos, ajustar, em_3d, estacoes, imovel, ao_lado)
-        if ao_lado is not None:
-            with no_painel:
-                aviso_da_grade(pontos_da_origem(prevista.origem, prevista.pontos_grade))
-                legenda_da_rodada(prevista.modelo, prevista.rodada)
+        with ao_lado.info:
+            aviso_da_grade(pontos_da_origem(prevista.origem, prevista.pontos_grade))
+            legenda_da_rodada(prevista.modelo, prevista.rodada)
         return
 
-    # O "Desenhando o mapa" no painel, na página com o mapa ao lado: no lado do mapa, a mensagem (um
-    # elemento passageiro) pode deixar uma régua repetida embaixo do mapa (veja boletim_da_variavel)
-    espera = st.spinner if ao_lado is None else ao_lado.info.spinner
-    with st.columns([1, 3, 1])[1] if ao_lado is None else nullcontext():
-        if modo == variaveis.DIA:
-            dia, hoje = escolha
-            with espera("Desenhando o mapa..."):
-                painel_do_mapa_previsto(mapa, prevista.modelo, prevista.rodada, dia, hoje, escritos, ajustar,
-                                        diario_previsto("grade", prevista.modelo, prevista.rodada, prevista.horaria,
-                                                        metodo.nome),
-                                        prevista.pontos_grade, dias_das_estacoes(prevista, metodo), estacoes,
-                                        prevista.horaria, metodo, ao_lado)
-        else:
-            hora, _, horas = escolha
-            with espera("Desenhando o mapa..."):
-                menu = boletim_horario_previsto(prevista, mapa, hora, escritos, ajustar, estacoes, ao_lado)
-            if menu is not None:
-                with no_painel:
-                    painel_do_gif_previsto(menu, prevista, mapa, horas, escritos, estacoes)
+    # O "Desenhando o mapa" no painel: no lado do mapa, a mensagem (um elemento passageiro) pode deixar
+    # uma régua repetida embaixo do mapa (veja boletim_da_variavel)
+    if modo == variaveis.DIA:
+        dia, hoje = escolha
+        with ao_lado.info.spinner("Desenhando o mapa..."):
+            painel_do_mapa_previsto(mapa, prevista.modelo, prevista.rodada, dia, hoje, escritos, ajustar,
+                                    diario_previsto("grade", prevista.modelo, prevista.rodada, prevista.horaria,
+                                                    metodo.nome),
+                                    prevista.pontos_grade, dias_das_estacoes(prevista, metodo), estacoes,
+                                    prevista.horaria, metodo, ao_lado)
+    else:
+        hora, _, horas = escolha
+        with ao_lado.info.spinner("Desenhando o mapa..."):
+            menu = boletim_horario_previsto(prevista, mapa, hora, escritos, ajustar, estacoes, ao_lado)
+        if menu is not None:
+            with ao_lado.info:
+                painel_do_gif_previsto(menu, prevista, mapa, horas, escritos, estacoes)
     espacamento = f"{previsao.espacamento(prevista.pontos_grade):g}".replace(".", ",")
-    with no_painel:
+    with ao_lado.info:
         st.caption(f"A superfície é a do próprio modelo, nos {len(prevista.pontos_grade)} pontos da grade de "
                    f"{espacamento}° que cobrem o estado, levada à resolução do mapa por interpolação bilinear: "
                    "não é IDW de estação. Os números sobre as estações são a previsão do mesmo modelo no ponto "
                    "de cada uma, e são eles que entram no ranking do PNG do boletim.")
-        if ao_lado is not None:
-            legenda_da_rodada(prevista.modelo, prevista.rodada)
+        legenda_da_rodada(prevista.modelo, prevista.rodada)
 
 
 def boletim_horario_previsto(prevista: Prevista, mapa: previsao.MapaPrevisto, hora: pd.Timestamp, rotulos: bool,
-                             ajustar: bool, estacoes: pd.DataFrame,
-                             ao_lado: PainelDaPrevisao | None = None) -> DeltaGenerator | None:
+                             ajustar: bool, estacoes: pd.DataFrame, ao_lado: PainelDaPrevisao) -> DeltaGenerator | None:
     # O PNG da hora no padrão do boletim do dia (criado na v0.4.5, pedido da equipe): a mesma superfície
     # bilinear do modelo e, nas estações, a previsão dele no ponto de cada uma. No risco, o nível da
     # hora; as condições de cada estação, que o boletim do observado desenha, não entram, como no do dia.
-    # Com `ao_lado`, como no do dia (painel_do_mapa_previsto)
-    texto, caixa = (st, None) if ao_lado is None else (ao_lado.info, ao_lado.caixa)
-    if ao_lado is None:
-        st.markdown(f"**{mapa.nome}**")
+    # A imagem na caixa do mapa e o resto no painel, como no do dia (painel_do_mapa_previsto)
+    texto, caixa = ao_lado.info, ao_lado.caixa
     modelo, rodada = prevista.modelo, prevista.rodada
     base = base_cartografica(previsao.UF)
     hora_local = hora.tz_convert(config.FUSO_MS)
@@ -5169,7 +5151,7 @@ def boletim_horario_previsto(prevista: Prevista, mapa: previsao.MapaPrevisto, ho
         gravar = geotiff_previsto(valores, prevista.pontos_grade, mapa.nome, mapa.unidade, quando,
                                   metodo_previsto(modelo, rodada, prevista.pontos_grade))
         ajuda = AJUDA_DO_GEOTIFF
-    menu = menu_de_baixar(f"previsto_hora_{mapa.nome}", None if ao_lado is None else ao_lado.info)
+    menu = menu_de_baixar(f"previsto_hora_{mapa.nome}", ao_lado.info)
     with menu:
         botao_do_png(png, f"baixar_previsto_hora_{mapa.nome}", f"Mapa_{arquivo.replace(' ', '_')}_{carimbo}.png")
         botao_do_boletim(f"previsto_hora_{mapa.nome}",
@@ -5465,7 +5447,7 @@ def corpo_da_chuva_prevista(lado: DeltaGenerator, painel: DeltaGenerator) -> Non
     prevista = previsao_do_modelo(modelo, estacoes, aviso)
     # O acumulado e o por dia andam no mesmo dia: trocar de um para o outro não muda o dia escolhido
     mapa_previsto_escolhido(f"chuva_{modo}", prevista, catalogo[CHUVA_PREVISTA[rotulo_modo]], modo, vista, estacoes,
-                            imovel, metodo, PainelDaPrevisao("chuva_prevista", filtros, cartao, numeros, info))
+                            imovel, PainelDaPrevisao("chuva_prevista", filtros, cartao, numeros, info), metodo)
     with embaixo:
         st.divider()
         chuva_prevista_na_estacao(estacoes, metodo)
