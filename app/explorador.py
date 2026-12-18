@@ -1056,12 +1056,20 @@ def credito_das_redes(valores: pd.Series) -> str:
 LARGURA_DA_REGUA_AO_LADO = 520
 
 
-def regua_do_boletim(png: bytes, caixa: str | None) -> None:
+def imagem_na_caixa(png: bytes, caixa: str | None, regua: bytes | None = None) -> None:
+    # O PNG do boletim e a régua das cores embaixo dele: na largura da coluna ou, na página com o mapa
+    # ao lado, os dois no bloco `caixa`, e a imagem na altura que a régua deixa. Até 18/12/2026 a régua
+    # vinha depois do bloco, e numa tela de 1366×700, com os filtros em duas linhas, ficava abaixo dela
     if caixa is None:
         st.image(png, width="stretch")
+        if regua is not None:
+            st.image(regua, width="stretch")
         return
-    with st.container(key=f"regua_{caixa}", horizontal_alignment="center"):
-        st.image(png, width=LARGURA_DA_REGUA_AO_LADO)
+    with st.container(key=caixa):
+        st.image(png, width="stretch")
+        if regua is not None:
+            with st.container(key=f"regua_{caixa}", horizontal_alignment="center"):
+                st.image(regua, width=LARGURA_DA_REGUA_AO_LADO)
 
 
 def painel_do_mapa(produto: variaveis.Produto, valores: pd.Series, rotulo: str, subtitulo: str,
@@ -1087,10 +1095,8 @@ def painel_do_mapa(produto: variaveis.Produto, valores: pd.Series, rotulo: str, 
                    "com tão poucos pontos a superfície inventaria mais do que mostra.")
         return
 
-    with nullcontext() if caixa is None else st.container(key=caixa):
-        st.image(png, width="stretch")
-    if niveis is not None:
-        regua_do_boletim(barra_de_escala(produto.paleta, tuple(niveis), produto.unidade), caixa)
+    imagem_na_caixa(png, caixa,
+                    None if niveis is None else barra_de_escala(produto.paleta, tuple(niveis), produto.unidade))
     # A regra do produto vai junto, para ninguém precisar adivinhar que conta é aquela
     casas = produto.decimais
     texto.caption(f"{valores.min():.{casas}f} a {valores.max():.{casas}f} {produto.unidade} · "
@@ -1207,10 +1213,8 @@ def painel_da_chuva(rotulo: str, valores: pd.Series, janela: str, subtitulo: str
         st.warning(f"Menos de {config.MIN_ESTACOES_INTERPOLACAO} estações mediram chuva em {janela}.")
         return
 
-    with st.container(key="caixa_do_mapa_chuva"):
-        st.image(png, width="stretch")
-    if niveis is not None:
-        regua_do_boletim(barra_de_escala(paletas.CHUVA, tuple(niveis), "mm"), "caixa_do_mapa_chuva")
+    imagem_na_caixa(png, "caixa_do_mapa_chuva",
+                    None if niveis is None else barra_de_escala(paletas.CHUVA, tuple(niveis), "mm"))
     info.caption(f"{valores.min():.1f} a {valores.max():.1f} mm · {estacoes_no_mapa(valores)} · "
                  f"soma das horas de {janela}.{credito_das_redes(valores)}"
                  + nota_do_grupo(valores, legenda, uf))
@@ -1640,12 +1644,6 @@ def _pontos_previstos(estacoes: pd.DataFrame, nome: str):
     return pontos
 
 
-def imagem_na_caixa(png: bytes, caixa: str | None) -> None:
-    # O PNG do boletim: na largura da coluna ou, na página com o mapa ao lado, no bloco `caixa`
-    with nullcontext() if caixa is None else st.container(key=caixa):
-        st.image(png, width="stretch")
-
-
 def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: datetime, dia: date,
                             hoje: date, rotulos: bool, ajustar: bool, diaria_grade: pd.DataFrame,
                             pontos_grade: pd.DataFrame, diaria_estacoes: pd.DataFrame,
@@ -1672,9 +1670,7 @@ def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: da
 
     png = mapa_previsto(("dias", modelo, rodada, dia, hoje, metodo.nome), mapa.nome, mapa.paleta, mapa.unidade,
                         mapa.decimais, mapa.setas, rotulos, escala, _grade=grade, _estacoes=pontos)
-    imagem_na_caixa(png, caixa)
-    if escala is not None:
-        regua_do_boletim(barra_de_escala(mapa.paleta, escala, mapa.unidade), caixa)
+    imagem_na_caixa(png, caixa, None if escala is None else barra_de_escala(mapa.paleta, escala, mapa.unidade))
     no_estado = grade[base.dentro_uf]
     texto.caption(f"{np.nanmin(no_estado):.{mapa.decimais}f} a {np.nanmax(no_estado):.{mapa.decimais}f} "
                   f"{mapa.unidade} · {mapa.regra}.{chuva_calc.nota_dos_dias(metodo)}")
@@ -1733,9 +1729,7 @@ def painel_do_risco_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: d
         escala = tuple(float(valor) for valor in niveis) if np.ndim(niveis) else None
         png = mapa_previsto(("dias", modelo, rodada, dia, hoje), mapa.nome, mapa.paleta, mapa.unidade,
                             mapa.decimais, False, rotulos, escala, _grade=horas_alto, _estacoes=pontos)
-        imagem_na_caixa(png, caixa)
-        if escala is not None:
-            regua_do_boletim(barra_de_escala(mapa.paleta, escala, "horas"), caixa)
+        imagem_na_caixa(png, caixa, None if escala is None else barra_de_escala(mapa.paleta, escala, "horas"))
         texto.caption(f"0 a {int(no_estado.max())} h · {mapa.regra}.")
         espec = mapas.EspecMapa("", mapa.nome, boletim.titulo(mapa.titulo, previsao.UF), subtitulo, "",
                                 mapa.paleta, "Horas em risco alto", "5 MAIORES EXPOSIÇÕES", decimais=0,
@@ -2138,7 +2132,8 @@ ESTILO_DA_TELA_CHEIA = f"""<style>
 # caixa_do_mapa_*) ocupa o que sobra embaixo dos filtros e o painel rola sozinho. Os contêineres do
 # Streamlit são itens flex com `flex: 1 1 0%`, que ignoram a altura: sem o `flex: none`, os dois lados
 # ficavam com a altura do conteúdo. Todo bloco do lado do mapa que tem a caixa dentro (o do fragmento,
-# o da tela cheia) cresce com ela. A imagem do boletim cabe na altura da caixa. A gaveta das retiradas,
+# o da tela cheia) cresce com ela. A imagem do boletim cabe na altura da caixa, com a régua embaixo, e
+# a caixa dela desce até 260 px, e não 380, para a régua não passar da tela. A gaveta das retiradas,
 # que flutua por cima das outras páginas (ESTILO_DA_GAVETA), fica parada dentro do painel
 PROPORCAO_DO_MAPA_E_PAINEL = [0.65, 0.35]
 ESTILO_DO_MAPA_E_PAINEL = """<style>
@@ -2147,13 +2142,16 @@ ESTILO_DO_MAPA_E_PAINEL = """<style>
     height: calc(100dvh - 4.4rem) !important; min-height: 620px; flex-wrap: nowrap}
 [class*="st-key-lado_do_mapa_"] div:has([class*="st-key-caixa_do_mapa_"]),
 [class*="st-key-caixa_do_mapa_"] {flex: 1 1 0 !important; min-height: 380px; display: flex; flex-direction: column}
-[class*="st-key-caixa_do_mapa_"] [data-testid="stElementContainer"]:has([data-testid="stImage"]) {flex: 1 1 0;
+[class*="st-key-caixa_do_mapa_"] > [data-testid="stElementContainer"]:has([data-testid="stImage"]) {flex: 1 1 0;
     min-height: 0}
-[class*="st-key-caixa_do_mapa_"] [data-testid="stElementContainer"]:has([data-testid="stImage"]) :is(
+[class*="st-key-caixa_do_mapa_"] > [data-testid="stElementContainer"]:has([data-testid="stImage"]) :is(
     [data-testid="stFullScreenFrame"], [data-testid="stFullScreenFrame"] > div, [data-testid="stImage"],
     [data-testid="stImageContainer"]) {height: 100%; min-height: 0; width: 100%; justify-content: center}
-[class*="st-key-caixa_do_mapa_"] [data-testid="stImage"] img {max-height: 100%; width: auto !important;
-    max-width: 100%; object-fit: contain}
+[class*="st-key-caixa_do_mapa_"] > [data-testid="stElementContainer"] [data-testid="stImage"] img {
+    max-height: 100%; width: auto !important; max-width: 100%; object-fit: contain}
+[class*="st-key-regua_caixa_do_mapa_"] {flex: none !important}
+[class*="st-key-lado_do_mapa_"] div:has([class*="st-key-caixa_do_mapa_"] > [data-testid="stElementContainer"] img),
+[class*="st-key-caixa_do_mapa_"]:has(> [data-testid="stElementContainer"] img) {min-height: 260px}
 [class*="st-key-painel_ao_lado_"] {overflow-y: auto; overflow-x: hidden; padding-right: 0.5rem; scrollbar-width: thin}
 [class*="st-key-painel_ao_lado_"] [class*="st-key-gaveta_retiradas_"] {position: static; width: auto !important;
     max-height: none; overflow: visible; padding: 0; z-index: auto}
@@ -5159,9 +5157,8 @@ def boletim_horario_previsto(prevista: Prevista, mapa: previsao.MapaPrevisto, ho
         escala = None if niveis is None else tuple(float(nivel) for nivel in niveis)
         png = mapa_previsto(("hora", modelo, rodada, hora), mapa.nome, mapa.paleta, mapa.unidade, mapa.decimais,
                             mapa.setas, rotulos, escala, _grade=grade, _estacoes=pontos)
-        imagem_na_caixa(png, caixa)
-        if escala is not None:
-            regua_do_boletim(barra_de_escala(mapa.paleta, escala, mapa.unidade), caixa)
+        imagem_na_caixa(png, caixa,
+                        None if escala is None else barra_de_escala(mapa.paleta, escala, mapa.unidade))
         no_estado = grade[base.dentro_uf]
         texto.caption(f"{np.nanmin(no_estado):.{mapa.decimais}f} a {np.nanmax(no_estado):.{mapa.decimais}f} "
                       f"{mapa.unidade} · {mapa.regra}.")
