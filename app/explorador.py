@@ -2182,15 +2182,16 @@ def cartao_do_painel(sobre: str, titulo: str, estado: str, ao_vivo: bool, detalh
             + (f'<div class="cab-detalhe">{html.escape(detalhe)}</div>' if detalhe else "") + "</div>")
 
 
-def numeros_do_painel(numeros: list[tuple[str, str, str]], titulo: str) -> str:
+def numeros_do_painel(numeros: list[tuple[str, str, str]], titulo: str, colunas: int | None = None) -> str:
     # Os cartões dos números, em grade, como os da Aprosoja/MS: (rótulo, valor, complemento). O valor já
     # vem em HTML (com a unidade em <small>); o rótulo e o complemento, que trazem nomes de estações, são
-    # escapados
+    # escapados. Com `colunas`, todos numa linha (os quatro níveis do risco), e não quantos couberem
     cartoes = "".join(f'<div class="num"><div class="num-rotulo">{html.escape(rotulo)}</div>'
                       f'<div class="num-valor">{valor}</div>'
                       f'<div class="num-sub" title="{html.escape(sub)}">{html.escape(sub)}</div></div>'
                       for rotulo, valor, sub in numeros)
-    return f'<div class="num-painel-titulo">{html.escape(titulo)}</div><div class="num-painel">{cartoes}</div>'
+    grade = f' style="grid-template-columns: repeat({colunas}, minmax(0, 1fr))"' if colunas else ""
+    return f'<div class="num-painel-titulo">{html.escape(titulo)}</div><div class="num-painel"{grade}>{cartoes}</div>'
 
 
 def dica_do_painel(texto: str) -> str:
@@ -2900,10 +2901,12 @@ def resto_do_mapa_da_chuva(evento, produto: variaveis.Produto, valores: pd.Serie
 
 def mapa_navegavel_do_risco(modo: str, hora, dia, avaliadas: dict, completas: list, do_produto: list,
                             nomes_do_estado: set[str], fora: set[str], escritos: bool, em_3d: bool, uf: str,
-                            recorte: config.Recorte, intervalo: tuple, imovel: car.Imovel | None = None) -> None:
+                            recorte: config.Recorte, intervalo: tuple, imovel: car.Imovel | None = None,
+                            info: DeltaGenerator | None = None) -> None:
     # A vista navegável da página Risco de Fogo: as classes da regra 30-30-30 no mapa que se aproxima
     # e se arrasta, com as três medidas no balão (no hora a hora). O clique abre as medidas do ponto
-    # ou da estação no período
+    # ou da estação no período, no painel ao lado (`info`, de 18/12/2026; o mapa vai onde a função é
+    # chamada, numa caixa da altura que sobra)
     hora_local = por_hora = None
     if modo == variaveis.HORA:
         grade, pontos = avaliadas[hora].grade, avaliadas[hora].estacoes
@@ -2946,51 +2949,55 @@ def mapa_navegavel_do_risco(modo: str, hora, dia, avaliadas: dict, completas: li
         imagem, relevo = interativo.imagem_de_classes(grade, malha_fina(uf).dentro), None
     mapa = mapa_interativo(imagem, pontos, uf, escritos, celulas, interativo.COR_DO_PONTO_ESCOLHIDO_NO_RISCO,
                            relevo, imovel)
-    evento = st.pydeck_chart(mapa, on_select="rerun", selection_mode="single-object",
-                             key=chave_do_mapa("mapa_risco_interativo", em_3d, imovel), height=ALTURA_MAPA)
-    escala_no_mapa("escala_mapa_risco_interativo", legenda_do_risco(vertical=True))
-    st.caption("Role para aproximar, arraste para deslocar, passe o mouse em qualquer ponto para ver o nível"
-               + (" e as três medidas interpoladas" if com_medidas
-                  else ", a hora em que ele veio, com as três medidas dela, e as horas em risco alto"
-                  if por_hora is not None else " e as horas em risco alto")
-               + ", e **clique** para ver as três medidas do ponto, ou as de uma estação, no período. A superfície "
-               "é a mesma do mapa do boletim: as três variáveis interpoladas separadas e a regra aplicada célula a "
-               "célula."
-               + (f" No relevo, cada nível sobe {interativo.metros_por_nivel() / 1000:.0f} km; **arraste com o "
-                  "botão direito** para inclinar e girar." if em_3d else "")
-               + nota_das_retiradas(fora))
-    titulo = "Risco de fogo na hora" if modo == variaveis.HORA else f"Risco de fogo: {legenda.lower()}"
-    with menu_de_baixar("interativo_risco"):
-        botao_do_geotiff("interativo_risco",
-                         nome_do_geotiff(boletim.nome_do_arquivo("Risco de fogo", uf,
-                                                                 carimbo_do_momento(modo, momento, intervalo))),
-                         geotiff_da_grade(grade, uf, titulo, quando, mapas.CREDITO, METODO_DO_RISCO, classes=True),
-                         AJUDA_DO_GEOTIFF_DO_RISCO)
+    with st.container(key="caixa_do_mapa_risco"):
+        evento = st.pydeck_chart(mapa, on_select="rerun", selection_mode="single-object",
+                                 key=chave_do_mapa("mapa_risco_interativo", em_3d, imovel), height="stretch")
+        escala_no_mapa("escala_mapa_risco_interativo", legenda_do_risco(vertical=True))
+    with info if info is not None else nullcontext():
+        st.caption("Role para aproximar, arraste para deslocar, passe o mouse em qualquer ponto para ver o nível"
+                   + (" e as três medidas interpoladas" if com_medidas
+                      else ", a hora em que ele veio, com as três medidas dela, e as horas em risco alto"
+                      if por_hora is not None else " e as horas em risco alto")
+                   + ", e **clique** para ver as três medidas do ponto, ou as de uma estação, no período. A superfície "
+                   "é a mesma do mapa do boletim: as três variáveis interpoladas separadas e a regra aplicada célula a "
+                   "célula."
+                   + (f" No relevo, cada nível sobe {interativo.metros_por_nivel() / 1000:.0f} km; **arraste com o "
+                      "botão direito** para inclinar e girar." if em_3d else "")
+                   + nota_das_retiradas(fora))
+        titulo = "Risco de fogo na hora" if modo == variaveis.HORA else f"Risco de fogo: {legenda.lower()}"
+        with menu_de_baixar("interativo_risco"):
+            botao_do_geotiff("interativo_risco",
+                             nome_do_geotiff(boletim.nome_do_arquivo("Risco de fogo", uf,
+                                                                     carimbo_do_momento(modo, momento, intervalo))),
+                             geotiff_da_grade(grade, uf, titulo, quando, mapas.CREDITO, METODO_DO_RISCO, classes=True),
+                             AJUDA_DO_GEOTIFF_DO_RISCO)
 
-    if imovel is not None:
-        paineis_dos_imoveis(imovel, celulas, uf, legenda, risco_na_tabela,
-                            lambda escolhido: painel_do_risco_no_imovel(celulas, escolhido, avaliadas, uf, legenda,
-                                                                        recorte.fuso, hora_local),
-                            "imovel_do_grafico_risco")
-    # O ponto ou a estação clicada fica escolhida enquanto o deslizante anda, até outro clique
-    objetos = evento.selection.get("objects", {}) if evento is not None else {}
-    celula_clicada = objetos.get("pontos") or objetos.get(PONTOS_NO_RELEVO)
-    if objetos.get("estacoes"):
-        st.session_state["escolha_risco_interativo"] = ("estacao", objetos["estacoes"][0]["titulo"])
-    elif celula_clicada:
-        st.session_state["escolha_risco_interativo"] = ("ponto", int(celula_clicada[0]["celula"]))
-    tipo, escolhida = st.session_state.get("escolha_risco_interativo", (None, None))
-    if tipo == "ponto":
-        painel_do_risco_no_ponto(celulas, escolhida, avaliadas, uf, legenda, recorte.fuso, hora_local)
-    elif tipo == "estacao" and escolhida in nomes_do_estado:
-        st.subheader(escolhida)
-        serie = interativo.serie_da_estacao(completas, escolhida, recorte.fuso)
-        for grafico in graficos_do_risco(serie, hora_local):
-            st.altair_chart(grafico, width="stretch")
-        st.caption(f"A linha tracejada é o limiar de cada condição ({config.LIMIAR_TEMP_MAX:g} °C, "
-                   f"{config.LIMIAR_UMIDADE_MIN:g} % e {config.LIMIAR_RAJADA:g} km/h); os pontos vermelhos, "
-                   "as horas em que ela valeu." + (" A linha azul é a hora do mapa." if hora_local is not None
-                                                   else "") + NAVEGAR_NO_GRAFICO)
+        if imovel is not None:
+            paineis_dos_imoveis(imovel, celulas, uf, legenda, risco_na_tabela,
+                                lambda escolhido: painel_do_risco_no_imovel(celulas, escolhido, avaliadas, uf, legenda,
+                                                                            recorte.fuso, hora_local),
+                                "imovel_do_grafico_risco")
+        # O ponto ou a estação clicada fica escolhida enquanto o deslizante anda, até outro clique
+        objetos = evento.selection.get("objects", {}) if evento is not None else {}
+        celula_clicada = objetos.get("pontos") or objetos.get(PONTOS_NO_RELEVO)
+        if objetos.get("estacoes"):
+            st.session_state["escolha_risco_interativo"] = ("estacao", objetos["estacoes"][0]["titulo"])
+        elif celula_clicada:
+            st.session_state["escolha_risco_interativo"] = ("ponto", int(celula_clicada[0]["celula"]))
+        tipo, escolhida = st.session_state.get("escolha_risco_interativo", (None, None))
+        if tipo is None and imovel is None:
+            st.html(dica_do_painel("Clique num ponto do mapa ou numa estação para ver as três medidas dele aqui."))
+        if tipo == "ponto":
+            painel_do_risco_no_ponto(celulas, escolhida, avaliadas, uf, legenda, recorte.fuso, hora_local)
+        elif tipo == "estacao" and escolhida in nomes_do_estado:
+            st.subheader(escolhida)
+            serie = interativo.serie_da_estacao(completas, escolhida, recorte.fuso)
+            for grafico in graficos_do_risco(serie, hora_local):
+                st.altair_chart(grafico, width="stretch")
+            st.caption(f"A linha tracejada é o limiar de cada condição ({config.LIMIAR_TEMP_MAX:g} °C, "
+                       f"{config.LIMIAR_UMIDADE_MIN:g} % e {config.LIMIAR_RAJADA:g} km/h); os pontos vermelhos, "
+                       "as horas em que ela valeu." + (" A linha azul é a hora do mapa." if hora_local is not None
+                                                       else "") + NAVEGAR_NO_GRAFICO)
 
 
 # =====================================================
@@ -3710,23 +3717,76 @@ def cascata_das_escolhidas(estacoes: pd.DataFrame, leituras: pd.DataFrame, de, a
 # A regra 30-30-30 é a mesma dos produtos, importada de modulos/produtos/risco_fogo.py: a tela e o
 # relatório não podem dizer números diferentes sobre a mesma hora. O dado é o mesmo da página Mapas
 # (mesma janela, mesma chave de cache): esta página não custa consulta nenhuma a mais à API
+SOBRE_O_RISCO = (f"Conta quantas das três condições valem **em cada hora**: temperatura máxima ≥ "
+                 f"{config.LIMIAR_TEMP_MAX:g} °C, umidade mínima ≤ {config.LIMIAR_UMIDADE_MIN:g} % e rajada ≥ "
+                 f"{config.LIMIAR_RAJADA:g} km/h. Hora a hora porque os extremos do dia acontecem em horários "
+                 "diferentes: 32 °C às 15 h, 28 % às 18 h e rajada às 03 h não são um dia de risco alto.")
+
+
+def numeros_do_risco(niveis: pd.Series) -> list[tuple[str, str, str]]:
+    # Os cartões do painel: quantas estações do estado (sem as retiradas, como no mapa) em cada nível,
+    # do alto para o sem condição, com o quadrado na cor do nível, como na legenda
+    niveis = pd.to_numeric(niveis, errors="coerce").dropna().astype(int)
+    if niveis.empty:
+        return []
+    total = f"de {inteiro_br(len(niveis))} estações"
+    return [(rotulo, f'<span style="display:inline-block;width:0.75rem;height:0.75rem;border-radius:2px;'
+                     f'background:{cor};margin-right:0.4rem"></span>{inteiro_br(int((niveis == nivel).sum()))}', total)
+            for nivel, (rotulo, cor) in reversed(list(enumerate(zip(config.ROTULOS_RISCO, config.CORES_RISCO))))]
+
+
 def pagina_risco() -> None:
-    st.title("Risco de Fogo")
-    aviso = st.container()
+    # Desde 18/12/2026, com o mapa à esquerda e o painel à direita (mapa_e_painel), como a Chuva: à
+    # esquerda, os controles, a linha do tempo e o mapa; no painel, o cartão no lugar do título, as
+    # estações em cada nível, a legenda e o "Baixar" do mapa, as medidas do ponto clicado, a gaveta das
+    # retiradas, a tabela e os gráficos do período, e a regra, em "Sobre o risco de fogo"
+    lado, painel = mapa_e_painel("risco")
+    with lado:
+        corpo_do_risco(lado, painel)
+
+
+def corpo_do_risco(lado: DeltaGenerator, painel: DeltaGenerator) -> None:
+    filtros = filtros_do_mapa(lado, "risco")
+    cartao, aviso, lugar_dos_numeros, info, lugar_da_gaveta, embaixo = (
+        painel.empty(), *(painel.container() for _ in range(5)))
+    cartao.html(cartao_do_painel("Observado · estações", "Risco de Fogo", "Regra 30-30-30, hora a hora", False))
+    with painel.expander("Sobre o risco de fogo", icon=":material/info:", key="expansor_sobre_o_risco"):
+        st.caption(SOBRE_O_RISCO)
     sem_token()
     uf, recorte, intervalo, estacoes, imovel = barra_do_observado(aviso)
     inicio, fim = janela_do_periodo(intervalo, recorte)
     periodo_painel = config.Periodo.de_datas(*intervalo, fuso=recorte.fuso)
-    st.caption(f"Conta quantas das três condições valem **em cada hora**: temperatura máxima ≥ "
-               f"{config.LIMIAR_TEMP_MAX:g} °C, umidade mínima ≤ {config.LIMIAR_UMIDADE_MIN:g} % e rajada ≥ "
-               f"{config.LIMIAR_RAJADA:g} km/h. Hora a hora porque os extremos do dia acontecem em horários "
-               "diferentes: 32 °C às 15 h, 28 % às 18 h e rajada às 03 h não são um dia de risco alto.")
-    agregacao, vista_tela = st.columns([2, 1])
-    rotulo_modo = agregacao.segmented_control("Agregação", list(MODOS_MAPA), default=list(MODOS_MAPA)[0],
-                                              key="modo_risco") or list(MODOS_MAPA)[0]
+    rotulo_modo = filtros.segmented_control("Agregação", list(MODOS_MAPA), default=list(MODOS_MAPA)[0],
+                                            key="modo_risco", width="content") or list(MODOS_MAPA)[0]
     modo = MODOS_MAPA[rotulo_modo]
-    vista = vista_tela.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0],
-                                         key="vista_risco") or VISTAS_DO_MAPA[0]
+    vista = filtros.segmented_control("Mapa", VISTAS_DO_MAPA, default=VISTAS_DO_MAPA[0], key="vista_risco",
+                                      width="content") or VISTAS_DO_MAPA[0]
+    # As opções do desenho num menu, para a linha de cima caber numa linha só
+    with filtros.popover("Opções", icon=":material/tune:", key="opcoes_risco"):
+        # Ligada por padrão desde 13/10/2026, a pedido da equipe: o nível de cada estação é o que se
+        # procura primeiro no mapa
+        detalhes = st.checkbox(
+            "Mostrar o nível de cada estação", value=True, key="detalhes_risco",
+            help="O nível escrito em cada estação e, no boletim hora a hora, um ponto abaixo dela para cada "
+                 "condição atendida. Por dia e no período inteiro sai só o nível: eles juntam horas diferentes, e as "
+                 "condições de uma hora não representam o dia.")
+        so_alto = st.checkbox(
+            f"Só as horas em que alguma estação chegou ao {config.ROTULOS_RISCO[risco.NIVEL_ALTO].lower()}",
+            value=False, key="so_risco_alto", disabled=modo != variaveis.HORA,
+            help="Só no hora a hora. O deslizante passa a parar só nessas horas. O critério é o nível medido nas "
+                 "estações, e não o da superfície: ela pode mostrar nível 2 onde nenhuma estação chegou a 2."
+        ) and modo == variaveis.HORA
+        em_3d = st.checkbox(
+            "Relevo 3D", value=False, key="relevo_risco", disabled=vista != VISTAS_DO_MAPA[0],
+            help="Só no mapa navegável. O nível vira altura: cada nível sobe um degrau, e o risco alto chega a 100 "
+                 "km; o mapa abre inclinado. Arraste com o botão direito para inclinar e girar."
+        ) and vista == VISTAS_DO_MAPA[0]
+    # No navegável do período, o pior nível traz as horas em risco alto no balão; no boletim, um por vez
+    mapa_do_periodo = MAPAS_DO_PERIODO_NO_RISCO[0]
+    if modo == variaveis.PERIODO and vista == VISTAS_DO_MAPA[1]:
+        mapa_do_periodo = filtros.segmented_control("Mapa do período", MAPAS_DO_PERIODO_NO_RISCO,
+                                                    default=MAPAS_DO_PERIODO_NO_RISCO[0], key="mapa_periodo_risco",
+                                                    width="content") or MAPAS_DO_PERIODO_NO_RISCO[0]
     if not carregar_todas_as_estacoes(uf, estacoes, "liberar_risco"):
         return
     leituras, _ = carregar_leituras(tuple(estacoes["CD_ESTACAO"]), tuple(estacoes["Estação"]), inicio, fim, uf)
@@ -3747,7 +3807,8 @@ def pagina_risco() -> None:
         return
     # Os mapas saem sem as estações retiradas (as três medidas delas); os gráficos e a tabela, com todas.
     # Sem retirada nenhuma, a avaliação é a mesma e não se refaz
-    gaveta_das_retiradas("risco", ["Risco de Fogo"], estacoes, vizinhas)
+    with lugar_da_gaveta:
+        gaveta_das_retiradas("risco", ["Risco de Fogo"], estacoes, vizinhas)
     fora = retiradas_da_variavel("Risco de Fogo")
     avaliadas_mapa = avaliadas
     if fora:
@@ -3756,58 +3817,60 @@ def pagina_risco() -> None:
         if sem_elas:
             avaliadas_mapa = sem_elas
         else:
-            st.warning(f"Sem as estações retiradas, nenhuma hora fica com {config.MIN_ESTACOES_INTERPOLACAO} estações "
-                       "com as três medidas: os mapas saem com todas.")
+            aviso.warning(f"Sem as estações retiradas, nenhuma hora fica com {config.MIN_ESTACOES_INTERPOLACAO} "
+                          "estações com as três medidas: os mapas saem com todas.")
             fora = set()
     horaria = risco.hora_a_hora(do_produto)
     ordem = ordem_das_estacoes(horaria)
     tabela_risco = risco.resumo(do_produto, periodo_painel, uf)
 
-    detalhes_tela, opcao_tela, relevo_tela = st.columns(3)
-    # Ligada por padrão desde 13/10/2026, a pedido da equipe: o nível de cada estação é o que se procura
-    # primeiro no mapa
-    detalhes = detalhes_tela.checkbox(
-        "Mostrar o nível de cada estação", value=True, key="detalhes_risco",
-        help="O nível escrito em cada estação e, no boletim hora a hora, um ponto abaixo dela para cada condição "
-             "atendida. Por dia e no período inteiro sai só o nível: eles juntam horas diferentes, e as condições de "
-             "uma hora não representam o dia.")
-    em_3d = vista == VISTAS_DO_MAPA[0] and relevo_tela.checkbox(
-        "Relevo 3D", value=False, key="relevo_risco",
-        help="O nível vira altura: cada nível sobe um degrau, e o risco alto chega a 100 km; o mapa abre inclinado. "
-             "Arraste com o botão direito para inclinar e girar.")
     hora = dia = None
-    mostradas, mapa_do_periodo = avaliadas_mapa, MAPAS_DO_PERIODO_NO_RISCO[0]
+    mostradas = avaliadas_mapa
     if modo == variaveis.HORA:
-        so_alto = opcao_tela.checkbox(
-            f"Só as horas em que alguma estação chegou ao {config.ROTULOS_RISCO[risco.NIVEL_ALTO].lower()}",
-            value=False, key="so_risco_alto",
-            help="O deslizante passa a parar só nessas horas. O critério é o nível medido nas estações, e não o da "
-                 "superfície: ela pode mostrar nível 2 onde nenhuma estação chegou a 2.")
         mostradas = risco.horas_que_interessam(avaliadas_mapa) if so_alto else avaliadas_mapa
         if not mostradas:
             st.info(f"Nenhuma estação chegou ao {config.ROTULOS_RISCO[risco.NIVEL_ALTO].lower()} em hora nenhuma do "
-                    "período. Desligue a caixa acima para ver todas as horas.")
+                    "período. Desligue a caixa em Opções para ver todas as horas.")
         else:
             hora = linha_do_tempo("Quando", list(mostradas), "quando_risco",
                                   lambda marca: f"{marca.tz_convert(recorte.fuso):%d/%m %H:%M}",
                                   dia_de=lambda marca: marca.tz_convert(recorte.fuso).date())
     elif modo == variaveis.DIA:
         dia = linha_do_tempo("Dia", list(risco.por_dia(avaliadas_mapa)), "dia_risco", lambda data: f"{data:%d/%m/%Y}")
-    elif vista == VISTAS_DO_MAPA[1]:
-        # No navegável do período, o pior nível traz as horas em risco alto no balão; no boletim, um por vez
-        mapa_do_periodo = opcao_tela.segmented_control("Mapa do período", MAPAS_DO_PERIODO_NO_RISCO,
-                                                       default=MAPAS_DO_PERIODO_NO_RISCO[0],
-                                                       key="mapa_periodo_risco") or MAPAS_DO_PERIODO_NO_RISCO[0]
     if modo != variaveis.HORA or hora is not None:
+        # O cartão e os números do que o mapa mostra: as estações do estado, sem as retiradas
+        if modo == variaveis.HORA:
+            na_hora = avaliadas_mapa[hora].estacoes
+            niveis = na_hora.loc[na_hora["Estação"].isin(nomes_do_estado - fora), risco_fogo.COLUNA_NIVEL_HORA]
+            estado = f"Na hora · {hora.tz_convert(recorte.fuso):%d/%m/%Y %H:%M}"
+        elif modo == variaveis.DIA:
+            do_dia = risco.estacoes_do_dia(avaliadas_mapa, dia)
+            niveis = (do_dia.loc[do_dia["Estação"].isin(nomes_do_estado - fora), risco_fogo.COLUNA_NIVEL_HORA]
+                      if not do_dia.empty else pd.Series(dtype=float))
+            estado = f"Pior nível do dia · {dia:%d/%m/%Y}"
+        else:
+            niveis = (retiradas.retirar(tabela_risco, fora)[risco_fogo.COLUNA_NIVEL] if not tabela_risco.empty
+                      else pd.Series(dtype=float))
+            estado = (f"{mapa_do_periodo if vista == VISTAS_DO_MAPA[1] else 'Pior nível'} no período · "
+                      f"{texto_do_periodo(intervalo)}")
+        cartao.html(cartao_do_painel(f"Observado · {uf}", "Risco de Fogo", estado, False,
+                                     f"{config.LIMIAR_TEMP_MAX:g} °C, {config.LIMIAR_UMIDADE_MIN:g} % e "
+                                     f"{config.LIMIAR_RAJADA:g} km/h, hora a hora"))
+        numeros = numeros_do_risco(niveis)
+        if numeros:
+            lugar_dos_numeros.html(numeros_do_painel(numeros, "Estações em cada nível", colunas=len(numeros)))
         if vista == VISTAS_DO_MAPA[0]:
             mapa_navegavel_do_risco(modo, hora, dia, avaliadas_mapa, completas, do_produto, nomes_do_estado, fora,
-                                    detalhes, em_3d, uf, recorte, intervalo, imovel)
+                                    detalhes, em_3d, uf, recorte, intervalo, imovel, info)
         else:
             boletim_do_risco(modo, hora, dia, mostradas, avaliadas_mapa, tabela_risco, nomes_do_estado, fora,
-                             detalhes, mapa_do_periodo, uf, recorte, intervalo, periodo_painel)
+                             detalhes, mapa_do_periodo, uf, recorte, intervalo, periodo_painel, info)
+    with embaixo:
+        graficos_do_periodo_no_risco(tabela_risco, horaria, ordem, intervalo)
 
-    # --- embaixo, em qualquer modo e nas duas vistas ---------------------------------------------
-    st.divider()
+
+def graficos_do_periodo_no_risco(tabela_risco: pd.DataFrame, horaria: pd.DataFrame, ordem, intervalo: tuple) -> None:
+    # No painel, embaixo do mapa, em qualquer modo e nas duas vistas
     st.subheader("Por estação, no período")
     st.caption("Da estação de maior risco para a de menor. As colunas são as mesmas da planilha que o `main.py` "
                "gera para o produto.")
@@ -3837,115 +3900,119 @@ def pagina_risco() -> None:
 
 def boletim_do_risco(modo: str, hora, dia, mostradas: dict, avaliadas: dict, tabela_risco: pd.DataFrame,
                      nomes_do_estado: set[str], fora: set[str], detalhes: bool, mapa_do_periodo: str, uf: str,
-                     recorte: config.Recorte, intervalo: tuple, periodo_painel: config.Periodo) -> None:
+                     recorte: config.Recorte, intervalo: tuple, periodo_painel: config.Periodo,
+                     info: DeltaGenerator) -> None:
     # A vista do boletim da página Risco de Fogo: o PNG do mapa como o main.py desenha, com o menu de
-    # baixar, que no hora a hora tem também o GIF da sequência
-    _, meio, _ = st.columns([1, 3, 1])
-    with meio:
-        if modo == variaveis.HORA:
-            avaliada = avaliadas[hora]
-            # As de apoio já entraram na grade; nos pontos e na contagem, só as do estado
-            do_estado_na_hora = avaliada.estacoes[avaliada.estacoes["Estação"].isin(nomes_do_estado)]
-            local = hora.tz_convert(recorte.fuso)
-            png = mapa_de_risco(avaliada.grade, do_estado_na_hora, risco_fogo.COLUNA_NIVEL_HORA,
-                                f"{local:%d/%m/%Y %H:%M}", detalhes, uf)
-            if png is None:
-                st.warning("Sem estações com as três medidas nessa hora.")
-                return
+    # baixar, que no hora a hora tem também o GIF da sequência. Desde 18/12/2026, com o mapa à esquerda
+    # e o painel à direita: a imagem na caixa do mapa, e a legenda, o menu e o GIF em `info`, no painel
+    if modo == variaveis.HORA:
+        avaliada = avaliadas[hora]
+        # As de apoio já entraram na grade; nos pontos e na contagem, só as do estado
+        do_estado_na_hora = avaliada.estacoes[avaliada.estacoes["Estação"].isin(nomes_do_estado)]
+        local = hora.tz_convert(recorte.fuso)
+        png = mapa_de_risco(avaliada.grade, do_estado_na_hora, risco_fogo.COLUNA_NIVEL_HORA,
+                            f"{local:%d/%m/%Y %H:%M}", detalhes, uf)
+        if png is None:
+            st.warning("Sem estações com as três medidas nessa hora.")
+            return
+        with st.container(key="caixa_do_mapa_risco"):
             st.image(png, width="stretch")
-            quantas = (do_estado_na_hora[risco_fogo.COLUNA_NIVEL_HORA] == risco.NIVEL_ALTO).sum()
-            st.caption(f"{len(do_estado_na_hora)} estações do estado com as três medidas · {quantas} no risco alto · "
-                       "as três variáveis são interpoladas separadas e a regra é aplicada célula a célula.")
-            # Com o nível e as condições de cada estação, como o mapa horário do main.py, mesmo com a caixa
-            # do nível desligada na tela
-            espec_hora = risco_fogo.espec_da_hora(local, uf)
-            instantes = tuple(animacao.passos(list(mostradas)))
-            gif = None
-            with menu_de_baixar("risco"):
-                botao_do_png(png, "baixar_risco", f"Mapa_risco_fogo_{local:%Y%m%d_%H}h.png")
-                botao_do_boletim("risco", f"{espec_hora.arquivo}_{local:%Y%m%d_%H}h.png",
-                                 desenho_de_classes(avaliada.grade, do_estado_na_hora, risco_fogo.COLUNA_NIVEL_HORA,
-                                                    espec_hora, uf, risco_fogo.indicadores_condicoes()))
-                botao_do_geotiff("risco",
-                                 nome_do_geotiff(f"{espec_hora.arquivo}_{local:%Y%m%d_%H}h.png"),
-                                 geotiff_da_grade(avaliada.grade, uf, "Risco de fogo na hora",
-                                                  f"{local:%d/%m/%Y %H:%M}", mapas.CREDITO, METODO_DO_RISCO,
-                                                  classes=True),
-                                 AJUDA_DO_GEOTIFF_DO_RISCO)
-                # Como nos Mapas: o "Gerar GIF" desenha ali mesmo e vira "Baixar GIF"
-                if not st.session_state.get("gif_risco"):
-                    st.button("Gerar GIF", key="botao_gif_risco", help=f"{len(instantes)} quadros.",
-                              on_click=lambda: st.session_state.update(gif_risco=True), **estilo_do_menu(ICONE_GIF))
-                else:
-                    gif = gif_do_risco(instantes, detalhes, uf, mostradas, nomes_do_estado, tuple(sorted(fora)))
-                    if gif is not None:
-                        st.download_button("Baixar GIF", gif, mime="image/gif", key="baixar_gif_risco",
-                                           on_click="ignore", **estilo_do_menu(ICONE_GIF),
-                                           file_name=f"Animacao_risco_fogo_{intervalo[0]:%Y%m%d}_a_"
-                                                     f"{intervalo[1]:%Y%m%d}.gif")
-            if gif is not None:
-                st.image(gif, width="stretch")
-                st.caption(f"{len(instantes)} quadros. {len(gif) / 1e6:.1f} MB.")
-        elif modo == variaveis.DIA:
-            dias = risco.por_dia(avaliadas)
-            do_dia = risco.estacoes_do_dia(avaliadas, dia)
-            do_dia = do_dia[do_dia["Estação"].isin(nomes_do_estado)]
-            png = mapa_de_risco(dias[dia], do_dia, risco_fogo.COLUNA_NIVEL_HORA, f"{dia:%d/%m/%Y}", detalhes, uf)
-            if png is None:
-                st.warning("Sem estações com as três medidas nesse dia.")
-                return
+        quantas = (do_estado_na_hora[risco_fogo.COLUNA_NIVEL_HORA] == risco.NIVEL_ALTO).sum()
+        info.caption(f"{len(do_estado_na_hora)} estações do estado com as três medidas · {quantas} no risco alto · "
+                   "as três variáveis são interpoladas separadas e a regra é aplicada célula a célula.")
+        # Com o nível e as condições de cada estação, como o mapa horário do main.py, mesmo com a caixa
+        # do nível desligada na tela
+        espec_hora = risco_fogo.espec_da_hora(local, uf)
+        instantes = tuple(animacao.passos(list(mostradas)))
+        gif = None
+        with menu_de_baixar("risco", info):
+            botao_do_png(png, "baixar_risco", f"Mapa_risco_fogo_{local:%Y%m%d_%H}h.png")
+            botao_do_boletim("risco", f"{espec_hora.arquivo}_{local:%Y%m%d_%H}h.png",
+                             desenho_de_classes(avaliada.grade, do_estado_na_hora, risco_fogo.COLUNA_NIVEL_HORA,
+                                                espec_hora, uf, risco_fogo.indicadores_condicoes()))
+            botao_do_geotiff("risco",
+                             nome_do_geotiff(f"{espec_hora.arquivo}_{local:%Y%m%d_%H}h.png"),
+                             geotiff_da_grade(avaliada.grade, uf, "Risco de fogo na hora",
+                                              f"{local:%d/%m/%Y %H:%M}", mapas.CREDITO, METODO_DO_RISCO,
+                                              classes=True),
+                             AJUDA_DO_GEOTIFF_DO_RISCO)
+            # Como nos Mapas: o "Gerar GIF" desenha ali mesmo e vira "Baixar GIF"
+            if not st.session_state.get("gif_risco"):
+                st.button("Gerar GIF", key="botao_gif_risco", help=f"{len(instantes)} quadros.",
+                          on_click=lambda: st.session_state.update(gif_risco=True), **estilo_do_menu(ICONE_GIF))
+            else:
+                gif = gif_do_risco(instantes, detalhes, uf, mostradas, nomes_do_estado, tuple(sorted(fora)))
+                if gif is not None:
+                    st.download_button("Baixar GIF", gif, mime="image/gif", key="baixar_gif_risco",
+                                       on_click="ignore", **estilo_do_menu(ICONE_GIF),
+                                       file_name=f"Animacao_risco_fogo_{intervalo[0]:%Y%m%d}_a_"
+                                                 f"{intervalo[1]:%Y%m%d}.gif")
+        if gif is not None:
+            info.image(gif, width="stretch")
+            info.caption(f"{len(instantes)} quadros. {len(gif) / 1e6:.1f} MB.")
+    elif modo == variaveis.DIA:
+        dias = risco.por_dia(avaliadas)
+        do_dia = risco.estacoes_do_dia(avaliadas, dia)
+        do_dia = do_dia[do_dia["Estação"].isin(nomes_do_estado)]
+        png = mapa_de_risco(dias[dia], do_dia, risco_fogo.COLUNA_NIVEL_HORA, f"{dia:%d/%m/%Y}", detalhes, uf)
+        if png is None:
+            st.warning("Sem estações com as três medidas nesse dia.")
+            return
+        with st.container(key="caixa_do_mapa_risco"):
             st.image(png, width="stretch")
-            st.caption("O **pior** nível que cada lugar alcançou no dia — e não o de uma hora específica. Um dia é de "
-                       "risco alto se houve uma hora em que as três condições valeram juntas.")
-            espec_dia = risco_fogo.espec_nivel_maximo(uf, f"{dia:%d/%m/%Y}")
-            with menu_de_baixar("risco_dia"):
-                botao_do_png(png, "baixar_risco_dia", f"Mapa_risco_fogo_{dia:%Y%m%d}.png")
-                botao_do_boletim("risco_dia", f"{espec_dia.arquivo}_{dia:%Y%m%d}_interpolado.png",
-                                 desenho_de_classes(dias[dia], do_dia, risco_fogo.COLUNA_NIVEL_HORA, espec_dia, uf))
-                botao_do_geotiff("risco_dia",
-                                 nome_do_geotiff(f"{espec_dia.arquivo}_{dia:%Y%m%d}_interpolado.png"),
-                                 geotiff_da_grade(dias[dia], uf, "Risco de fogo: pior nível do dia",
-                                                  f"{dia:%d/%m/%Y}", mapas.CREDITO, METODO_DO_RISCO, classes=True),
+        info.caption("O **pior** nível que cada lugar alcançou no dia — e não o de uma hora específica. Um dia é de "
+                   "risco alto se houve uma hora em que as três condições valeram juntas.")
+        espec_dia = risco_fogo.espec_nivel_maximo(uf, f"{dia:%d/%m/%Y}")
+        with menu_de_baixar("risco_dia", info):
+            botao_do_png(png, "baixar_risco_dia", f"Mapa_risco_fogo_{dia:%Y%m%d}.png")
+            botao_do_boletim("risco_dia", f"{espec_dia.arquivo}_{dia:%Y%m%d}_interpolado.png",
+                             desenho_de_classes(dias[dia], do_dia, risco_fogo.COLUNA_NIVEL_HORA, espec_dia, uf))
+            botao_do_geotiff("risco_dia",
+                             nome_do_geotiff(f"{espec_dia.arquivo}_{dia:%Y%m%d}_interpolado.png"),
+                             geotiff_da_grade(dias[dia], uf, "Risco de fogo: pior nível do dia",
+                                              f"{dia:%d/%m/%Y}", mapas.CREDITO, METODO_DO_RISCO, classes=True),
+                             AJUDA_DO_GEOTIFF_DO_RISCO)
+    else:
+        # Os pontos dos mapas sem as retiradas; a tabela embaixo, com todas. Os nomes de arquivo são os
+        # que o main.py daria a esses mapas, para o mesmo período
+        pontos_risco = retiradas.retirar(tabela_risco, fora)
+        sufixo = f"{periodo_painel.identificador}_interpolado.png"
+        janela_risco = periodo_painel.descrever_janela(*periodo_painel.janela)
+        periodo_escolhido = texto_do_periodo(intervalo)
+        if mapa_do_periodo == MAPAS_DO_PERIODO_NO_RISCO[0]:
+            pior = risco.pior_nivel(avaliadas)
+            png = mapa_de_risco(pior, pontos_risco, risco_fogo.COLUNA_NIVEL, periodo_escolhido, detalhes, uf)
+            if png is None:
+                return
+            with st.container(key="caixa_do_mapa_risco"):
+                st.image(png, width="stretch")
+            info.caption("O maior nível que cada lugar alcançou em alguma hora da janela.")
+            espec_pior = risco_fogo.espec_nivel_maximo(uf, janela_risco)
+            with menu_de_baixar("risco_periodo", info):
+                botao_do_boletim("risco_periodo", f"{espec_pior.arquivo}_{sufixo}",
+                                 desenho_de_classes(pior, pontos_risco, risco_fogo.COLUNA_NIVEL, espec_pior, uf))
+                botao_do_geotiff("risco_periodo", nome_do_geotiff(f"{espec_pior.arquivo}_{sufixo}"),
+                                 geotiff_da_grade(pior, uf, "Risco de fogo: pior nível do período", janela_risco,
+                                                  mapas.CREDITO, METODO_DO_RISCO, classes=True),
                                  AJUDA_DO_GEOTIFF_DO_RISCO)
         else:
-            # Os pontos dos mapas sem as retiradas; a tabela embaixo, com todas. Os nomes de arquivo são os
-            # que o main.py daria a esses mapas, para o mesmo período
-            pontos_risco = retiradas.retirar(tabela_risco, fora)
-            sufixo = f"{periodo_painel.identificador}_interpolado.png"
-            janela_risco = periodo_painel.descrever_janela(*periodo_painel.janela)
-            periodo_escolhido = texto_do_periodo(intervalo)
-            if mapa_do_periodo == MAPAS_DO_PERIODO_NO_RISCO[0]:
-                pior = risco.pior_nivel(avaliadas)
-                png = mapa_de_risco(pior, pontos_risco, risco_fogo.COLUNA_NIVEL, periodo_escolhido, detalhes, uf)
-                if png is None:
-                    return
-                st.image(png, width="stretch")
-                st.caption("O maior nível que cada lugar alcançou em alguma hora da janela.")
-                espec_pior = risco_fogo.espec_nivel_maximo(uf, janela_risco)
-                with menu_de_baixar("risco_periodo"):
-                    botao_do_boletim("risco_periodo", f"{espec_pior.arquivo}_{sufixo}",
-                                     desenho_de_classes(pior, pontos_risco, risco_fogo.COLUNA_NIVEL, espec_pior, uf))
-                    botao_do_geotiff("risco_periodo", nome_do_geotiff(f"{espec_pior.arquivo}_{sufixo}"),
-                                     geotiff_da_grade(pior, uf, "Risco de fogo: pior nível do período", janela_risco,
-                                                      mapas.CREDITO, METODO_DO_RISCO, classes=True),
-                                     AJUDA_DO_GEOTIFF_DO_RISCO)
-            else:
-                exposicao = risco.horas_em_risco_alto(avaliadas)
-                png_horas = mapa_de_horas_altas(exposicao, pontos_risco, periodo_escolhido, detalhes, uf)
-                if png_horas is None:
-                    return
+            exposicao = risco.horas_em_risco_alto(avaliadas)
+            png_horas = mapa_de_horas_altas(exposicao, pontos_risco, periodo_escolhido, detalhes, uf)
+            if png_horas is None:
+                return
+            with st.container(key="caixa_do_mapa_risco"):
                 st.image(png_horas, width="stretch")
-                st.caption(f"Em quantas horas cada lugar esteve no risco alto — no máximo {int(exposicao.max())} h em "
-                           "alguma célula do estado.")
-                espec_horas = risco_fogo.espec_horas_em_risco_alto(uf, janela_risco)
-                with menu_de_baixar("risco_horas"):
-                    botao_do_boletim("risco_horas", f"{espec_horas.arquivo}_{sufixo}",
-                                     desenho_das_horas(exposicao, pontos_risco, espec_horas, uf))
-                    botao_do_geotiff("risco_horas",
-                                     nome_do_geotiff(f"{espec_horas.arquivo}_{sufixo}"),
-                                     geotiff_da_grade(exposicao, uf, "Horas em risco alto", janela_risco,
-                                                      mapas.CREDITO, METODO_DO_RISCO, classes=False, unidade="h"),
-                                     AJUDA_DO_GEOTIFF_DAS_HORAS)
+            info.caption(f"Em quantas horas cada lugar esteve no risco alto — no máximo {int(exposicao.max())} h em "
+                       "alguma célula do estado.")
+            espec_horas = risco_fogo.espec_horas_em_risco_alto(uf, janela_risco)
+            with menu_de_baixar("risco_horas", info):
+                botao_do_boletim("risco_horas", f"{espec_horas.arquivo}_{sufixo}",
+                                 desenho_das_horas(exposicao, pontos_risco, espec_horas, uf))
+                botao_do_geotiff("risco_horas",
+                                 nome_do_geotiff(f"{espec_horas.arquivo}_{sufixo}"),
+                                 geotiff_da_grade(exposicao, uf, "Horas em risco alto", janela_risco,
+                                                  mapas.CREDITO, METODO_DO_RISCO, classes=False, unidade="h"),
+                                 AJUDA_DO_GEOTIFF_DAS_HORAS)
 
 
 # =====================================================
