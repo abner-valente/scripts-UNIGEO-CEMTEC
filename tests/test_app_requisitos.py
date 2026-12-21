@@ -23,9 +23,11 @@ RAIZ = Path(__file__).resolve().parent.parent
 REQUISITOS = RAIZ / "app" / "requirements.txt"
 
 # Os módulos do painel que a tela importa. O explorador.py fica de fora: importá-lo executa a
-# página inteira, que precisa do Streamlit rodando.
-MODULOS = ["animacao", "camadas", "chuva", "dados", "previsao", "qualidade", "rios", "risco", "servicos", "superficie",
-           "variaveis"]
+# página inteira, que precisa do Streamlit rodando. O comum.py entra: no import ele só define.
+MODULOS = ["animacao", "camadas", "chuva", "comum", "dados", "previsao", "qualidade", "rios", "risco", "servicos",
+           "superficie", "variaveis"]
+# As páginas e o que elas dividem: o explorador.py, o comum.py e, com a divisão da v0.6.0, o app/paginas/
+PAGINAS = [RAIZ / "app" / "explorador.py", RAIZ / "app" / "comum.py", *sorted((RAIZ / "app" / "paginas").glob("*.py"))]
 
 ESPIAO = f"""
 import sys
@@ -102,12 +104,14 @@ def test_a_regra_do_risco_arrasta_o_escritor_de_planilha():
     assert "openpyxl" in declarados()
 
 
-def test_todo_cache_resource_tem_teto_de_entradas():
-    arvore = ast.parse((RAIZ / "app" / "explorador.py").read_text(encoding="utf-8"))
+def das_paginas() -> list[ast.Module]:
+    return [ast.parse(caminho.read_text(encoding="utf-8")) for caminho in PAGINAS]
 
+
+def test_todo_cache_resource_tem_teto_de_entradas():
     sem_teto = [
         no.name
-        for no in ast.walk(arvore) if isinstance(no, ast.FunctionDef)
+        for arvore in das_paginas() for no in ast.walk(arvore) if isinstance(no, ast.FunctionDef)
         for enfeite in no.decorator_list
         if isinstance(enfeite, ast.Call) and ast.unparse(enfeite.func).endswith("cache_resource")
         and not any(chave.arg == "max_entries" for chave in enfeite.keywords)
@@ -122,11 +126,11 @@ def test_as_partes_que_se_atualizam_sozinhas_seguem_fragmentos():
     # para ela (aconteceu em 30/11/2026, com a máscara da data). Os quadros das linhas do tempo com
     # play viram fragmento na hora (st.fragment(quadro, run_every=...)), com o ritmo do play; o corpo
     # do Mapa de camadas também, desde que ganhou a linha do tempo (04/12/2026)
-    arvore = ast.parse((RAIZ / "app" / "explorador.py").read_text(encoding="utf-8"))
+    nos = [no for arvore in das_paginas() for no in ast.walk(arvore)]
 
-    fragmentos = {no.name for no in ast.walk(arvore) if isinstance(no, ast.FunctionDef)
+    fragmentos = {no.name for no in nos if isinstance(no, ast.FunctionDef)
                   for enfeite in no.decorator_list if "fragment" in ast.unparse(enfeite)}
-    na_hora = {no.args[0].id for no in ast.walk(arvore) if isinstance(no, ast.Call)
+    na_hora = {no.args[0].id for no in nos if isinstance(no, ast.Call)
                and ast.unparse(no.func).endswith("fragment") and no.args and isinstance(no.args[0], ast.Name)}
 
     assert {"cartoes_do_agora", "grafico_do_agora"} <= fragmentos
@@ -143,13 +147,17 @@ def _do_escopo(funcao: ast.AST):
             fila.extend(ast.iter_child_nodes(no))
 
 
-@pytest.mark.parametrize("caminho", sorted((RAIZ / "app").glob("*.py")), ids=lambda caminho: caminho.name)
+@pytest.mark.parametrize("caminho", sorted((RAIZ / "app").rglob("*.py")),
+                         ids=lambda caminho: caminho.relative_to(RAIZ / "app").as_posix())
 def test_nenhuma_funcao_esconde_uma_funcao_do_modulo_que_ela_chama(caminho):
     # O explorador.py não é importado pelos testes, e um `grafico = grafico(dados)` dentro de uma
     # função faz do nome uma variável local: a chamada dá UnboundLocalError na tela (a régua das
-    # séries temporais caiu assim em 30/11/2026)
+    # séries temporais caiu assim em 30/11/2026). Desde a divisão da v0.6.0 a função chamada pode vir
+    # de outro módulo (o `grafico` vem do comum.py): o nome importado conta como do módulo
     arvore = ast.parse(caminho.read_text(encoding="utf-8"))
     do_modulo = {no.name for no in arvore.body if isinstance(no, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    do_modulo |= {apelido.asname or apelido.name for no in arvore.body if isinstance(no, ast.ImportFrom)
+                  for apelido in no.names}
     escondidas = []
     for funcao in ast.walk(arvore):
         if not isinstance(funcao, (ast.FunctionDef, ast.AsyncFunctionDef)):
