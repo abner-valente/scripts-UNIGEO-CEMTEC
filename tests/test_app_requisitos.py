@@ -23,17 +23,22 @@ RAIZ = Path(__file__).resolve().parent.parent
 REQUISITOS = RAIZ / "app" / "requirements.txt"
 
 # Os módulos do painel que a tela importa. O explorador.py fica de fora: importá-lo executa a
-# página inteira, que precisa do Streamlit rodando. O comum.py entra: no import ele só define.
+# página inteira, que precisa do Streamlit rodando. O comum.py e as páginas de app/paginas/ entram:
+# no import eles só definem.
 MODULOS = ["animacao", "camadas", "chuva", "comum", "dados", "previsao", "qualidade", "rios", "risco", "servicos",
-           "superficie", "variaveis"]
+           "superficie", "variaveis",
+           *(f"paginas.{caminho.stem}" for caminho in sorted((RAIZ / "app" / "paginas").glob("*.py"))
+             if caminho.stem != "__init__")]
 # As páginas e o que elas dividem: o explorador.py, o comum.py e, com a divisão da v0.6.0, o app/paginas/
 PAGINAS = [RAIZ / "app" / "explorador.py", RAIZ / "app" / "comum.py", *sorted((RAIZ / "app" / "paginas").glob("*.py"))]
 
 ESPIAO = f"""
+import importlib
 import sys
 sys.path.insert(0, {str(RAIZ)!r})
 antes = set(sys.modules)
-from app import {", ".join(MODULOS)}
+for nome in {MODULOS!r}:
+    importlib.import_module("app." + nome)
 novos = set(sys.modules) - antes
 import importlib.metadata as meta
 mapa = meta.packages_distributions()
