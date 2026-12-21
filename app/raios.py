@@ -572,7 +572,7 @@ def municipio_de_cada_flash(longitude, latitude, geometrias) -> np.ndarray:
     # O índice da geometria em que cai cada flash. O que não cai em nenhuma (numa fresta entre os
     # contornos simplificados, ou bem na divisa: ~300 em 2 milhões) fica com a mais perto. As
     # geometrias são preparadas nelas mesmas: não podem ser as de um cache que as sessões dividem
-    # (veja explorador.contorno_do_estado). Com o teste da caixa de cada uma antes, 2 milhões de
+    # (veja contorno_do_estado, em app/paginas/raios.py). Com o teste da caixa de cada uma antes, 2 milhões de
     # flashes nos 79 municípios de MS levam ~1,5 s
     x, y = np.asarray(longitude, dtype=float), np.asarray(latitude, dtype=float)
     indice = np.full(len(x), -1, dtype=np.int64)

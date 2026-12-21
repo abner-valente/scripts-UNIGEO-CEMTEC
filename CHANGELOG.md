@@ -9,6 +9,166 @@ Cada versão separa as mudanças em até quatro grupos:
 
 Para atualizar a sua cópia, veja [Como atualizar](README.md#como-atualizar).
 
+## [0.6.0] — 21/12/2026
+
+O painel por dentro: o `app/explorador.py`, que tinha as dez páginas em 8.465 linhas, foi dividido em arquivos, um por família de páginas. Na tela nada muda, e cada clique fica cerca de três vezes mais rápido no servidor. O Streamlit Cloud continua na 0.3.9.
+
+### Atenção ao atualizar
+
+- **Para quem mexe no código do painel**: as páginas saíram do `app/explorador.py`.
+  - Elas ficam em `app/paginas/`, uma família por arquivo: `observado.py` (Mapas, Chuva e Risco de Fogo), `previsao.py` (as quatro da previsão), `raios.py`, `rios.py` e `camadas.py` (o Mapa de camadas).
+  - O que duas ou mais famílias usam fica no `app/comum.py`: as cargas das leituras, os mapas navegáveis, o painel ao lado do mapa, as gavetas das retiradas, o menu Baixar e a linha do tempo com play.
+  - O `explorador.py` virou só a entrada, com 158 linhas: o menu, os filtros lembrados entre as páginas, o brasão e o zoom dos mapas. O comando para abrir o painel não muda.
+  - A [seção 4.2 do guia de manutenção](docs/guia_de_manutencao.md#42-como-o-painel-está-organizado) diz onde fica cada coisa.
+  - Uma cópia local com mudanças no `explorador.py` antigo não se junta sozinha: refaça a mudança no arquivo novo.
+- **O painel precisa ser reiniciado**: Ctrl+C e `streamlit run app/explorador.py`, ou, no servidor, a tarefa do painel.
+
+### Mudou
+
+- **Cada interação fica cerca de três vezes mais rápida no servidor**: na página Mapas, com o cache cheio, o script da página passou de ~25 ms para ~8 ms. A cada clique o Streamlit roda o `explorador.py` de cima a baixo, e com as páginas dentro dele refazia a chave de cada um dos 68 caches; num módulo importado, ela é feita uma vez só. Num clique ninguém sente a diferença, mas com muita gente no painel sobra processador.
+
+## [0.5.5] — 18/12/2026
+
+O painel ganha o layout do painel de clima da Aprosoja/MS: **o mapa à esquerda e um painel de informações à direita**, em todas as páginas com mapa, menos a Semanas. A página **Rios** ganha a **linha do tempo com datas e play**, e o clique num município da **quantidade de raios** mostra os flashes dele hora a hora. O Streamlit Cloud continua na 0.3.9.
+
+### Atenção ao atualizar
+
+- **As páginas mudaram de forma** (veja Novo):
+  - o título sai da página e vira o cartão do alto do painel;
+  - a **Qualidade dos dados**, que era uma aba da página Mapas, vira um expansor no painel;
+  - as **gavetas das retiradas** ficam paradas no painel, e não mais flutuando por cima do mapa.
+- **A página Rios não usa mais o período da barra lateral**: as datas ficam na linha do tempo, acima do mapa.
+- **Quem roda o painel na própria máquina precisa reiniciá-lo** (Ctrl+C e `streamlit run app/explorador.py`).
+
+### Novo: o mapa à esquerda e o painel à direita
+
+Primeiro no Mapa de camadas (16/12), depois nos Raios, nos Rios e na Chuva (17/12), e por fim no Risco de Fogo, nos Mapas e na Mapas, Chuva e Risco de Fogo da previsão (18/12):
+
+- **À esquerda**, numa linha:
+  - os filtros: a agregação, a variável ou o método e o seletor "Mapa: Navegável | Boletim";
+  - um menu **"Opções"** com o desenho: os valores das estações, a escala ajustada ao dado, o relevo 3D.
+
+  Embaixo deles vai a linha do tempo, e o mapa ocupa a altura que sobra da tela: no mínimo 380 px, ou 260 px no boletim, que leva a régua de cores dentro da própria caixa.
+- **À direita**, um painel que rola sozinho:
+  - **o cartão do alto**: "ao vivo", com o ponto verde, ou o instante mostrado;
+  - **os números em cartões**: a maior, a menor e a média das estações; na chuva, a maior chuva e as estações com chuva; no risco, quantas estações em cada nível;
+  - **a legenda e o "Baixar"**;
+  - **o que se clicou no mapa**;
+  - **a gaveta das retiradas**;
+  - **o que não é mapa**: as séries, as cascatas, os gráficos do risco e a qualidade dos dados.
+- **Na Localização das estações**, a busca vai na linha dos filtros e a lista no painel.
+- **A Semanas da previsão** continua como era.
+
+### Novo
+
+- **Rios: a linha do tempo**, como a do Mapa de camadas:
+  - **data início, data fim, passo e play** em looping, acima do mapa;
+  - **sem datas**, os 30 dias até agora, que se atualizam a cada 10 minutos;
+  - **a janela da variação**, de 1 h, 6 h, 12 h, 24 h, 48 h, 72 h ou 7 dias, no lugar das 24 h fixas. Ela vale para a cor e o número no mapa e para o quadro "Nível dos rios": a coluna "Em ..." e a média, a máxima e a mínima;
+  - **os gráficos** seguem as datas da linha do tempo;
+  - **na tela cheia do mapa**, a linha do tempo vai junto.
+- **Raios por município: o clique no município** (no navegável da quantidade por município) abre no painel:
+  - os números dele: os flashes, a posição no ranking e os flashes por km²;
+  - um histograma dos flashes por hora, com uma barra de duas alças que escolhe as horas do gráfico, como o "Horas de Gráfico" da REDEMET;
+  - as 5 horas de pico do período inteiro.
+
+## [0.5.4] — 15/12/2026
+
+A chuva ganha **três gavetas de retiradas**, uma por rede, com a devolução ao mapa, e o **método UTC**. O período passa a abrir nos **7 dias até hoje**, e a página Raios ganha a **quantidade de flashes por município**. Nos Raios e no Mapa de camadas, o **play** passa a rodar **em looping**, e a **tela cheia** leva junto a linha do tempo e as legendas. Todas as páginas ganham o **brasão** do estado na barra lateral, e todos os mapas, o **zoom em passos menores**. O Mapa de camadas ganha **data início e data fim** e um play mais leve. O Streamlit Cloud continua na 0.3.9.
+
+### Atenção ao atualizar
+
+- **O painel precisa subir da raiz do projeto**:
+  - o novo `.streamlit/config.toml` liga o `server.enableStaticServing`, e o Streamlit lê esse arquivo da pasta de onde sobe (o `servidor\iniciar_painel.bat` já entra nela);
+  - com ele, os limites do estado e dos municípios vão ao navegador como arquivo, em `app/static/` (fora do Git), baixados uma vez;
+  - sem ele, os limites voltam a ir dentro do mapa, a cada passo do play.
+- **O período da barra lateral abre nos 7 dias até hoje**, e não mais até ontem, no Mapas, na Chuva, no Risco de Fogo e nos Rios. Quem não mexe nele continua acompanhando o dia, com o painel aberto de um dia para o outro.
+- **O Mapa de camadas troca a "data e hora" por "data início" e "data fim"** (veja Novo).
+- **O `.devcontainer` saiu**: o Streamlit Cloud o criou em 22/09 para um Codespace que ninguém usa, e ele ficou parado no Python 3.11. A branch `streamlit` continua com o dela.
+- **Quem roda o painel na própria máquina precisa reiniciá-lo** (Ctrl+C e `streamlit run app/explorador.py`).
+
+### Novo
+
+- **Chuva: as retiradas em três gavetas**, uma embaixo da outra: a do INMET/SEMADESC, a do CEMADEN e a da ANA.
+  - A lista manual de cada gaveta só mexe nas estações da rede dela.
+  - A estação que a regra da chuva tirou ganha uma caixa que a **devolve** ao mapa, ao ranking e à interpolação, só na sessão. A devolvida continua na lista, com o motivo, para sair de novo, e a nota embaixo do mapa a cita.
+  - O Mapa de camadas tem as mesmas três gavetas. Os Mapas e o Risco de Fogo continuam com uma gaveta só.
+- **Chuva: o método UTC**, um quarto botão no Método do observado. O dia é o da OMM, de 00 a 24 UTC, mas a janela fecha em qualquer hora, como no método MS, com a barra e os textos em UTC e a hora de MS ao lado. A Chuva da previsão fica com os três métodos de antes, porque nela o UTC seria a OMM repetida.
+- **Raios: a quantidade de flashes por município**, no Período, com o mapa em Densidade ou Boletim:
+  - o seletor **"Mostrar"** troca a densidade pela contagem de cada município, com o número e a cor da classe em cada um, no navegável ou no PNG do boletim;
+  - abaixo vêm o ranking dos 20 com mais flashes e a tabela de todos, com a área e os flashes por km², que se baixa em CSV;
+  - os dias sem os pontos no banco ficam de fora, com um aviso.
+- **O play em looping**, nos Raios (Agora e Período) e no Mapa de camadas: do último quadro, ele volta ao primeiro, até alguém apertar o pause.
+- **A tela cheia leva junto o que o mapa precisa**: o botão de tela cheia do Streamlit só prendia o mapa, e o resto ficava atrás dele.
+  - **Raios**, nos cinco mapas navegáveis: a linha do tempo, com o play, o Passo e a Velocidade, vai para o alto, e a legenda para o canto de baixo.
+  - **Mapa de camadas**: a linha do tempo, as legendas e a ficha do ponto clicado, cada uma numa caixa que recolhe e rola por dentro.
+  - **Rios**: os cartões das situações vão para o alto, a legenda para o canto de baixo à direita e o quadro "Nível dos rios" para o canto de baixo à esquerda.
+- **O brasão do estado**, com o nome, no topo da barra lateral, acima do menu das páginas, num cartão branco. É o lado direito da logo da SEMADESC dos boletins (`img/brasao_ms.png`). Com a barra recolhida, o canto da página mostra só o brasão.
+- **O zoom em passos menores**, em todos os mapas navegáveis:
+  - a roda do mouse anda ~0,32 nível por clique, deslizando (antes, 0,55, de uma vez);
+  - os botões + e − e as teclas + e − andam meio nível (antes, um nível inteiro).
+- **Mapa de camadas: data início e data fim** no lugar da data e hora. A linha do tempo vai de uma à outra, em dias inteiros, para tocar em looping só os dias de um evento.
+  - Sem a data fim, ou com ela hoje, ela vai até agora e anda no tempo real.
+  - Sem a data início, ela volta 30 dias.
+  - Um intervalo de mais de 30 dias fica nos 30 a partir do início, com aviso.
+- **Mapa de camadas: a camada "Rios sem as usinas"**, logo abaixo da de todos os rios: a mesma camada, sem as estações de PCH, UHE e CGH, que enchiam o mapa de números.
+- **Mapa de camadas: as legendas num expansor**, que recolhe para liberar o mapa.
+
+### Mudou
+
+- **O play do Mapa de camadas, mais fluido**:
+  - os limites vão como arquivo (veja Atenção);
+  - tocando, o valor no ponto e o balão dos flashes ficam de fora;
+  - o quadro seguinte se monta enquanto o atual está na tela.
+
+  No ritmo Normal, cada quadro caiu de 2,2–5,1 MB para 0,06–1,3 MB, e as travadas do mapa, de 133–284 ms para 50–67 ms.
+- **Chuva, janela "Período"**: o começo deixa de ficar preso no primeiro dia da barra lateral. Os dois marcadores andam livres dentro do período, e o acumulado é a chuva entre eles. Outro período na barra lateral volta o começo ao dele.
+- **As linhas do tempo do Mapas e do Risco de Fogo**, hora a hora e por dia, abrem no último registro, e quem está na última parada acompanha a hora nova que chega.
+- **O INMET manda as horas de hoje que ainda não passaram, sem valor**: as paradas do Mapas e as da Chuva hora a hora e por dia param no último registro, e as cascatas e a série do ponto da Chuva também.
+- **Qualidade dos dados**: só a linha com alguma medida conta como hora com dado, e as horas que ainda não passaram não contam como falta.
+
+### Corrigido
+
+- **Mapa de camadas: a ficha pulava para outra estação ou outro relato** quando os dados mudavam (no play, ou na atualização de cada minuto). O Streamlit trocava o ponto marcado pelo que ficava na mesma posição, sem clique. Agora o clique é reconhecido pela posição marcada em cada camada.
+- **As caixas por cima do mapa na tela cheia** (Raios e Mapa de camadas) tinham fundo sempre escuro, e no tema claro as letras escuras ficavam sobre ele. Agora o fundo segue o tema.
+
+## [0.5.3] — 08/12/2026
+
+O **método do dia da chuva** (MS, INMET e OMM), as **cotas de estiagem, alerta e emergência** na página Rios, com o quadro **"Nível dos rios"**, os **rios no Mapa de camadas** e o **balão escuro** dos mapas, que no risco de fogo diz quais condições valeram. O Streamlit Cloud continua na 0.3.9.
+
+### Atenção ao atualizar
+
+- **O banco ganha uma tabela, a `ana_cota_referencia`**: rode `python coletar.py esquema` antes de reiniciar o painel.
+  - O comando a cria e, se ela estiver vazia, a carrega com a planilha "Nível dos rios" da equipe, recebida em 07/12/2026.
+  - A equipe mantém a tabela: uma linha nova põe outro rio no quadro.
+- **O balão dos mapas navegáveis mudou de estilo**: fundo escuro e uma faixa à esquerda, na cor do nível no risco de fogo e neutra nos outros mapas (o estilo C escolhido pela equipe).
+- **A telemétrica da ANA na UHE Jupiá** (63007080, Castilho/SP), na barragem em frente a Três Lagoas, **entra nos mapas de chuva como estação de MS**: com o ponto roxo, o valor, as barras e a gaveta, e não mais só segurando a borda. Perto de Três Lagoas, os números e o ranking mudam.
+- **Quem roda o painel na própria máquina precisa reiniciá-lo** (Ctrl+C e `streamlit run app/explorador.py`).
+
+### Novo
+
+- **Chuva: o método do dia e das janelas**, um seletor **"Método"** ao lado da Agregação, no observado e na previsão. Na agregação hora a hora nada muda.
+  - **MS**: o dia de 00:00 a 24:00 no horário do estado, e as janelas terminam em qualquer hora, como antes.
+  - **INMET**: o dia de 12 a 12 UTC, com a data do fim.
+  - **OMM**: o dia de 00 a 24 UTC.
+
+  No INMET e na OMM as janelas fecham em horários fixos, em UTC. As de 3, 6 e 12 h fecham nos múltiplos delas. As de 24 h ou mais, o mensal e o do período fecham na virada do dia do método. As horas aparecem em UTC, com a hora de MS ao lado. Na previsão, os dias de cada modelo seguem o método escolhido.
+- **Rios: as cotas de estiagem, alerta e emergência** das estações que a equipe acompanha (a tabela `ana_cota_referencia`):
+  - uma faixa com as situações acima do mapa;
+  - um símbolo na estação que chega a uma das cotas, com as outras estações mais apagadas;
+  - o quadro **"Nível dos rios"**, no formato da planilha da equipe: a cota máxima de cada um dos três dias inteiros antes de hoje (de 00:00 a 24:00 de MS) e a média, a máxima e a mínima das últimas 24 h.
+- **Mapa de camadas: os rios da ANA**, na camada "Rios (cota em 24 h)", em Referência e desligada ao abrir. As fluviométricas aparecem na cor da tendência da cota, como na página Rios. O clique numa delas abre a ficha ao lado do mapa: o rio e o município, a tendência, a cota, a variação em 24 h, a vazão, a última leitura e o aviso nas estações de usina. Embaixo da ficha, a cota e a vazão hora a hora dos 7 dias até o quadro mostrado.
+- **Risco de fogo: as condições no balão do Por dia**, no observado e no previsto. O balão da célula e o da estação trazem a pior hora do dia, com as três medidas e o ✔ ou ✘ de cada condição. No previsto, as estações mostram as condições também no hora a hora.
+
+### Mudou
+
+- **Chuva: a barra "Acumulado até"** mostra a janela inteira, com dois marcadores que andam juntos, sempre do tamanho da janela.
+  - No mensal e no do período, o começo fica preso no dia 1º e no começo do período.
+  - A barra vai até o último registro do INMET, e não mais até o fim do último dia, com horas que ainda não aconteceram, e abre na janela que termina nele.
+  - A janela que está no último registro anda com ele quando chega a hora nova.
+- **Chuva: com o período chegando a ontem ou a hoje, o acumulado vai até o último registro de hoje**. Antes, a barra parava à meia-noite. Um período mais antigo fica como está.
+- **Chuva: a cascata das estações escolhidas** traz também os pluviômetros do CEMADEN e as telemétricas da ANA do mapa, depois das estações do INMET.
+
 ## [0.5.2] — 07/12/2026
 
 As **telemétricas da ANA**: a chuva delas nos mapas e uma página nova, **Rios**, com a cota e a vazão. A página **Raios** passa a ter **Agora** e **Período**, com os flashes de MS guardados para sempre e os dias que faltam pedidos pela própria página. O Agora, o Período e o **Mapa de camadas** ganham a **linha do tempo com play**, e a chuva ganha uma **escala nova**. O Streamlit Cloud continua na 0.3.9.
