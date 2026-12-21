@@ -8,7 +8,7 @@ Feitos para o Agendador de Tarefas do Windows, pelo servidor\\coletar.bat, e rod
     python coletar.py inmet --revisar 30             # uma vez por semana: os últimos 30 dias, com as correções do INMET
     python coletar.py inmet --historico 2018-01-01   # uma vez só: as horas desde a data, retomando de onde parou
     python coletar.py inmet --historico 2018-01-01 --ate 2018-12-31   # só um trecho (o último dia entra inteiro)
-    python coletar.py previsao                       # de hora em hora: as rodadas novas dos modelos e do EC46
+    python coletar.py previsao                       # de hora em hora: as rodadas novas dos modelos, do EC46 e do MONAN
     python coletar.py cemaden                        # de hora em hora: o cadastro e os últimos 3 dias dos pluviômetros
     python coletar.py cemaden --historico 2015-03-01 # uma vez só: os dias desde a data, retomando de onde parou
     python coletar.py raios                          # de 10 em 10 minutos: a contagem dos raios do GOES por hora e célula
@@ -91,7 +91,8 @@ def argumentos(linha: list[str] | None = None) -> argparse.Namespace:
     do_inmet.add_argument("--ate", type=ler_data, metavar="DATA",
                           help="com --historico: até o fim do dia DATA (UTC), inclusive (padrão: agora)")
     trabalhos.add_parser("previsao", parents=[comum],
-                         help="as rodadas das 00Z e 12Z dos modelos e o EC46, do Open-Meteo (de hora em hora)")
+                         help="as rodadas das 00Z e 12Z dos modelos e o EC46, do Open-Meteo, e as do MONAN, do "
+                              "CPTEC (de hora em hora)")
     do_cemaden = trabalhos.add_parser("cemaden", parents=[comum],
                                       help="a chuva dos pluviômetros do CEMADEN no estado (de hora em hora)")
     do_cemaden.add_argument("--historico", type=ler_data, metavar="DATA",

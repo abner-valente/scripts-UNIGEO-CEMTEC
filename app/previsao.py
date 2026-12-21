@@ -27,7 +27,42 @@ ESTACAO_INICIAL = "A702"   # Campo Grande, a que a página abre mostrando
 
 # Uma cor por modelo, a mesma em todo gráfico. Pela ordem alfabética, as cores mudariam quando um
 # modelo ficasse de fora, e quem olha se guia pela cor.
-CORES = {"ECMWF": "#1f77b4", "GFS": "#ff7f0e", "ICON": "#2ca02c"}
+CORES = {"ECMWF": "#1f77b4", "GFS": "#ff7f0e", "ICON": "#2ca02c", "MONAN": "#9467bd"}
+MONAN = config.MODELO_MONAN
+# Até onde cada modelo vai, contando hoje como o dia 1
+ALCANCES = {"ecmwf_ifs025": "até o dia 14", "gfs_seamless": "até o dia 14", "icon_seamless": "até o dia 7",
+            MONAN: "até o dia 10 (na rodada das 12Z, até o dia 5)"}
+
+
+def passo(modelo: str) -> int:
+    # As horas entre duas saídas: o MONAN sai de 3 em 3
+    return config.PASSOS_DA_PREVISAO.get(modelo, 1)
+
+
+def tem_rajada(modelo: str) -> bool:
+    # O MONAN não dá a rajada, e sem ela não há o risco de fogo
+    return modelo != MONAN
+
+
+def nomes_dos_modelos(modelos) -> str:
+    nomes = [openmeteo.NOMES[modelo] for modelo in modelos]
+    return " e ".join([", ".join(nomes[:-1]), nomes[-1]]) if len(nomes) > 1 else "".join(nomes)
+
+
+def alcance_dos_modelos(modelos, maiuscula: bool = False) -> str:
+    # "o ECMWF e o GFS vão até o dia 14; o ICON, até o dia 7", juntando os que vão até o mesmo dia
+    grupos: dict[str, list[str]] = {}
+    for modelo in modelos:
+        grupos.setdefault(ALCANCES.get(modelo, ""), []).append(modelo)
+    partes = []
+    for alcance, deles in grupos.items():
+        if not alcance:
+            continue
+        artigos = " e ".join(f"o {openmeteo.NOMES[modelo]}" for modelo in deles)
+        verbo = "vão" if len(deles) > 1 else "vai"
+        partes.append(f"{artigos} {verbo} {alcance}" if not partes else f"{artigos}, {alcance}")
+    texto = "; ".join(partes)
+    return texto[:1].upper() + texto[1:] if maiuscula else texto
 
 
 # =====================================================
@@ -181,6 +216,11 @@ def planilha(horaria: pd.DataFrame, fuso=config.FUSO_MS) -> pd.DataFrame:
 # A licença do Open-Meteo (CC BY 4.0) obriga o crédito. Ele vai na linha do rodapé do PNG do
 # boletim, no lugar do do INMET, e o subtítulo fica só com a data (veja `subtitulo`)
 CREDITO = "Open-Meteo (CC BY 4.0)/SEMADESC"
+CREDITO_MONAN = "MONAN (INPE/CPTEC)/SEMADESC"
+
+
+def credito(modelo: str) -> str:
+    return CREDITO_MONAN if modelo == MONAN else CREDITO
 DIAS_DA_SEMANA = ("seg", "ter", "qua", "qui", "sex", "sáb", "dom")
 
 
@@ -249,6 +289,20 @@ MAPAS_DA_HORA = {mapa.nome: mapa for mapa in (
     MapaPrevisto("Risco de fogo", "Risco de fogo previsto na hora", "nivel", "Risco", "", "", 0,
                  "o nível da hora pela regra 30-30-30, nas três medidas da hora cheia", risco="hora"),
 )}
+
+
+def do_modelo(mapa: MapaPrevisto, modelo: str) -> MapaPrevisto:
+    # O mapa da chuva hora a hora no modelo que sai de 3 em 3 horas: a chuva das 3 horas que terminam ali
+    horas = passo(modelo)
+    if horas == 1 or mapa != MAPAS_DA_HORA["Chuva na hora"]:
+        return mapa
+    return replace(mapa, nome=f"Chuva em {horas} h", titulo=f"Chuva prevista em {horas} h",
+                   regra=f"a chuva das {horas} horas que terminam ali")
+
+
+def mapa_da_hora(nome: str, modelo: str) -> MapaPrevisto:
+    # O mapa hora a hora pelo nome que ele tem no modelo (o "Chuva em 3 h" do MONAN)
+    return next(do_modelo(mapa, modelo) for mapa in MAPAS_DA_HORA.values() if do_modelo(mapa, modelo).nome == nome)
 
 
 def nome_do_dia(dia: date) -> str:

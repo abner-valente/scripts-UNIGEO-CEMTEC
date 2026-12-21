@@ -63,9 +63,10 @@ VARIAVEIS_SEMANAIS = {
 COLUNAS_SEMANAIS = ["modelo", "rodada_utc", "ponto", "latitude", "longitude", "semana",
                     *VARIAVEIS_SEMANAIS.values()]
 
-# Como cada modelo aparece para quem lê
+# Como cada modelo aparece para quem lê. O MONAN não vem do Open-Meteo (modulos/monan.py), mas divide
+# com eles as tabelas, o dia (`diario`) e as páginas
 NOMES = {"ecmwf_ifs025": "ECMWF", "gfs_seamless": "GFS", "icon_seamless": "ICON",
-         "ecmwf_ec46_ensemble_mean": "EC46"}
+         "ecmwf_ec46_ensemble_mean": "EC46", config.MODELO_MONAN: "MONAN"}
 
 # De onde sai a hora da rodada de cada modelo. O Open-Meteo só publica os metadados das peças, e
 # não das combinações "seamless". No Brasil, o GFS de superfície vem da grade de 0,11°
@@ -329,6 +330,11 @@ def diario(horaria: pd.DataFrame, fuso: ZoneInfo = config.FUSO_MS) -> pd.DataFra
                       temp_media=("temperatura", "mean"), umid_min=("umidade", "min"),
                       orvalho_medio=("orvalho", "mean"), vento_max=("vento", "max"),
                       rajada_max=("rajada", "max"), horas=("hora_prevista_utc", "size"))
+    # As horas que as saídas do dia cobrem: o MONAN sai de 3 em 3 horas, e o dia inteiro dele são 8
+    # saídas, ou 24 horas, como nos outros
+    if "modelo" in chaves:
+        passos = dias.index.get_level_values("modelo").map(lambda modelo: config.PASSOS_DA_PREVISAO.get(modelo, 1))
+        dias["horas"] = dias["horas"] * np.asarray(passos)
     # Somas com min_count=1: um dia sem nenhuma hora de chuva é "sem dado", e não 0 mm
     somas = grupos[["chuva", "_leste", "_norte", "vento"]].sum(min_count=1)
     dias.insert(5, "chuva", somas["chuva"])

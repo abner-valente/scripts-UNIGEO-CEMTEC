@@ -262,6 +262,18 @@ def test_dias_pela_metade_saem_marcados():
         pd.Timestamp("2026-09-17").date(): 12, pd.Timestamp("2026-09-18").date(): 12}
 
 
+def test_o_dia_do_monan_sao_8_saidas_de_3_horas():
+    # As saídas das 00, 03... 21 UTC caem às 02, 05... 23 h de MS: as 8 de 3 horas fecham o dia
+    locais = pd.date_range("2026-09-17 02:00", periods=8, freq="3h", tz=config.FUSO_MS)
+    horas = pd.DataFrame({"modelo": config.MODELO_MONAN, "ponto": "A702", "latitude": -20.45, "longitude": -54.62,
+                          "hora_prevista_utc": locais.tz_convert("UTC"),
+                          **{nome: 1.0 for nome in openmeteo.VARIAVEIS.values()}})
+
+    dia = openmeteo.diario(horas).iloc[0]
+
+    assert (str(dia["dia_previsto"]), dia["horas"], dia["chuva"]) == ("2026-09-17", 24, 8.0)
+
+
 def test_dia_sem_nenhuma_hora_de_chuva_e_sem_dado_e_nao_zero():
     horas = horas_locais("2026-09-17 01:00", 24, chuva=[np.nan] * 24)
 

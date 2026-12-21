@@ -1,5 +1,5 @@
 """As páginas da previsão: Mapas, Chuva, Risco de Fogo e Semanas, com os modelos do Open-Meteo (ECMWF, GFS
-e ICON até 14 dias, e as semanas do EC46) que o coletor da previsão guarda no banco.
+e ICON até 14 dias, e as semanas do EC46) e o MONAN, do INPE, que o coletor da previsão guarda no banco.
 
 Cada página tem o mapa navegável à esquerda e o painel à direita, por dia ou hora a hora, e o boletim em
 PNG; o clique no mapa abre os gráficos do ponto, da estação ou do imóvel. O que elas dividem com as
@@ -48,14 +48,14 @@ ALTURA_MAPA = 900
 
 
 def geotiff_previsto(valores: pd.Series, pontos_grade: pd.DataFrame, nome: str, unidade: str, quando: str,
-                     metodo: str, descricao: str | None = None):
+                     metodo: str, descricao: str | None = None, credito: str = previsao.CREDITO):
     # A superfície do modelo pela mesma bilinear dos mapas, calculada direto nos pixels
     def gravar() -> bytes:
         grade = grade_do_geotiff(previsao.UF)
         campo = previsao.superficie(valores, pontos_grade, grade.lon, grade.lat)
         return geotiff.gravar(np.full(grade.lon.shape, np.nan) if campo is None else campo, grade,
                               descricao or f"{nome} ({unidade})", unidade,
-                              {"TITULO": nome, "QUANDO": quando, "FONTE": previsao.CREDITO, "METODO": metodo})
+                              {"TITULO": nome, "QUANDO": quando, "FONTE": credito, "METODO": metodo})
     return gravar
 
 
@@ -78,7 +78,7 @@ def geotiff_do_risco_previsto(mapa: previsao.MapaPrevisto, nivel: np.ndarray, ho
                               modelo: str, rodada: datetime):
     # O nível, com a paleta, ou as horas em risco alto, conforme o mapa
     do_nivel = mapa.risco == "nivel"
-    return geotiff_da_grade(nivel if do_nivel else horas_alto, previsao.UF, mapa.titulo, quando, previsao.CREDITO,
+    return geotiff_da_grade(nivel if do_nivel else horas_alto, previsao.UF, mapa.titulo, quando, previsao.credito(modelo),
                             metodo_do_risco_previsto(modelo, rodada), classes=do_nivel, unidade="" if do_nivel else "h")
 
 
@@ -106,7 +106,7 @@ CONJUNTOS_NO_BANCO = {"grade": "grade", "estações": "estacao", "grade-semanas"
 @st.cache_data(ttl=300, show_spinner=False)
 def rodadas_atuais(conjunto: str) -> tuple[dict | None, str | None]:
     try:
-        return fonte.rodadas_da_previsao(conjunto, config.MODELOS_PREVISAO), None
+        return fonte.rodadas_da_previsao(conjunto, fonte.modelos_da_previsao()), None
     except fonte.ErroPrevisao as erro:
         return None, str(erro)
 
@@ -207,9 +207,15 @@ class PainelDaPrevisao:
         return f"caixa_do_mapa_{self.chave}"
 
 
+@st.cache_data(show_spinner=False)
+def pontos_do_modelo(modelo: str) -> pd.DataFrame:
+    # A grade de cada modelo: a do MONAN é a de 0,1° dele
+    return fonte.pontos_da_grade(modelo)
+
+
 def previsao_do_modelo(modelo: str, estacoes: pd.DataFrame, aviso) -> Prevista:
     # A grade do estado e o ponto de cada estação, de um modelo só: o do mapa
-    pontos_grade = fonte.pontos_da_grade()
+    pontos_grade = pontos_do_modelo(modelo)
     grades, avisos = previsao_dos_pontos("grade", pontos_grade, (modelo,))
     nas_estacoes, avisos_estacoes = previsao_dos_pontos("estações", openmeteo.pontos_das_estacoes(estacoes), (modelo,))
     for texto in avisos + avisos_estacoes:
@@ -367,7 +373,7 @@ def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: da
     carimbo = carimbo_previsto(modelo, rodada, mapa, dia, hoje, metodo)
     espec = boletim.espec(mapa.titulo, mapa.grandeza, mapa.unidade, mapa.paleta, mapa.decimais,
                           previsao.UF, subtitulo_previsto(mapa, dia, hoje, metodo), mapa.setas,
-                          credito=previsao.CREDITO, coluna=mapa.nome)
+                          credito=previsao.credito(modelo), coluna=mapa.nome)
     gdf = _pontos_previstos(pontos, mapa.nome)
     menu = menu_de_baixar(f"previsto_{mapa.nome}", ao_lado.info)
     with menu:
@@ -380,7 +386,8 @@ def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: da
                          nome_do_geotiff(boletim.nome_do_arquivo(mapa.titulo, previsao.UF, carimbo)),
                          geotiff_previsto(valores, pontos_grade, mapa.nome, mapa.unidade,
                                           subtitulo_previsto(mapa, dia, hoje, metodo),
-                                          metodo_previsto(modelo, rodada, pontos_grade)))
+                                          metodo_previsto(modelo, rodada, pontos_grade),
+                                          credito=previsao.credito(modelo)))
     return menu
 
 
@@ -411,7 +418,7 @@ def painel_do_risco_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: d
                   if (no_estado == classe).any()]
         texto.caption(f"{' · '.join(partes)} do estado · {mapa.regra}.")
         espec = mapas.EspecClasses(boletim.titulo(mapa.titulo, previsao.UF), subtitulo, "", config.CORES_RISCO,
-                                   config.ROTULOS_RISCO, credito=previsao.CREDITO)
+                                   config.ROTULOS_RISCO, credito=previsao.credito(modelo))
         desenhar = lambda: mapas.mapa_classes_interpolado(nivel, gdf, mapa.nome, espec, base)  # noqa: E731
     else:
         niveis = niveis_das_horas(horas_alto)
@@ -422,7 +429,7 @@ def painel_do_risco_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: d
         texto.caption(f"0 a {int(no_estado.max())} h · {mapa.regra}.")
         espec = mapas.EspecMapa("", mapa.nome, boletim.titulo(mapa.titulo, previsao.UF), subtitulo, "",
                                 mapa.paleta, "Horas em risco alto", "5 MAIORES EXPOSIÇÕES", decimais=0,
-                                credito=previsao.CREDITO)
+                                credito=previsao.credito(modelo))
         desenhar = lambda: mapas.mapa_de_grade(horas_alto, gdf, espec, base, niveis=niveis)  # noqa: E731
 
     arquivo = mapa.titulo.replace(" — ", " ")   # sem o travessão no nome do arquivo
@@ -571,18 +578,33 @@ def numeros_das_horas_em_risco(horas: pd.Series) -> list[tuple[str, str, str]]:
 # A vista navegável das páginas da previsão (veja PÁGINAS DA PREVISÃO): por dia ou hora a hora de um
 # modelo, ou por semana do EC46. A superfície é a do modelo (a mesma bilinear do boletim), e não o
 # IDW das estações: o número de qualquer ponto é o do modelo ali. No clique, o ponto, a estação ou o
-# imóvel do CAR mostram os três modelos lado a lado; nas semanas, cada semana contra a normal da época
+# imóvel do CAR mostram todos os modelos lado a lado; nas semanas, cada semana contra a normal da época
 ESCOLHA_PREVISTA = "escolha_previsao_interativa"
 POR_DIA, HORA_A_HORA, SEMANAS = "Por dia", "Hora a hora", "Semanas (EC46)"
 GRANDEZAS_EM_RELEVO = ("Chuva", "Risco")   # as que ganham o 3D, como no observado
 PADRAO_PREVISTO = {POR_DIA: "Temperatura máxima", HORA_A_HORA: "Temperatura", SEMANAS: "Anomalia da temperatura média"}
 LEGENDA_DO_RISCO_PREVISTO = {POR_DIA: "Pior nível do dia", HORA_A_HORA: "Na hora"}
 AJUDA_DOS_VALORES = "A previsão do mesmo modelo no ponto de cada estação."
-DICA_DO_CLIQUE_PREVISTO = "Clique num ponto do mapa ou numa estação para ver os três modelos nele aqui."
-CONTA_DO_PONTO = ("Cada modelo pela interpolação bilinear dos quatro pontos da grade dele em volta, a mesma conta que "
-                  "pinta o mapa; o ICON vai só até o dia 7.")
-CREDITO_DA_PREVISAO = ("Previsão: [Open-Meteo.com](https://open-meteo.com/), com dados do ECMWF, da NOAA e do DWD "
-                       "([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).")
+DICA_DO_CLIQUE_PREVISTO = "Clique num ponto do mapa ou numa estação para ver todos os modelos nele aqui."
+CREDITO_DO_OPEN_METEO = ("Previsão: [Open-Meteo.com](https://open-meteo.com/), com dados do ECMWF, da NOAA e do DWD "
+                         "([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).")
+CREDITO_DO_MONAN = ("MONAN: o modelo do [INPE](https://www.gov.br/inpe/), lido do [servidor de dados do CPTEC]"
+                    "(https://dataserver.cptec.inpe.br/dataserver_modelos/monan/).")
+# O MONAN sai de 3 em 3 horas (às 02:00, 05:00... 23:00 de MS): as 8 saídas fecham o dia
+NOTA_DO_MONAN = ("O MONAN sai de 3 em 3 horas e não dá a rajada: o dia dele são as 8 saídas das 02:00 às 23:00, e a "
+                 "chuva do dia vai das 23:00 da véspera às 23:00.")
+
+
+def conta_do_ponto() -> str:
+    return ("Cada modelo pela interpolação bilinear dos quatro pontos da grade dele em volta, a mesma conta que "
+            f"pinta o mapa; {previsao.alcance_dos_modelos(fonte.modelos_da_previsao())}.")
+
+
+def credito_da_previsao(modelos) -> str:
+    partes = [CREDITO_DO_OPEN_METEO] if any(modelo != previsao.MONAN for modelo in modelos) else []
+    if previsao.MONAN in modelos:
+        partes += [CREDITO_DO_MONAN, NOTA_DO_MONAN]
+    return " ".join(partes)
 
 
 def origem_da_grade(modelo: str, pontos_grade: pd.DataFrame) -> str:
@@ -664,11 +686,17 @@ def por_hora_e_ponto_previsto(conjunto: str, modelo: str, rodada: datetime, colu
     return previsao.por_hora_e_ponto(_horaria, coluna)
 
 
-def previsoes_dos_tres(pontos_grade: pd.DataFrame) -> list[pd.DataFrame]:
-    # A grade dos três modelos, só quando alguém clica: o mapa pede um modelo só
-    tabelas, avisos = previsao_dos_pontos("grade", pontos_grade, config.MODELOS_PREVISAO)
-    for texto in avisos:
-        st.warning(texto)
+def previsoes_dos_modelos(mapa: previsao.MapaPrevisto) -> list[pd.DataFrame]:
+    # A grade de cada modelo, só quando alguém clica: o mapa pede um modelo só. No risco, só os que dão
+    # a rajada
+    tabelas = []
+    for modelo in fonte.modelos_da_previsao():
+        if mapa.risco and not previsao.tem_rajada(modelo):
+            continue
+        dele, avisos = previsao_dos_pontos("grade", pontos_do_modelo(modelo), (modelo,))
+        tabelas += dele
+        for texto in avisos:
+            st.warning(texto)
     return tabelas
 
 
@@ -728,7 +756,7 @@ def mapa_previsto_na_tela(imagem: str | None, pontos: pd.DataFrame, celulas: pd.
 
 def legenda_do_mapa(nome: str, quando: str, resumo: str, regra: str, conta: str, em_3d: bool) -> str:
     return (f"{nome}, {quando}: {resumo} · {regra}. A superfície {conta}. **Passe o mouse** em qualquer ponto para "
-            "ler o valor do modelo ali, e **clique** para ver os três modelos no ponto, ou numa estação."
+            "ler o valor do modelo ali, e **clique** para ver todos os modelos no ponto, ou numa estação."
             + (" No relevo, **arraste com o botão direito** para inclinar e girar." if em_3d else ""))
 
 
@@ -760,7 +788,7 @@ def valor_da_celula(mapa, ponto: pd.Series) -> str:
 
 
 def legenda_da_rodada(modelo: str, rodada: datetime) -> None:
-    st.caption(f"**{openmeteo.NOMES[modelo]}**, rodada de {rodada:%d/%m %H} UTC. {CREDITO_DA_PREVISAO}")
+    st.caption(f"**{openmeteo.NOMES[modelo]}**, rodada de {rodada:%d/%m %H} UTC. {credito_da_previsao((modelo,))}")
 
 
 # --- por dia ------------------------------------------------------------------------------
@@ -814,7 +842,8 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
         chave = ("dia", modelo, rodada, mapa.nome, dia, hoje, metodo.nome)
         valores = previsao.valores_do_dia(diaria_grade, mapa, dia, hoje)
         gravar = geotiff_previsto(valores, pontos_grade, mapa.nome, mapa.unidade,
-                                  subtitulo_previsto(mapa, dia, hoje, metodo), metodo_previsto(modelo, rodada, pontos_grade))
+                                  subtitulo_previsto(mapa, dia, hoje, metodo), metodo_previsto(modelo, rodada, pontos_grade),
+                                  credito=previsao.credito(modelo))
         ajuda = AJUDA_DO_GEOTIFF
         calculadas = superficies_previstas(chave, _valores=valores, _pontos=pontos_grade,
                                            _direcoes=previsao.direcoes_do_dia(diaria_grade, dia) if mapa.setas else None)
@@ -858,13 +887,13 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
             paineis_dos_imoveis(imovel, celulas, previsao.UF, mapa.nome,
                                 risco_na_tabela if mapa.risco == "nivel" else horas_na_tabela if mapa.risco == "horas"
                                 else na_tabela(mapa.decimais, mapa.unidade),
-                                lambda escolhido: painel_previsto_no_imovel(mapa, celulas, escolhido, pontos_grade,
-                                                                            modelo, dia, hoje, metodo),
+                                lambda escolhido: painel_previsto_no_imovel(mapa, celulas, escolhido, modelo, dia,
+                                                                            hoje, metodo),
                                 "imovel_do_grafico_previsto")
         if tipo is None and imovel is None:
             st.html(dica_do_painel(DICA_DO_CLIQUE_PREVISTO))
         if tipo == "ponto":
-            painel_previsto_no_ponto(mapa, celulas, escolhida, pontos_grade, modelo, dia, hoje, metodo)
+            painel_previsto_no_ponto(mapa, celulas, escolhida, modelo, dia, hoje, metodo)
         elif tipo == "estacao" and escolhida in set(estacoes["Estação"]):
             painel_previsto_na_estacao(mapa, escolhida, estacoes, dia, hoje, metodo)
 
@@ -883,12 +912,14 @@ def _com_o_valor(mapa: previsao.MapaPrevisto, pedacos: list[pd.DataFrame]) -> pd
     return tabela[colunas].sort_values(["modelo", "dia_previsto"], ignore_index=True)
 
 
-def dias_no_ponto(mapa: previsao.MapaPrevisto, tabelas: list[pd.DataFrame], pontos_grade: pd.DataFrame, lons, lats,
-                  hoje: date, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> pd.DataFrame:
-    # Os três modelos no ponto (ou nas células do imóvel), pela mesma bilinear que pinta o mapa
+def dias_no_ponto(mapa: previsao.MapaPrevisto, tabelas: list[pd.DataFrame], lons, lats, hoje: date,
+                  metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> pd.DataFrame:
+    # Todos os modelos no ponto (ou nas células do imóvel), pela mesma bilinear que pinta o mapa, cada
+    # um na grade dele
     pedacos = []
     for horaria in tabelas:
         modelo, rodada = horaria["modelo"].iloc[0], previsao.rodada_da(horaria)
+        pontos_grade = pontos_do_modelo(modelo)
         if mapa.risco:
             dias = previsao.risco_no_ponto(largos_do_risco_previsto(modelo, rodada, horaria), pontos_grade, lons,
                                            lats, hoje)
@@ -935,7 +966,7 @@ def graficos_previstos(mapa: previsao.MapaPrevisto, dias: pd.DataFrame) -> None:
 def no_dia_escolhido(mapa: previsao.MapaPrevisto, dias: pd.DataFrame, dia: date, hoje: date) -> str:
     # O número de cada modelo no dia do mapa (na chuva acumulada, a soma até ele), na ordem das cores
     partes = []
-    for modelo in config.MODELOS_PREVISAO:
+    for modelo in fonte.modelos_da_previsao():
         dele = dias[dias["modelo"] == modelo]
         if mapa.acumulado:
             janela = dele[dele["dia_previsto"] <= dia]
@@ -957,29 +988,29 @@ def no_dia_escolhido(mapa: previsao.MapaPrevisto, dias: pd.DataFrame, dia: date,
     return f"**{mapa.nome} {quando}:** " + " · ".join(partes) + "."
 
 
-def painel_previsto_no_ponto(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame, celula: int,
-                             pontos_grade: pd.DataFrame, modelo: str, dia: date, hoje: date,
-                             metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
+def painel_previsto_no_ponto(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame, celula: int, modelo: str, dia: date,
+                             hoje: date, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     clicado = ponto_clicado(celulas, celula, previsao.UF)
     if clicado is None:
         return
     ponto, lon, lat = clicado
     cabecalho_do_ponto_previsto(ponto, lon, lat, f"**No mapa ({openmeteo.NOMES[modelo]}, {previsao.nome_do_dia(dia)}):** "
                                                  f"{valor_da_celula(mapa, ponto)}")
-    dias = dias_no_ponto(mapa, previsoes_dos_tres(pontos_grade), pontos_grade, lon, lat, hoje, metodo)
+    dias = dias_no_ponto(mapa, previsoes_dos_modelos(mapa), lon, lat, hoje, metodo)
     if dias.empty:
         st.info(f"Nenhum modelo traz {mapa.nome.lower()} para esse ponto.")
         return
     graficos_previstos(mapa, dias)
     st.caption(" ".join(parte for parte in (no_dia_escolhido(mapa, dias, dia, hoje),
-                                            f"Os três modelos no ponto, dia a dia. {CONTA_DO_PONTO}"
+                                            f"Os modelos no ponto, dia a dia. {conta_do_ponto()}"
                                             f"{chuva_calc.nota_dos_dias(metodo)}") if parte))
 
 
 def painel_previsto_na_estacao(mapa: previsao.MapaPrevisto, nome: str, estacoes: pd.DataFrame, dia: date,
                                hoje: date, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     codigo = str(estacoes.set_index("Estação").loc[nome, "CD_ESTACAO"])
-    tabelas, avisos = previsao_dos_pontos("estações", openmeteo.pontos_das_estacoes(estacoes), config.MODELOS_PREVISAO)
+    tabelas, avisos = previsao_dos_pontos("estações", openmeteo.pontos_das_estacoes(estacoes),
+                                          fonte.modelos_da_previsao())
     for texto in avisos:
         st.warning(texto)
     st.subheader(nome)
@@ -989,14 +1020,13 @@ def painel_previsto_na_estacao(mapa: previsao.MapaPrevisto, nome: str, estacoes:
         return
     graficos_previstos(mapa, dias)
     st.caption(" ".join(parte for parte in (no_dia_escolhido(mapa, dias, dia, hoje),
-                                            "Os três modelos no ponto da estação, dia a dia, como na página Estações."
+                                            "Os modelos no ponto da estação, dia a dia, como na página Estações."
                                             + chuva_calc.nota_dos_dias(metodo))
                         if parte))
 
 
-def painel_previsto_no_imovel(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame, imovel: car.Imovel,
-                              pontos_grade: pd.DataFrame, modelo: str, dia: date, hoje: date,
-                              metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
+def painel_previsto_no_imovel(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame, imovel: car.Imovel, modelo: str,
+                              dia: date, hoje: date, metodo: chuva_calc.Metodo = chuva_calc.LOCAL) -> None:
     # Nas variáveis e na chuva, a média das células do imóvel; no risco, o pior delas, como no observado
     dele = celulas_dele(celulas, imovel, previsao.UF)
     if dele is None:
@@ -1014,15 +1044,15 @@ def painel_previsto_no_imovel(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame
                         conta="Cada célula leva o valor do modelo, a mesma bilinear que pinta o mapa"
                               + (f"; o imóvel leva {pior_ou_media} delas." if len(dele) > 1 else "."))
     lons, lats = coordenadas_das_celulas(dele, previsao.UF)
-    dias = dias_no_ponto(mapa, previsoes_dos_tres(pontos_grade), pontos_grade, lons, lats, hoje, metodo)
+    dias = dias_no_ponto(mapa, previsoes_dos_modelos(mapa), lons, lats, hoje, metodo)
     if dias.empty:
         st.info(f"Nenhum modelo traz {mapa.nome.lower()} para o imóvel.")
         return
     graficos_previstos(mapa, dias)
     celulas_no_texto = f" ({pior_ou_media} das {len(dele)} células)" if len(dele) > 1 else ""
     st.caption(" ".join(parte for parte in (no_dia_escolhido(mapa, dias, dia, hoje),
-                                            f"Os três modelos {imovel.onde}{celulas_no_texto}, dia a dia. "
-                                            f"{CONTA_DO_PONTO}{chuva_calc.nota_dos_dias(metodo)}") if parte))
+                                            f"Os modelos {imovel.onde}{celulas_no_texto}, dia a dia. "
+                                            f"{conta_do_ponto()}{chuva_calc.nota_dos_dias(metodo)}") if parte))
 
 
 # --- hora a hora --------------------------------------------------------------------------
@@ -1055,14 +1085,14 @@ def horas_interativas(prevista: Prevista, mapa: previsao.MapaPrevisto, hora: pd.
         resumo = resumo_do_risco(nivel[grade.dentro])
         conta = (f"sai das três medidas da hora nos {da_grade}, levadas a cada célula pela interpolação bilinear, "
                  "com a regra 30-30-30 aplicada célula a célula (no balão, ✔ e ✘ em cada uma)")
-        gravar = geotiff_da_grade(nivel, previsao.UF, mapa.titulo, quando, previsao.CREDITO,
+        gravar = geotiff_da_grade(nivel, previsao.UF, mapa.titulo, quando, previsao.credito(modelo),
                                   metodo_do_risco_previsto(modelo, rodada), classes=True)
         ajuda = AJUDA_DO_GEOTIFF_DO_RISCO
     else:
         chave = ("hora", modelo, rodada, mapa.nome, hora)
         valores = previsao.valores_da_hora(horaria, mapa.coluna, hora)
         gravar = geotiff_previsto(valores, pontos_grade, mapa.nome, mapa.unidade, quando,
-                                  metodo_previsto(modelo, rodada, pontos_grade))
+                                  metodo_previsto(modelo, rodada, pontos_grade), credito=previsao.credito(modelo))
         ajuda = AJUDA_DO_GEOTIFF
         calculadas = superficies_previstas(chave, _valores=valores, _pontos=pontos_grade,
                                            _direcoes=previsao.valores_da_hora(horaria, "direcao", hora)
@@ -1071,7 +1101,7 @@ def horas_interativas(prevista: Prevista, mapa: previsao.MapaPrevisto, hora: pd.
             st.info(f"O {openmeteo.NOMES[modelo]} não traz {mapa.nome.lower()} para {previsao.nome_da_hora(hora)}.")
             return
         fina, na_grade, graus = calculadas
-        escala = previsao.niveis(mapa, ajustar=ajustar, horas=1.0)
+        escala = previsao.niveis(mapa, ajustar=ajustar, horas=float(previsao.passo(modelo)))
         niveis = None if escala is None else tuple(float(nivel) for nivel in escala)
         celulas = celulas_previstas(chave, mapa.nome, mapa.unidade, mapa.decimais, origem, False, _campo=na_grade,
                                     _graus=graus)
@@ -1106,13 +1136,13 @@ def horas_interativas(prevista: Prevista, mapa: previsao.MapaPrevisto, hora: pd.
         if imovel is not None:
             paineis_dos_imoveis(imovel, celulas, previsao.UF, mapa.nome,
                                 risco_na_tabela if mapa.risco else na_tabela(mapa.decimais, mapa.unidade),
-                                lambda escolhido: painel_horario_no_imovel(mapa, celulas, escolhido, pontos_grade,
-                                                                           modelo, hora, desde),
+                                lambda escolhido: painel_horario_no_imovel(mapa, celulas, escolhido, modelo, hora,
+                                                                           desde),
                                 "imovel_do_grafico_horario")
         if tipo is None and imovel is None:
             st.html(dica_do_painel(DICA_DO_CLIQUE_PREVISTO))
         if tipo == "ponto":
-            painel_horario_no_ponto(mapa, celulas, escolhida, pontos_grade, modelo, hora, desde)
+            painel_horario_no_ponto(mapa, celulas, escolhida, modelo, hora, desde)
         elif tipo == "estacao" and escolhida in set(estacoes["Estação"]):
             painel_horario_na_estacao(mapa, escolhida, estacoes, hora, desde)
 
@@ -1126,14 +1156,15 @@ def _serie_da_hora(serie: pd.Series, modelo: str, desde: pd.Timestamp) -> pd.Dat
                          "Estação": openmeteo.NOMES[modelo], "valor": serie.to_numpy()})
 
 
-def horas_no_ponto(coluna: str, tabelas: list[pd.DataFrame], pontos_grade: pd.DataFrame, lons, lats,
-                   desde: pd.Timestamp) -> pd.DataFrame:
-    # Os três modelos no ponto (ou na média das células do imóvel), hora a hora, pela bilinear do mapa
+def horas_no_ponto(coluna: str, tabelas: list[pd.DataFrame], lons, lats, desde: pd.Timestamp) -> pd.DataFrame:
+    # Todos os modelos no ponto (ou na média das células do imóvel), hora a hora, pela bilinear do mapa,
+    # cada um na grade dele
     pedacos = []
     for horaria in tabelas:
         modelo, rodada = horaria["modelo"].iloc[0], previsao.rodada_da(horaria)
         largo = por_hora_e_ponto_previsto("grade", modelo, rodada, coluna, horaria)
-        pedacos.append(_serie_da_hora(previsao.horario_no_ponto(largo, pontos_grade, lons, lats), modelo, desde))
+        pedacos.append(_serie_da_hora(previsao.horario_no_ponto(largo, pontos_do_modelo(modelo), lons, lats), modelo,
+                                      desde))
     return pd.concat(pedacos, ignore_index=True) if pedacos else pd.DataFrame(columns=COLUNAS_DA_HORA)
 
 
@@ -1149,7 +1180,7 @@ def horas_na_estacao(coluna: str, tabelas: list[pd.DataFrame], codigo: str, desd
 
 def grafico_da_medida_prevista(longo: pd.DataFrame, nome: str, unidade: str, limiar: float,
                                hora_local: pd.Timestamp) -> alt.LayerChart:
-    # Uma medida da regra nos três modelos, com o limiar dela tracejado e a hora do mapa em azul
+    # Uma medida da regra em todos os modelos, com o limiar dela tracejado e a hora do mapa em azul
     navegar = alt.selection_interval(bind="scales", encodings=["x"], zoom="wheel![event.shiftKey]")
     base = grafico(longo).encode(x=_eixo_do_tempo("dt_local"),
                                    color=alt.Color("Estação:N", title=None, legend=alt.Legend(orient="bottom"),
@@ -1172,7 +1203,7 @@ def na_hora_escolhida(mapa: previsao.MapaPrevisto, por_medida: dict[str, pd.Data
     # O número de cada modelo na hora do mapa; no risco, o nível que as três medidas dão
     local = hora.tz_convert(config.FUSO_MS)
     partes = []
-    for modelo in config.MODELOS_PREVISAO:
+    for modelo in fonte.modelos_da_previsao():
         nome = openmeteo.NOMES[modelo]
         na_hora = [longo.loc[(longo["Estação"] == nome) & (longo["dt_local"] == local), "valor"]
                    for longo in por_medida.values()]
@@ -1187,7 +1218,7 @@ def na_hora_escolhida(mapa: previsao.MapaPrevisto, por_medida: dict[str, pd.Data
 
 
 def graficos_da_hora(mapa: previsao.MapaPrevisto, medir, hora: pd.Timestamp, de_onde: str) -> None:
-    # `medir(coluna)` dá a série de uma coluna nos três modelos. No risco, um gráfico por medida da regra
+    # `medir(coluna)` dá a série de uma coluna em todos os modelos. No risco, um gráfico por medida da regra
     if mapa.risco:
         por_medida = {coluna: medir(coluna) for coluna, *_ in interativo.MEDIDAS_PREVISTAS_DO_RISCO}
         if any(longo.empty for longo in por_medida.values()):
@@ -1212,36 +1243,39 @@ def graficos_da_hora(mapa: previsao.MapaPrevisto, medir, hora: pd.Timestamp, de_
                                  grandeza.zero_na_base if grandeza else False, variaveis.HORA, mapa.decimais,
                                  cores=previsao.CORES), width="stretch")
         explicacao, navegar = "", NAVEGAR_NO_GRAFICO
+        if mapa.coluna == "chuva" and (longo["Estação"] == openmeteo.NOMES[previsao.MONAN]).any():
+            explicacao = "No MONAN, cada ponto é a chuva das 3 horas que terminam ali."
     st.caption(" ".join(parte for parte in (na_hora_escolhida(mapa, por_medida, hora), de_onde, explicacao) if parte)
                + navegar)
 
 
-def painel_horario_no_ponto(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame, celula: int,
-                            pontos_grade: pd.DataFrame, modelo: str, hora: pd.Timestamp, desde: pd.Timestamp) -> None:
+def painel_horario_no_ponto(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame, celula: int, modelo: str,
+                            hora: pd.Timestamp, desde: pd.Timestamp) -> None:
     clicado = ponto_clicado(celulas, celula, previsao.UF)
     if clicado is None:
         return
     ponto, lon, lat = clicado
     cabecalho_do_ponto_previsto(ponto, lon, lat, f"**No mapa ({openmeteo.NOMES[modelo]}, {previsao.nome_da_hora(hora)}):** "
                                                  f"{valor_da_celula(mapa, ponto)}")
-    tabelas = previsoes_dos_tres(pontos_grade)
-    graficos_da_hora(mapa, lambda coluna: horas_no_ponto(coluna, tabelas, pontos_grade, lon, lat, desde), hora,
-                     f"Os três modelos no ponto, hora a hora. {CONTA_DO_PONTO}")
+    tabelas = previsoes_dos_modelos(mapa)
+    graficos_da_hora(mapa, lambda coluna: horas_no_ponto(coluna, tabelas, lon, lat, desde), hora,
+                     f"Os modelos no ponto, hora a hora. {conta_do_ponto()}")
 
 
 def painel_horario_na_estacao(mapa: previsao.MapaPrevisto, nome: str, estacoes: pd.DataFrame, hora: pd.Timestamp,
                               desde: pd.Timestamp) -> None:
     codigo = str(estacoes.set_index("Estação").loc[nome, "CD_ESTACAO"])
-    tabelas, avisos = previsao_dos_pontos("estações", openmeteo.pontos_das_estacoes(estacoes), config.MODELOS_PREVISAO)
+    tabelas, avisos = previsao_dos_pontos("estações", openmeteo.pontos_das_estacoes(estacoes),
+                                          fonte.modelos_da_previsao())
     for texto in avisos:
         st.warning(texto)
     st.subheader(nome)
     graficos_da_hora(mapa, lambda coluna: horas_na_estacao(coluna, tabelas, codigo, desde), hora,
-                     "Os três modelos no ponto da estação, hora a hora, como na página Estações.")
+                     "Os modelos no ponto da estação, hora a hora, como na página Estações.")
 
 
-def painel_horario_no_imovel(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame, imovel: car.Imovel,
-                             pontos_grade: pd.DataFrame, modelo: str, hora: pd.Timestamp, desde: pd.Timestamp) -> None:
+def painel_horario_no_imovel(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame, imovel: car.Imovel, modelo: str,
+                             hora: pd.Timestamp, desde: pd.Timestamp) -> None:
     # Nas variáveis, a média das células do imóvel; no risco, as três medidas na célula de pior nível
     # (entre as de mesmo nível, a mais perto do centro do imóvel), como no observado
     dele = celulas_dele(celulas, imovel, previsao.UF)
@@ -1255,18 +1289,17 @@ def painel_horario_no_imovel(mapa: previsao.MapaPrevisto, celulas: pd.DataFrame,
         linha = f"**{imovel.onde.capitalize()} ({quando}):** {config.ROTULOS_RISCO[pior]} ({pior} de 3)"
         lons, lats = coordenadas_das_celulas(com_o_pior.loc[[escolhida.name]], previsao.UF)
         de_onde = ("As três medidas na célula " + ("do ponto" if imovel.ponto else "de pior nível do imóvel")
-                   + ", hora a hora, nos três modelos.")
+                   + ", hora a hora, em todos os modelos.")
     else:
         linha = f"**{mapa.nome} {imovel.onde} ({quando}):** {car.resumo(dele['valor'], mapa.decimais, mapa.unidade)}"
         lons, lats = coordenadas_das_celulas(dele, previsao.UF)
-        de_onde = (f"Os três modelos {imovel.onde}" + (f" (a média das {len(dele)} células)" if len(dele) > 1 else "")
-                   + f", hora a hora. {CONTA_DO_PONTO}")
+        de_onde = (f"Os modelos {imovel.onde}" + (f" (a média das {len(dele)} células)" if len(dele) > 1 else "")
+                   + f", hora a hora. {conta_do_ponto()}")
     cabecalho_do_imovel(imovel, dele, linha, previsao.UF,
                         conta="Cada célula leva o valor do modelo, a mesma bilinear que pinta o mapa"
                               + ("; o imóvel leva o pior nível delas." if mapa.risco and len(dele) > 1 else "."))
-    tabelas = previsoes_dos_tres(pontos_grade)
-    graficos_da_hora(mapa, lambda coluna: horas_no_ponto(coluna, tabelas, pontos_grade, lons, lats, desde), hora,
-                     de_onde)
+    tabelas = previsoes_dos_modelos(mapa)
+    graficos_da_hora(mapa, lambda coluna: horas_no_ponto(coluna, tabelas, lons, lats, desde), hora, de_onde)
 
 
 # --- semanas ------------------------------------------------------------------------------
@@ -1396,19 +1429,26 @@ RISCO_DO_DIA = {MAPAS_DO_PERIODO_NO_RISCO[0]: "Risco de fogo", MAPAS_DO_PERIODO_
 VER_AS_SEMANAS = ("Uma semana", "Todas as semanas")
 
 
-def barra_da_previsao(aviso, com_modelo: bool = True) -> tuple[str, pd.DataFrame, car.Imovel | None]:
+def barra_da_previsao(aviso, com_modelo: bool = True,
+                      no_risco: bool = False) -> tuple[str, pd.DataFrame, car.Imovel | None]:
     # A barra lateral das quatro páginas: o modelo dos mapas (a Semanas é sempre do EC46), o mapa de
-    # fundo e o imóvel do CAR, que valem para a vista navegável
+    # fundo e o imóvel do CAR, que valem para a vista navegável. No risco, só os modelos com rajada:
+    # o MONAN fica de fora, e quem vinha nele cai no primeiro
     with st.sidebar:
         st.header("Filtros")
         modelo = config.MODELO_SEMANAS
         if com_modelo:
-            st.session_state.setdefault("mapas_previstos_modelo", config.MODELOS_PREVISAO[0])
-            modelo = st.radio("Modelo", list(config.MODELOS_PREVISAO), format_func=openmeteo.NOMES.get,
-                              key="mapas_previstos_modelo",
-                              help="O do mapa, um por vez. No clique num ponto ou numa estação do mapa navegável, os "
-                                   "três aparecem lado a lado; os gráficos embaixo do mapa têm a escolha deles. O "
-                                   "ECMWF e o GFS vão até o dia 14; o ICON, até o dia 7.")
+            todos = fonte.modelos_da_previsao()
+            modelos = [modelo for modelo in todos if previsao.tem_rajada(modelo) or not no_risco]
+            if st.session_state.get("mapas_previstos_modelo") not in modelos:
+                st.session_state["mapas_previstos_modelo"] = modelos[0]
+            sem_risco = [openmeteo.NOMES[modelo] for modelo in todos if modelo not in modelos]
+            modelo = st.radio("Modelo", modelos, format_func=openmeteo.NOMES.get, key="mapas_previstos_modelo",
+                              help="O do mapa, um por vez. No clique num ponto ou numa estação do mapa navegável, "
+                                   "todos aparecem lado a lado; os gráficos embaixo do mapa têm a escolha deles. "
+                                   f"{previsao.alcance_dos_modelos(modelos, maiuscula=True)}."
+                                   + (f" O {' e o '.join(sem_risco)} não entra no risco: não dá a rajada, uma das "
+                                      "três condições." if sem_risco else ""))
         st.checkbox("Mapa de fundo", value=True, key="fundo_interativo",
                     help="No mapa navegável: países, cidades, estradas e rios, para ver além do estado. Vem da "
                          "internet: sem rede, o fundo some e o resto do mapa continua. Desligado, ficam só os "
@@ -1499,6 +1539,7 @@ def mapa_previsto_escolhido(pagina: str, prevista: Prevista, mapa: previsao.Mapa
     # instante de cada página; `metodo`, só na chuva. As caixas vão no menu "Opções" dos filtros, e no
     # painel o cartão, os números, a legenda, o "Baixar" e o clique, com a rodada e a conta da
     # superfície no fim
+    mapa = previsao.do_modelo(mapa, prevista.modelo)   # a chuva de 3 em 3 horas do MONAN
     escolha = (dia_previsto(prevista, f"dia_previsto_{pagina}", metodo) if modo == variaveis.DIA
                else hora_prevista(prevista, f"hora_prevista_{pagina}"))
     if escolha is None:
@@ -1578,9 +1619,9 @@ def boletim_horario_previsto(prevista: Prevista, mapa: previsao.MapaPrevisto, ho
         imagem_na_caixa(png, caixa)
         texto.caption(f"{resumo_do_risco(nivel[base.dentro_uf])} · {mapa.regra}.")
         espec = mapas.EspecClasses(boletim.titulo(mapa.titulo, previsao.UF), quando, "", config.CORES_RISCO,
-                                   config.ROTULOS_RISCO, credito=previsao.CREDITO)
+                                   config.ROTULOS_RISCO, credito=previsao.credito(modelo))
         desenhar = lambda: mapas.mapa_classes_interpolado(nivel, gdf, mapa.nome, espec, base)  # noqa: E731
-        gravar = geotiff_da_grade(nivel, previsao.UF, mapa.titulo, quando, previsao.CREDITO,
+        gravar = geotiff_da_grade(nivel, previsao.UF, mapa.titulo, quando, previsao.credito(modelo),
                                   metodo_do_risco_previsto(modelo, rodada), classes=True)
         ajuda = AJUDA_DO_GEOTIFF_DO_RISCO
     else:
@@ -1589,7 +1630,7 @@ def boletim_horario_previsto(prevista: Prevista, mapa: previsao.MapaPrevisto, ho
         if grade is None:
             st.info(f"O {openmeteo.NOMES[modelo]} não traz {mapa.nome.lower()} para {previsao.nome_da_hora(hora)}.")
             return None
-        niveis = previsao.niveis(mapa, ajustar=ajustar, horas=1.0)
+        niveis = previsao.niveis(mapa, ajustar=ajustar, horas=float(previsao.passo(modelo)))
         escala = None if niveis is None else tuple(float(nivel) for nivel in niveis)
         png = mapa_previsto(("hora", modelo, rodada, hora), mapa.nome, mapa.paleta, mapa.unidade, mapa.decimais,
                             mapa.setas, rotulos, escala, _grade=grade, _estacoes=pontos)
@@ -1599,11 +1640,12 @@ def boletim_horario_previsto(prevista: Prevista, mapa: previsao.MapaPrevisto, ho
         texto.caption(f"{np.nanmin(no_estado):.{mapa.decimais}f} a {np.nanmax(no_estado):.{mapa.decimais}f} "
                       f"{mapa.unidade} · {mapa.regra}.")
         espec = boletim.espec(mapa.titulo, mapa.grandeza, mapa.unidade, mapa.paleta, mapa.decimais, previsao.UF,
-                              quando, mapa.setas, credito=previsao.CREDITO, coluna=mapa.nome)
+                              quando, mapa.setas, credito=previsao.credito(modelo), coluna=mapa.nome)
         desenhar = lambda: mapas.mapa_de_grade(grade, gdf, espec, base,  # noqa: E731
                                                niveis=list(escala) if escala else 20)
         gravar = geotiff_previsto(valores, prevista.pontos_grade, mapa.nome, mapa.unidade, quando,
-                                  metodo_previsto(modelo, rodada, prevista.pontos_grade))
+                                  metodo_previsto(modelo, rodada, prevista.pontos_grade),
+                                  credito=previsao.credito(modelo))
         ajuda = AJUDA_DO_GEOTIFF
     menu = menu_de_baixar(f"previsto_hora_{mapa.nome}", ao_lado.info)
     with menu:
@@ -1621,11 +1663,11 @@ def gif_previsto(modelo: str, rodada: datetime, nome_do_mapa: str, horas: tuple,
                  _estacoes: pd.DataFrame) -> bytes | None:
     # A sequência das horas, com a escala de cores travada para todas, como o GIF do observado. Os
     # quadros não passam pelos caches dos mapas da tela: 72 quadros tirariam de lá os que estão na tela
-    mapa = previsao.MAPAS_DA_HORA[nome_do_mapa]
+    mapa = previsao.mapa_da_hora(nome_do_mapa, modelo)
     base, grade_risco = base_cartografica(previsao.UF), grade_do_ponto(previsao.UF)
     escala = None
     if not mapa.risco:
-        niveis = previsao.niveis(mapa, horas=1.0)
+        niveis = previsao.niveis(mapa, horas=float(previsao.passo(modelo)))
         if niveis is None:
             todas = _horaria.loc[_horaria["hora_prevista_utc"].isin(horas), mapa.coluna].dropna()
             niveis = np.linspace(todas.min(), todas.max(), 21) if len(todas) and todas.max() > todas.min() else None
@@ -1659,7 +1701,9 @@ def painel_do_gif_previsto(menu: DeltaGenerator, prevista: Prevista, mapa: previ
     # Como no observado: o "Gerar GIF" do menu desenha os quadros ali mesmo, com a barra de progresso, e
     # vira "Baixar GIF"; a animação aparece embaixo do mapa
     momentos = animacao.passos(horas)
-    salto = animacao.intervalo(horas, momentos)
+    # As horas entre dois quadros: o salto entre as saídas do modelo vezes as horas entre elas (o MONAN
+    # sai de 3 em 3)
+    salto = animacao.intervalo(horas, momentos) * previsao.passo(prevista.modelo)
     passo = f"{salto} hora{'s' if salto > 1 else ''}"
     chave = f"gif_previsto_{mapa.nome}"
     with menu:
@@ -1699,11 +1743,12 @@ def escolha_da_estacao(estacoes: pd.DataFrame, estacao_tela, modelos_tela=None) 
                                        "previsto com o que ela mediu.")
     if modelos_tela is None:
         return nome, []
-    st.session_state.setdefault("previsao_modelos", list(config.MODELOS_PREVISAO))
-    modelos = modelos_tela.multiselect("Modelos", list(config.MODELOS_PREVISAO), format_func=openmeteo.NOMES.get,
-                                       key="previsao_modelos",
-                                       help="Cada modelo ganha a sua linha (ou barra), lado a lado. O ECMWF e o GFS vão "
-                                            "até o dia 14; o ICON, até o dia 7.")
+    todos = list(fonte.modelos_da_previsao())
+    st.session_state["previsao_modelos"] = [modelo for modelo in st.session_state.get("previsao_modelos", todos)
+                                            if modelo in todos]
+    modelos = modelos_tela.multiselect("Modelos", todos, format_func=openmeteo.NOMES.get, key="previsao_modelos",
+                                       help="Cada modelo ganha a sua linha (ou barra), lado a lado. "
+                                            f"{previsao.alcance_dos_modelos(todos, maiuscula=True)}.")
     return nome, modelos
 
 
@@ -1724,7 +1769,7 @@ def previsao_da_estacao(estacoes: pd.DataFrame, nome: str, modelos: list[str],
     dia = (f"No método {metodo.nome}, o dia vai de {metodo.regra}" if metodo.em_utc
            else "O dia vai da 01:00 à 00:00 do dia seguinte, como no observado")
     st.caption(f"**Rodadas:** {rodadas}. Cada modelo é buscado de novo quando sai uma rodada dele, de 6 em 6 "
-               f"horas. {dia}; no modo por dia entram só os dias inteiros. {CREDITO_DA_PREVISAO}")
+               f"horas. {dia}; no modo por dia entram só os dias inteiros. {credito_da_previsao(modelos)}")
     return codigo, horaria
 
 
@@ -1754,6 +1799,9 @@ def grafico_da_grandeza_prevista(horaria: pd.DataFrame, grandeza: str, modo: str
     if dados_grandeza.circular:
         regras += (". A direção ligada por linha engana: entre 350° e 10° o vento mal mudou, mas o traço desce o "
                    "gráfico inteiro.")
+    if modo == variaveis.HORA and (horaria["modelo"] == previsao.MONAN).any():
+        regras += (". O MONAN sai de 3 em 3 horas" + (": a chuva dele é a das 3 horas que terminam ali"
+                                                     if grandeza == "Chuva" else ""))
     if grandeza == "Chuva":
         totais = previsao.chuva_total(horaria, desde)
         regras += ". **Total previsto:** " + " · ".join(
@@ -1811,7 +1859,7 @@ def risco_previsto_na_estacao(estacoes: pd.DataFrame) -> None:
     # Desde 18/12/2026 no painel ao lado do mapa, com as escolhas uma embaixo da outra
     st.subheader("Risco previsto na estação")
     nome, modelos = escolha_da_estacao(estacoes, st, st)
-    dados = previsao_da_estacao(estacoes, nome, modelos)
+    dados = previsao_da_estacao(estacoes, nome, [modelo for modelo in modelos if previsao.tem_rajada(modelo)])
     if dados is None:
         return
     hoje = pd.Timestamp.now(tz=config.FUSO_MS).date()
@@ -1822,15 +1870,18 @@ def risco_previsto_na_estacao(estacoes: pd.DataFrame) -> None:
         return
     st.altair_chart(calendario_do_risco_previsto(dias), width="stretch")
     # A conta da regra e a diferença para o medido estão no "Sobre", logo abaixo
+    sem_rajada = [openmeteo.NOMES[modelo] for modelo in modelos if not previsao.tem_rajada(modelo)]
     st.caption("O pior nível de cada dia pela regra 30-30-30, aplicada a cada hora prevista, como no produto. No "
-               "balão, as horas em risco alto.")
+               "balão, as horas em risco alto."
+               + (f" O {' e o '.join(sem_rajada)} fica de fora: não dá a rajada, uma das três condições."
+                  if sem_rajada else ""))
 
 
 # ----- MAPAS -----------------------------------------------------------------------------------
 def pagina_mapas_previstos() -> None:
     # Desde 18/12/2026, com o mapa à esquerda e o painel à direita (mapa_e_painel), como as páginas do
     # observado: à esquerda, os controles, o dia ou a hora e o mapa; no painel, o cartão no lugar do
-    # título, a previsão nas estações, a legenda e o "Baixar" do mapa, os três modelos no ponto clicado
+    # título, a previsão nas estações, a legenda e o "Baixar" do mapa, todos os modelos no ponto clicado
     # e as séries das estações. O modelo continua na barra lateral, junto do mapa de fundo e do imóvel
     lado, painel = mapa_e_painel("mapas_previstos")
     with lado:
@@ -1868,7 +1919,7 @@ def pagina_chuva_prevista() -> None:
     # Desde 18/12/2026, com o mapa à esquerda e o painel à direita (mapa_e_painel), como a Mapas da
     # previsão: à esquerda, os controles, o dia ou a hora e o mapa; no painel, o cartão no lugar do
     # título, a maior chuva prevista nas estações e quantas passam de 1 mm, a legenda e o "Baixar" do
-    # mapa, os três modelos no ponto clicado e o gráfico da estação
+    # mapa, todos os modelos no ponto clicado e o gráfico da estação
     lado, painel = mapa_e_painel("chuva_prevista")
     with lado:
         corpo_da_chuva_prevista(lado, painel)
@@ -1877,7 +1928,8 @@ def pagina_chuva_prevista() -> None:
 def corpo_da_chuva_prevista(lado: DeltaGenerator, painel: DeltaGenerator) -> None:
     filtros = filtros_do_mapa(lado, "chuva_prevista")
     cartao, aviso, numeros, info, embaixo = (painel.empty(), *(painel.container() for _ in range(4)))
-    cartao.html(cartao_do_painel("Previsão · modelos", "Chuva prevista", "ECMWF, GFS e ICON", False))
+    cartao.html(cartao_do_painel("Previsão · modelos", "Chuva prevista",
+                                 previsao.nomes_dos_modelos(fonte.modelos_da_previsao()), False))
     sem_token()
     modelo, estacoes, imovel = barra_da_previsao(aviso)
     st.html(ESTILO_BALAO)   # só estilo: o Streamlit não reserva espaço para ele
@@ -1919,7 +1971,7 @@ def pagina_risco_previsto() -> None:
     # Desde 18/12/2026, com o mapa à esquerda e o painel à direita (mapa_e_painel), como a Chuva da
     # previsão: à esquerda, os controles, o dia ou a hora e o mapa; no painel, o cartão no lugar do
     # título, as estações em cada nível (ou, nas horas em risco alto, a que tem mais e quantas passam
-    # de uma hora), a legenda e o "Baixar" do mapa, os três modelos no ponto clicado, o calendário da
+    # de uma hora), a legenda e o "Baixar" do mapa, todos os modelos no ponto clicado, o calendário da
     # estação e a regra, em "Sobre o risco de fogo previsto"
     lado, painel = mapa_e_painel("risco_previsto")
     with lado:
@@ -1935,7 +1987,7 @@ def corpo_do_risco_previsto(lado: DeltaGenerator, painel: DeltaGenerator) -> Non
                          key="expansor_sobre_o_risco_previsto"):
         st.caption(SOBRE_O_RISCO_PREVISTO)
     sem_token()
-    modelo, estacoes, imovel = barra_da_previsao(aviso)
+    modelo, estacoes, imovel = barra_da_previsao(aviso, no_risco=True)
     st.html(ESTILO_BALAO)   # só estilo: o Streamlit não reserva espaço para ele
     rotulo_modo = filtros.segmented_control("Agregação", list(MODOS_PREVISTOS), default=POR_DIA,
                                             key="modo_risco_previsto", width="content") or POR_DIA

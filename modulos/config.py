@@ -326,6 +326,18 @@ MODELO_SEMANAS = "ecmwf_ec46_ensemble_mean"
 DIAS_SEMANAS = 46              # o alcance do EC46; sem isto a API devolve 27 semanas e cobra por elas
 
 # =====================================================
+# PREVISÃO (MONAN, DO INPE)
+# =====================================================
+# O modelo do INPE, direto do servidor do CPTEC, e não do Open-Meteo (decisões de 21/12/2026, em
+# modulos/monan.py): só no banco, guardado como vem, de 3 em 3 horas, na grade de 0,1° dele, sem rajada
+URL_MONAN = "https://dataserver.cptec.inpe.br/dataserver_modelos/monan/10km/brutos"
+TIMEOUT_MONAN = 120            # segundos
+MODELO_MONAN = "monan"
+GRADE_MONAN = 0.1              # graus: a grade em que o CPTEC publica a saída do modelo (~11 km)
+# As horas entre duas saídas de cada modelo; o que não está aqui sai de hora em hora
+PASSOS_DA_PREVISAO = {MODELO_MONAN: 3}
+
+# =====================================================
 # MAPAS
 # =====================================================
 # Até que distância do enquadramento uma estação de outro estado ainda ajuda a interpolar. Em MS

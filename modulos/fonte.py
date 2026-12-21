@@ -446,7 +446,15 @@ def origem_da_previsao() -> str:
     return "o banco" if _do_banco() else "o Open-Meteo"
 
 
-def pontos_da_grade() -> pd.DataFrame:
+def modelos_da_previsao() -> tuple[str, ...]:
+    # Os de hora em hora (o MONAN, de 3 em 3). O MONAN só vem do banco: quem lê o CPTEC é o coletor
+    return (*config.MODELOS_PREVISAO, config.MODELO_MONAN) if _do_banco() else config.MODELOS_PREVISAO
+
+
+def pontos_da_grade(modelo: str | None = None) -> pd.DataFrame:
+    # O MONAN fica na grade dele, de 0,1°; os do Open-Meteo, na do coletor ou na da busca sob demanda
+    if modelo == config.MODELO_MONAN:
+        return openmeteo.pontos_da_grade(passo=config.GRADE_MONAN)
     return openmeteo.pontos_da_grade(passo=config.GRADE_PREVISAO_BANCO if _do_banco() else config.GRADE_PREVISAO)
 
 

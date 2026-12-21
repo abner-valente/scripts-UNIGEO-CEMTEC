@@ -1,9 +1,12 @@
-"""O coletor da previsão: leva as rodadas dos modelos, do Open-Meteo, para o banco.
+"""O coletor da previsão: leva as rodadas dos modelos, do Open-Meteo e do CPTEC, para o banco.
 
 É o passo 5 de docs/plano_arquitetura.md. De hora em hora, o `coletar.py previsao`:
 - confere a rodada mais recente do ECMWF, do GFS e do ICON; se ela é das 00Z ou das 12Z e ainda
   não está no banco, busca os 14 dias, hora a hora, na grade de MS e nos pontos das estações;
 - faz o mesmo com o EC46, que roda uma vez por dia e chega por semana;
+- e com o MONAN, do INPE, que vem do servidor do CPTEC (modulos/monan.py), de 3 em 3 horas e na
+  grade de 0,1° dele. Ele não gasta a cota do Open-Meteo: não espera o minuto entre as buscas, e a
+  cota esgotada não o para;
 - recupera a rodada das 00Z ou das 12Z dos últimos 7 dias que passou sem entrar no banco;
 - apaga as partições da grade com mais de 21 dias.
 
@@ -26,9 +29,13 @@ from datetime import datetime, timezone
 import pandas as pd
 import psycopg
 
-from . import banco, config, openmeteo
+from . import banco, config, monan, openmeteo
 
 RODADAS_GUARDADAS = (0, 12)   # horas UTC
+MONAN = config.MODELO_MONAN
+# Os modelos de hora em hora (o MONAN, de 3 em 3): os três do Open-Meteo e o do CPTEC
+MODELOS_HORARIOS = (*config.MODELOS_PREVISAO, MONAN)
+ERROS_DA_BUSCA = (openmeteo.ErroOpenMeteo, monan.ErroMONAN)
 # A grade do coletor é mais fina que a do painel sob demanda: 607 pontos em vez de 178. Com as
 # estações, duas rodadas por dia dos três modelos e o EC46 gastam ~4.800 das 10 mil chamadas diárias.
 GRADE_DO_COLETOR = config.GRADE_PREVISAO_BANCO
@@ -71,14 +78,32 @@ class Busca:
         return f"{rotulo} (recuperação)" if self.recuperacao else rotulo
 
     @property
+    def do_open_meteo(self) -> bool:
+        return self.modelo != MONAN
+
+    @property
     def custo(self) -> float:
+        if not self.do_open_meteo:
+            return 0.0
         if self.semanal:
             return openmeteo.custo(len(self.pontos), variaveis=len(openmeteo.VARIAVEIS_SEMANAIS), modelos=1,
                                    dias=config.DIAS_SEMANAS)
         return openmeteo.custo(len(self.pontos), modelos=1)
 
 
-Pontos = dict[bool, dict[str, pd.DataFrame]]   # semanal → conjunto → pontos
+@dataclass(frozen=True)
+class Pontos:
+    grade: pd.DataFrame           # a do coletor
+    grade_das_semanas: pd.DataFrame
+    grade_do_monan: pd.DataFrame  # a do próprio modelo
+    estacoes: pd.DataFrame
+
+    def de(self, modelo: str, conjunto: str) -> pd.DataFrame:
+        if conjunto == "estacao":
+            return self.estacoes
+        if modelo == config.MODELO_SEMANAS:
+            return self.grade_das_semanas
+        return self.grade_do_monan if modelo == MONAN else self.grade
 
 
 def _rodada(dicionario: dict, modelo: str) -> pd.Timestamp | None:
@@ -91,22 +116,31 @@ def _pontos(conexao: psycopg.Connection) -> Pontos:
     if estacoes.empty:
         print(f"⚠️ O cadastro do banco não tem estações de {config.UF}: só a grade. "
               "O coletor do INMET é quem preenche o cadastro.")
-    return {
-        False: {"grade": openmeteo.pontos_da_grade(passo=GRADE_DO_COLETOR), "estacao": estacoes},
-        True: {"grade": openmeteo.pontos_da_grade(passo=GRADE_DAS_SEMANAS), "estacao": estacoes},
-    }
+    return Pontos(openmeteo.pontos_da_grade(passo=GRADE_DO_COLETOR), openmeteo.pontos_da_grade(passo=GRADE_DAS_SEMANAS),
+                  openmeteo.pontos_da_grade(passo=config.GRADE_MONAN), estacoes)
+
+
+def _mais_recente(modelo: str, agora: datetime | None) -> pd.Timestamp | None:
+    if modelo == MONAN:
+        rodada = monan.rodada_mais_recente(agora)
+        return None if rodada is None else pd.Timestamp(rodada)
+    return pd.Timestamp(openmeteo.rodadas((modelo,), agora)[modelo])
 
 
 def buscas_pendentes(conexao: psycopg.Connection, agora: datetime | None, coleta: Coleta,
                      pontos: Pontos) -> tuple[list[Busca], dict[str, pd.Timestamp]]:
     pendentes, ultimas, no_banco, fora = [], {}, [], []
-    for modelo in (*config.MODELOS_PREVISAO, config.MODELO_SEMANAS):
+    for modelo in (*config.MODELOS_PREVISAO, config.MODELO_SEMANAS, MONAN):
         semanal = modelo == config.MODELO_SEMANAS
         nome = openmeteo.NOMES[modelo]
         try:
-            rodada = pd.Timestamp(openmeteo.rodadas((modelo,), agora)[modelo])
-        except openmeteo.ErroOpenMeteo as erro:
+            rodada = _mais_recente(modelo, agora)
+        except ERROS_DA_BUSCA as erro:
             print(f"   ❌ {nome}: sem a rodada mais recente ({erro})")
+            coleta.falhas.append(nome)
+            continue
+        if rodada is None:
+            print(f"   ❌ {nome}: nenhuma rodada inteira no CPTEC nos últimos {monan.DIAS_PROCURADOS} dias")
             coleta.falhas.append(nome)
             continue
         ultimas[modelo] = rodada
@@ -115,13 +149,13 @@ def buscas_pendentes(conexao: psycopg.Connection, agora: datetime | None, coleta
             continue
         antes = len(pendentes)
         for conjunto in banco.CONJUNTOS:
-            if pontos[semanal][conjunto].empty:
+            if pontos.de(modelo, conjunto).empty:
                 continue
             guardadas = (banco.rodadas_semanais_guardadas(conexao, conjunto) if semanal
                          else banco.rodadas_guardadas(conexao, conjunto))
             guardada = _rodada(guardadas, modelo)
             if guardada is None or guardada < rodada:
-                pendentes.append(Busca(modelo, rodada.to_pydatetime(), conjunto, pontos[semanal][conjunto], semanal))
+                pendentes.append(Busca(modelo, rodada.to_pydatetime(), conjunto, pontos.de(modelo, conjunto), semanal))
         if len(pendentes) == antes:
             no_banco.append(f"{nome} {rodada:%d/%m %H}Z")
     if no_banco:
@@ -135,15 +169,16 @@ def buscas_pendentes(conexao: psycopg.Connection, agora: datetime | None, coleta
 def rodadas_esperadas(ultimas: dict[str, pd.Timestamp], agora: datetime) -> list[tuple[str, pd.Timestamp]]:
     # As das 00Z e das 12Z dos últimos dias, de antes da mais recente: a mais recente é da busca normal
     desde = (pd.Timestamp(agora) - pd.Timedelta(days=DIAS_DE_RECUPERACAO)).ceil("12h")
-    return [(modelo, rodada) for modelo in config.MODELOS_PREVISAO if modelo in ultimas
+    return [(modelo, rodada) for modelo in MODELOS_HORARIOS if modelo in ultimas
             for rodada in pd.date_range(desde, ultimas[modelo], freq="12h", inclusive="left")]
 
 
 def rodadas_que_faltam(conexao: psycopg.Connection, ultimas: dict[str, pd.Timestamp], agora: datetime,
                        pontos: Pontos) -> list[tuple[str, pd.Timestamp, str]]:
     esperadas = rodadas_esperadas(ultimas, agora)
-    return [(modelo, rodada, conjunto) for conjunto in banco.CONJUNTOS if not pontos[False][conjunto].empty
-            for modelo, rodada in banco.rodadas_ausentes(conexao, conjunto, esperadas)]
+    return [(modelo, rodada, conjunto) for conjunto in banco.CONJUNTOS
+            for modelo, rodada in banco.rodadas_ausentes(conexao, conjunto, esperadas)
+            if not pontos.de(modelo, conjunto).empty]
 
 
 def recuperacoes(faltam: list[tuple[str, pd.Timestamp, str]], agora: datetime, pontos: Pontos) -> list[Busca]:
@@ -151,14 +186,16 @@ def recuperacoes(faltam: list[tuple[str, pd.Timestamp, str]], agora: datetime, p
         return []
     # A mais nova primeiro, que é a que ainda serve ao painel; na mesma hora, na ordem dos modelos
     ordem = sorted({(modelo, rodada) for modelo, rodada, _ in faltam},
-                   key=lambda par: (-par[1].value, config.MODELOS_PREVISAO.index(par[0])))
+                   key=lambda par: (-par[1].value, MODELOS_HORARIOS.index(par[0])))
     escolhidas = ordem[:RODADAS_RECUPERADAS_POR_VEZ]
-    return [Busca(modelo, rodada.to_pydatetime(), conjunto, pontos[False][conjunto], False, recuperacao=True)
+    return [Busca(modelo, rodada.to_pydatetime(), conjunto, pontos.de(modelo, conjunto), False, recuperacao=True)
             for modelo, rodada in escolhidas
             for conjunto in banco.CONJUNTOS if (modelo, rodada, conjunto) in faltam]
 
 
 def _buscar(busca: Busca) -> pd.DataFrame:
+    if not busca.do_open_meteo:
+        return monan.buscar(busca.pontos, busca.rodada)   # a mais recente e a recuperada, pela hora dela
     for tentativa in range(1, TENTATIVAS_NO_LIMITE_POR_MINUTO + 1):
         try:
             if busca.semanal:
@@ -181,10 +218,10 @@ def _gravar(conexao: psycopg.Connection, busca: Busca, tabela: pd.DataFrame) -> 
 
 
 def _rotulos_das_que_faltam(faltam: list[tuple[str, pd.Timestamp, str]], pontos: Pontos) -> list[str]:
-    conjuntos = [conjunto for conjunto in banco.CONJUNTOS if not pontos[False][conjunto].empty]
     rotulos = []
     for modelo, rodada in sorted({(modelo, rodada) for modelo, rodada, _ in faltam},
-                                 key=lambda par: (par[1].value, config.MODELOS_PREVISAO.index(par[0]))):
+                                 key=lambda par: (par[1].value, MODELOS_HORARIOS.index(par[0]))):
+        conjuntos = [conjunto for conjunto in banco.CONJUNTOS if not pontos.de(modelo, conjunto).empty]
         sem = [conjunto for conjunto in conjuntos if (modelo, rodada, conjunto) in faltam]
         parte = "" if sem == conjuntos else f" ({', '.join(NOMES_DOS_CONJUNTOS[conjunto] for conjunto in sem)})"
         rotulos.append(f"{openmeteo.NOMES[modelo]} {rodada:%d/%m %H}Z{parte}")
@@ -195,7 +232,7 @@ def coletar(conectar: banco.Conectar, agora: datetime | None = None) -> Coleta:
     comeco = time.monotonic()
     agora = agora or datetime.now(timezone.utc)
     coleta = Coleta()
-    print("🌦️ Conferindo as rodadas no Open-Meteo...")
+    print("🌦️ Conferindo as rodadas no Open-Meteo e no CPTEC...")
     with conectar() as conexao:
         coleta.apagadas = banco.limpar_grade(conexao, agora)
         pontos = _pontos(conexao)
@@ -203,21 +240,28 @@ def coletar(conectar: banco.Conectar, agora: datetime | None = None) -> Coleta:
         faltam = rodadas_que_faltam(conexao, ultimas, agora, pontos)
 
     # As rodadas novas antes das recuperadas: se a cota acabar, perde-se a que ainda pode ser recuperada.
-    # Cada busca pode gastar o minuto inteiro da cota (600 chamadas): a seguinte espera ele virar.
+    # Cada busca do Open-Meteo pode gastar o minuto inteiro da cota (600 chamadas): a seguinte espera
+    # ele virar. As do MONAN não gastam cota, e seguem com ela esgotada.
     # A conexão com o banco abre só para gravar, porque o servidor derruba a que fica parada
-    for indice, busca in enumerate(pendentes + recuperacoes(faltam, agora, pontos)):
-        if indice:
-            openmeteo._dormir(openmeteo.ESPERA_ENTRE_LOTES)
-        print(f"🛰️ {busca.rotulo} ({len(busca.pontos)} pontos, ~{_milhar(busca.custo)} chamadas)...", flush=True)
+    buscou_no_open_meteo = False
+    for busca in pendentes + recuperacoes(faltam, agora, pontos):
+        if busca.do_open_meteo:
+            if coleta.interrompida:
+                continue
+            if buscou_no_open_meteo:
+                openmeteo._dormir(openmeteo.ESPERA_ENTRE_LOTES)
+            buscou_no_open_meteo = True
+        de_onde = f"~{_milhar(busca.custo)} chamadas" if busca.do_open_meteo else "do CPTEC"
+        print(f"🛰️ {busca.rotulo} ({_milhar(len(busca.pontos))} pontos, {de_onde})...", flush=True)
         antes = time.monotonic()
         try:
             tabela = _buscar(busca)
         except openmeteo.CotaEsgotada as erro:
-            print(f"   ⛔ {erro}: o resto fica para a próxima execução")
+            print(f"   ⛔ {erro}: o resto do Open-Meteo fica para a próxima execução")
             coleta.falhas.append(busca.rotulo)
             coleta.interrompida = True
-            break
-        except openmeteo.ErroOpenMeteo as erro:
+            continue
+        except ERROS_DA_BUSCA as erro:
             print(f"   ❌ {erro}")
             coleta.falhas.append(busca.rotulo)
             continue

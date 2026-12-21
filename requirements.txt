@@ -24,6 +24,9 @@ psycopg[binary]>=3.2
 # Os arquivos do GLM (raios do GOES-19), em netCDF
 netCDF4>=1.7
 
+# As saídas do MONAN (INPE), lidas pela rede só no recorte de MS: o netCDF4 não lê por faixas de bytes
+h5py>=3.16
+
 # Fusos horários (obrigatório no Windows) e configuração via .env
 tzdata
 python-dotenv>=1.0
