@@ -9,6 +9,31 @@ Cada versão separa as mudanças em até quatro grupos:
 
 Para atualizar a sua cópia, veja [Como atualizar](README.md#como-atualizar).
 
+## [0.6.1] — 21/12/2026
+
+A previsão ganha um quarto modelo, o **MONAN**, o modelo do INPE, ao lado do ECMWF, do GFS e do ICON. Ele vem do servidor de dados do CPTEC, e não do Open-Meteo, e só aparece no painel que lê do banco. O Streamlit Cloud continua na 0.3.9.
+
+### Atenção ao atualizar
+
+- **Os coletores precisam do `h5py`**, a biblioteca que lê os arquivos do MONAN. Instale antes de pôr a 0.6.1 na pasta das tarefas, com o ambiente virtual ativo: `pip install -r requirements.txt`. Sem ele, o `coletar.py` não abre, e **todos** os coletores param, e não só o da previsão.
+- **O banco cresce uns 2 GB**: a grade do MONAN, de 0,1° e de 3 em 3 horas, ocupa uns 93 MB por dia (as rodadas das 00Z e das 12Z), e fica guardada 21 dias, como a dos outros modelos. Não há tabela nova: o MONAN vai nas tabelas da previsão, com o modelo `monan`, e o `coletar.py esquema` não precisa rodar.
+- **Na primeira semana**, o coletor recupera as rodadas do MONAN dos últimos 7 dias, uma a cada 4 horas, como faz com os outros modelos.
+- **O painel precisa ser reiniciado**: Ctrl+C e `streamlit run app/explorador.py`, ou, no servidor, a tarefa do painel.
+
+### Novo: o MONAN
+
+- **Na previsão (MS)**, o MONAN entra no seletor de modelo da Mapas e da Chuva e nos gráficos das estações, ao lado dos outros três. O clique num ponto compara os quatro.
+- **Como ele vem**:
+  - de 3 em 3 horas, como sai do modelo, sem interpolar;
+  - na grade de 0,1° do modelo (~11 km, 3.375 pontos em MS), mais fina que a de 0,25° dos outros;
+  - **sem a rajada**, que o modelo não dá. Por isso ele não entra no **Risco de Fogo**, nem nos mapas nem no calendário da estação, e os mapas da rajada avisam que ela falta.
+- **As rodadas**: a das 00Z vai até o dia 10 e chega por volta das 06:30 UTC (às vezes só às 09:30); a das 12Z vai até o dia 5 e chega por volta das 18:00 UTC. Como nos outros modelos, a página mostra a mais recente: entre as 18:00 UTC e a chegada da 00Z, o MONAN tem só uns 4 dias inteiros.
+- **O dia do MONAN** são as 8 saídas das 02:00 às 23:00 de MS. A máxima e a mínima saem desses 8 valores, e não de 24, e podem ficar um pouco aquém das do dia. A chuva do dia vai das 23:00 da véspera às 23:00.
+- **Na Chuva hora a hora**, o mapa do MONAN é a **"Chuva em 3 h"**: a chuva das 3 horas que terminam em cada saída. O deslizante anda de 3 em 3 horas, e o GIF tem um quadro a cada 3 horas.
+- **O crédito** é "MONAN (INPE/CPTEC)/SEMADESC", na página e no PNG do boletim.
+- **No coletor** (`python coletar.py previsao`, o mesmo de hora em hora): o MONAN é buscado depois dos três modelos do Open-Meteo, com as mesmas regras (as rodadas das 00Z e das 12Z, a rodada só quando está inteira no servidor e a recuperação dos últimos 7 dias). De cada arquivo de 5 GB, ele lê só o pedaço que cobre MS, uns 400 KB por saída: a rodada das 00Z leva cerca de um minuto. O MONAN não gasta a cota do Open-Meteo, e o fim da cota não o impede.
+- **Na busca direta** (`FONTE_DADOS=apis`), nada muda: continuam os três modelos do Open-Meteo.
+
 ## [0.6.0] — 21/12/2026
 
 O painel por dentro: o `app/explorador.py`, que tinha as dez páginas em 8.465 linhas, foi dividido em arquivos, um por família de páginas. Na tela nada muda, e cada clique fica cerca de três vezes mais rápido no servidor. O Streamlit Cloud continua na 0.3.9.

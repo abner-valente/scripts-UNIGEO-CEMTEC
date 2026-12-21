@@ -204,6 +204,10 @@ flashes, com os de MS para sempre na `raios_glm_pontos`; os dias pedidos na pág
 em hora, com o cadastro uma vez por dia e o histórico desde 2015, nas tabelas `ana_estacao` e
 `ana_telemetria`).
 
+**Na 0.6.1 (21/12/2026):** o coletor da previsão passou a guardar também o MONAN, o modelo do INPE,
+do servidor de dados do CPTEC: as rodadas das 00Z e das 12Z, de 3 em 3 horas, na grade de 0,1° do
+modelo, uns 2 GB nos 21 dias.
+
 **6. Rodar em paralelo por alguns dias.**
 - *Como confirmar:* o banco contra as APIs, dia a dia, até baterem.
 - Desde 16/10, o painel da equipe lê do banco (passo 7), enquanto o Streamlit Cloud lê das APIs.

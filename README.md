@@ -10,7 +10,7 @@ Produtos meteorológicos gerados a partir dos dados horários das **estações a
 Ao lado dos produtos ficam:
 
 - **o painel** ([Explorador (Streamlit)](#explorador-streamlit)), para olhar o observado e a previsão em mapas navegáveis ou no formato do boletim;
-- **os coletores** ([Banco e coletores](#banco-e-coletores-servidor)), que guardam no banco da UNIGEO as leituras do INMET, a previsão do Open-Meteo, os pluviômetros do CEMADEN, as telemétricas da ANA (chuva, cota e vazão) e os raios do GOES.
+- **os coletores** ([Banco e coletores](#banco-e-coletores-servidor)), que guardam no banco da UNIGEO as leituras do INMET, a previsão do Open-Meteo e a do MONAN (INPE), os pluviômetros do CEMADEN, as telemétricas da ANA (chuva, cota e vazão) e os raios do GOES.
 
 Desenvolvido pela equipe de meteorologia do **CEMTEC** — Centro de Monitoramento do Tempo e do Clima de Mato Grosso do Sul (SEMADESC).
 
@@ -444,6 +444,7 @@ Principais bibliotecas (lista completa em [`requirements.txt`](requirements.txt)
 | `tzdata` | Fusos horários (obrigatório no Windows) |
 | `python-dotenv` | Leitura do arquivo `.env` |
 | `psycopg` | O banco da UNIGEO (PostgreSQL), para os coletores, a fonte "banco" e os testes do banco |
+| `h5py` | Os arquivos do MONAN no servidor do CPTEC, lidos só no pedaço que cobre MS (o coletor da previsão) |
 
 ## Instalação
 
@@ -636,7 +637,7 @@ No servidor da unidade, os coletores guardam os dados no banco da UNIGEO (Postgr
 | `python coletar.py inmet --extras` | A sensação térmica, a bateria e a temperatura do processador, por estação, que a consulta por hora não traz | Uma vez por dia |
 | `python coletar.py inmet --revisar 30` | Rebusca os últimos 30 dias, para o banco receber o que o INMET corrigiu depois | Uma vez por semana |
 | `python coletar.py inmet --historico 2018-01-01` | A carga do histórico. Pode ser interrompida com Ctrl+C e retomada com o mesmo comando | Uma vez só |
-| `python coletar.py previsao` | As rodadas das 00Z e das 12Z do ECMWF, do GFS e do ICON (grade de 0,25° e pontos das estações) e o EC46. A conferência que não acha rodada nova não gasta cota | De hora em hora |
+| `python coletar.py previsao` | As rodadas das 00Z e das 12Z do ECMWF, do GFS e do ICON, do Open-Meteo (grade de 0,25° e pontos das estações), o EC46 e as rodadas das 00Z e das 12Z do MONAN, do CPTEC (grade de 0,1° e pontos das estações). A conferência que não acha rodada nova não gasta cota | De hora em hora |
 | `python coletar.py cemaden` | O cadastro e a chuva dos pluviômetros do CEMADEN em MS, dos últimos 3 dias (veja [Conta da PED do CEMADEN](#conta-da-ped-do-cemaden-só-no-servidor)) | De hora em hora, aos 5 minutos |
 | `python coletar.py cemaden --historico 2015-03-01` | A carga do histórico do CEMADEN, em umas 8 horas, retomável | Uma vez só |
 | `python coletar.py ana` | As leituras das telemétricas da ANA (chuva, cota e vazão) de MS e dos vizinhos a até 100 km da divisa: o que a ANA gravou ou corrigiu desde a última leitura do banco, com duas horas de folga (veja [Conta do HidroWebService da ANA](#conta-do-hidrowebservice-da-ana-só-no-servidor)). Com a última leitura de mais de 22 horas atrás, busca os dias desde ela, até 30 | De hora em hora, aos 35 minutos |
@@ -744,7 +745,7 @@ O mesmo assunto, na mesma escolha, em dois desenhos. A vista nasce em **Navegáv
 |---|---|
 | **Navegável** | O mapa que se aproxima e arrasta, na altura que sobra da tela, desenhado no navegador (pydeck). O zoom anda em passos pequenos: ~0,32 nível por clique da roda, deslizando, e meio nível nos botões e nas teclas + e −. A superfície é a mesma do boletim: o IDW das estações no observado, a grade do modelo na previsão. Ela vai sobre um mapa de fundo da internet (o Carto, com países, cidades, estradas e rios), que a caixa **"Mapa de fundo"** desliga. Sem rede, o fundo some e ficam os limites do estado e dos municípios |
 | **O valor em qualquer ponto** | Passando o mouse em qualquer lugar, o balão (escuro, com uma faixa à esquerda na cor do nível no risco de fogo e neutra nos outros mapas) traz o valor interpolado ali, com a mesma conta da cor do mapa, mais o município e a estação mais próxima. Perto de um limiar do risco, ele mostra casas a mais (29,95 °C, e não "30,0" ao lado de um ✘) |
-| **O clique** | Num ponto, numa estação ou no imóvel do CAR, abre a série daquele lugar no painel ao lado do mapa: a hora, o dia ou o acumulado no observado; os três modelos lado a lado na previsão. A série do ponto é o IDW das estações que mediram em cada passo, então a soma dela pode diferir do mapa quando alguma estação tem falhas |
+| **O clique** | Num ponto, numa estação ou no imóvel do CAR, abre a série daquele lugar no painel ao lado do mapa: a hora, o dia ou o acumulado no observado; os modelos lado a lado na previsão. A série do ponto é o IDW das estações que mediram em cada passo, então a soma dela pode diferir do mapa quando alguma estação tem falhas |
 | **Os rótulos** | O valor de cada estação numa caixa branca de cantos arredondados, que se lê sobre qualquer fundo. Onde as estações ficam juntas, os rótulos se cobrem: aproxime o mapa ou desligue a caixa "Mostrar o valor de cada estação" |
 | **Relevo 3D** | Nas páginas de Chuva e de Risco de Fogo, a caixa "Relevo 3D" levanta cada célula da grade: na chuva, a altura é o valor; no risco, um degrau por nível, com o nível 0 no chão. Segure o botão direito (ou Ctrl) e arraste para inclinar |
 | **Boletim** | O mapa do relatório, o mesmo do `main.py`: a superfície recortada pelo contorno do estado, as estações como pontos, a escala de cores fixa. Um por vez, na caixa do mapa, com a régua de cores dentro dela |
@@ -928,7 +929,7 @@ A última opção de "Variável" na página **Mapas**. Onde fica cada estação 
 
 ### Previsão (MS)
 
-A previsão do tempo para Mato Grosso do Sul, do [Open-Meteo](https://open-meteo.com/), com três modelos: **ECMWF**, **GFS** e **ICON**. O ECMWF e o GFS vão até o dia 14; o ICON, até o dia 7. São páginas à parte porque não usam nenhum filtro do observado. Na barra lateral ficam o **modelo** do mapa (um por vez), a caixa "Mapa de fundo" e a geolocalização. A Mapas, a Chuva e o Risco de Fogo têm o mapa à esquerda e o painel à direita, como o observado; a Semanas ainda tem o desenho antigo.
+A previsão do tempo para Mato Grosso do Sul, com os modelos **ECMWF**, **GFS** e **ICON**, do [Open-Meteo](https://open-meteo.com/), e, no painel que lê do banco, o **MONAN**, o modelo do INPE, do [servidor de dados do CPTEC](https://dataserver.cptec.inpe.br/dataserver_modelos/monan/). O ECMWF e o GFS vão até o dia 14; o ICON, até o dia 7; o MONAN, até o dia 10 na rodada das 00Z e até o dia 5 na das 12Z. São páginas à parte porque não usam nenhum filtro do observado. Na barra lateral ficam o **modelo** do mapa (um por vez), a caixa "Mapa de fundo" e a geolocalização. A Mapas, a Chuva e o Risco de Fogo têm o mapa à esquerda e o painel à direita, como o observado; a Semanas ainda tem o desenho antigo.
 
 | | |
 |---|---|
@@ -937,14 +938,15 @@ A previsão do tempo para Mato Grosso do Sul, do [Open-Meteo](https://open-meteo
 | **Risco de Fogo** (`…/previsao-risco-de-fogo`) | Por dia, o pior nível ou as horas em risco alto; hora a hora, o nível de cada hora. No painel, as estações em cada nível e o calendário com o pior nível de cada dia em cada modelo, na estação escolhida |
 | **O risco de fogo** | A regra 30-30-30 do produto `risco_fogo`, sem reescrever, aplicada a cada hora prevista: no mapa, as três variáveis viram superfície e a regra é aplicada em cada célula, como o produto faz com as estações. O modelo dá o valor da hora cheia, e a estação mede a máxima e a mínima dentro da hora: o risco previsto tende a sair um pouco abaixo do medido |
 | **Semanas** (`…/previsao-semanas`) | A anomalia semanal do **EC46**, a previsão estendida do ECMWF (média dos membros, uma rodada por dia): quanto cada semana, de segunda a domingo, deve ficar acima ou abaixo do normal do próprio modelo, na temperatura média, na máxima e na mínima de 6 em 6 horas (quatro por dia, na média da semana: não são a máxima e a mínima do dia) e na chuva. Os números são desvios, com sinal, e não temperaturas. Entram as semanas inteiras depois da rodada, cinco na prática. Uma semana por vez ou, na vista Boletim, **"Todas as semanas"**: a anomalia escolhida de cada semana, lado a lado. Branco é o normal; azul e vermelho, mais frio e mais quente; marrom e verde, menos e mais chuva. Dá a tendência da semana, e não o tempo de um dia. Embaixo, os gráficos da estação escolhida mostram a previsão de cada semana contra a **normal da época** (temperatura média e chuva), com a anomalia como a distância entre as duas linhas: é o que explica os mapas |
-| **No navegável** | O balão traz o valor em qualquer ponto pela mesma bilinear do mapa, e o clique num ponto, numa estação ou no imóvel do CAR mostra os três modelos lado a lado (nas semanas, a semana contra o normal). No hora a hora do risco, o clique abre um gráfico por medida da regra, com os três modelos e o limiar. Chuva e Risco de Fogo têm o "Relevo 3D" |
+| **No navegável** | O balão traz o valor em qualquer ponto pela mesma bilinear do mapa, e o clique num ponto, numa estação ou no imóvel do CAR mostra os modelos lado a lado (nas semanas, a semana contra o normal). No hora a hora do risco, o clique abre um gráfico por medida da regra, com os modelos e o limiar. Chuva e Risco de Fogo têm o "Relevo 3D" |
 | **O boletim hora a hora** | Na vista Boletim, o mapa de uma hora na moldura do relatório, e o **GIF** das horas do modelo, no menu "Baixar" |
-| **A superfície** | É a do próprio modelo, levada à resolução do mapa por interpolação bilinear: na busca direta no Open-Meteo, os 178 pontos da grade de 0,5° que cobrem o estado; no painel que lê do banco, a grade de 0,25° do coletor. **Não é IDW de estação**: a previsão já vem em grade, e o IDW só mostraria um núcleo de chuva onde houvesse estação. Os números sobre as estações são a previsão do mesmo modelo no ponto de cada uma, e são eles que entram no ranking do boletim |
+| **A superfície** | É a do próprio modelo, levada à resolução do mapa por interpolação bilinear: na busca direta no Open-Meteo, os 178 pontos da grade de 0,5° que cobrem o estado; no painel que lê do banco, a grade de 0,25° do coletor, ou a de 0,1° do MONAN. **Não é IDW de estação**: a previsão já vem em grade, e o IDW só mostraria um núcleo de chuva onde houvesse estação. Os números sobre as estações são a previsão do mesmo modelo no ponto de cada uma, e são eles que entram no ranking do boletim |
 | **O dia** | O mesmo do observado: da hora das 01:00 à das 00:00 do dia seguinte, no horário de MS. No modo por dia entram só os dias inteiros |
-| **A rodada** | A página diz de que rodada é cada modelo. Na busca direta, cada um é buscado de novo quando sai uma rodada dele, de 6 em 6 horas, e a busca fica guardada para todos que abrem o painel: só a primeira pessoa depois da rodada espera, alguns segundos. Se o Open-Meteo falhar, fica a última rodada guardada, com aviso. No painel que lê do banco, são as rodadas das 00Z e das 12Z que o coletor guardou |
+| **A rodada** | A página diz de que rodada é cada modelo. Na busca direta, cada um é buscado de novo quando sai uma rodada dele, de 6 em 6 horas, e a busca fica guardada para todos que abrem o painel: só a primeira pessoa depois da rodada espera, alguns segundos. Se o Open-Meteo falhar, fica a última rodada guardada, com aviso. No painel que lê do banco, são as rodadas das 00Z e das 12Z que o coletor guardou, as do MONAN incluídas |
 | **A cota** | Só na busca direta: o Open-Meteo gratuito aceita 10 mil chamadas por dia. As estações custam 58 por modelo e rodada, e a grade dos mapas, 178: no pior caso, alguém abrindo tudo depois de cada rodada, umas 2.800 por dia. As semanas, no máximo umas 780, uma vez por dia |
 | **O PNG do boletim** | O subtítulo traz só a data ("Previsão para 22/10/2026", "Semana de 26/10 a 01/11/2026"), ou a data e a hora, no hora a hora, a pedido dos meteorologistas: o modelo e a rodada não dizem nada ao público geral, e ficam no nome do arquivo |
-| **Crédito** | Os dados são do Open-Meteo, com ECMWF, NOAA e DWD, sob CC BY 4.0. O crédito vai nas páginas e, no PNG do boletim, numa linha miúda embaixo do mapa, à direita ("Dados: Open-Meteo (CC BY 4.0)/SEMADESC"), no lugar do "INMET/SEMADESC" do subtítulo |
+| **Crédito** | Os dados são do Open-Meteo, com ECMWF, NOAA e DWD, sob CC BY 4.0. O crédito vai nas páginas e, no PNG do boletim, numa linha miúda embaixo do mapa, à direita ("Dados: Open-Meteo (CC BY 4.0)/SEMADESC"), no lugar do "INMET/SEMADESC" do subtítulo. No MONAN, o crédito é "MONAN (INPE/CPTEC)/SEMADESC" |
+| **O MONAN** | Só no painel que lê do banco. Vem como sai do modelo, de 3 em 3 horas e na grade de 0,1° (3.375 pontos em MS), sem interpolar: na Chuva hora a hora, o mapa dele é a **"Chuva em 3 h"**, a chuva das 3 horas que terminam em cada saída, e o GIF tem um quadro a cada 3 horas. O dia dele são as 8 saídas das 02:00 às 23:00 de MS: a máxima e a mínima saem desses 8 valores e podem ficar um pouco aquém das do dia, e a chuva do dia vai das 23:00 da véspera às 23:00. O MONAN não dá a rajada: os mapas da rajada avisam que ela falta, e o Risco de Fogo não o oferece. Como nos outros modelos, a página mostra a rodada mais recente: entre a chegada da das 12Z (por volta das 18:00 UTC) e a da das 00Z do dia seguinte (por volta das 06:30 UTC), o MONAN tem só uns 4 dias inteiros |
 
 As decisões estão em [`docs/escopo_v0.3.1.md`](docs/escopo_v0.3.1.md), e o que vem depois (o banco, os coletores e o servidor da unidade), em [`docs/plano_arquitetura.md`](docs/plano_arquitetura.md).
 
@@ -992,6 +994,7 @@ Cada produto ganha a sua seção em [Como usar](#como-usar), sempre com as mesma
 │   ├── fonte.py          # De onde vêm os dados: é a ele que os produtos e o painel pedem (as APIs ou o banco)
 │   ├── inmet.py          # Acesso à API do INMET (estações e dados horários)
 │   ├── openmeteo.py      # Previsão do Open-Meteo (ECMWF, GFS e ICON), hora a hora, e o dia tirado das horas
+│   ├── monan.py          # O MONAN (INPE) no servidor do CPTEC: as rodadas inteiras e o recorte de MS de cada saída
 │   ├── arcgis.py         # Camadas de pontos de um ArcGIS Feature Service público (o PIN MS), sem os campos proibidos
 │   ├── banco.py          # O banco da UNIGEO (PostgreSQL): a única peça que fala SQL
 │   ├── coletor_inmet.py  # O coletor do INMET: as horas de todas as estações, do INMET para o banco
@@ -999,7 +1002,7 @@ Cada produto ganha a sua seção em [Como usar](#como-usar), sempre com as mesma
 │   ├── coletor_cemaden.py # O coletor do CEMADEN: o cadastro e as leituras de chuva, da PED para o banco
 │   ├── ana.py            # Acesso ao HidroWebService da ANA (as telemétricas): o inventário e as leituras de chuva, cota e vazão
 │   ├── coletor_ana.py    # O coletor da ANA: o cadastro e as leituras das telemétricas, da ANA para o banco
-│   ├── coletor_previsao.py # O coletor da previsão: as rodadas das 00Z e 12Z e o EC46, do Open-Meteo para o banco
+│   ├── coletor_previsao.py # O coletor da previsão: as rodadas das 00Z e 12Z e o EC46, do Open-Meteo, e o MONAN, do CPTEC, para o banco
 │   ├── glm.py            # Os arquivos do GLM (GOES-19) no bucket público da NOAA: a lista de uma hora e a leitura do netCDF
 │   ├── coletor_glm.py    # O coletor do GLM: os flashes a até 1.500 km de Campo Grande, do bucket para a glm_rt, e os dias pedidos na página Raios
 │   ├── coletor_raios.py  # O coletor dos raios: a contagem dos flashes do GLM por hora e por célula de 0,1°, e os flashes de MS

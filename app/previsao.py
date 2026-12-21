@@ -221,6 +221,8 @@ CREDITO_MONAN = "MONAN (INPE/CPTEC)/SEMADESC"
 
 def credito(modelo: str) -> str:
     return CREDITO_MONAN if modelo == MONAN else CREDITO
+
+
 DIAS_DA_SEMANA = ("seg", "ter", "qua", "qui", "sex", "sáb", "dom")
 
 
