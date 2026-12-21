@@ -17,6 +17,7 @@ import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import altair as alt
 import geopandas as gpd
@@ -781,6 +782,34 @@ def janela_do_periodo(intervalo: tuple, recorte: config.Recorte) -> tuple[dateti
 def contornos_interativos(uf: str) -> tuple[dict, dict]:
     base = base_cartografica(uf)
     return interativo.estado(base), interativo.municipios(base)
+
+
+# A pasta que o Streamlit serve em app/static/, com o server.enableStaticServing do
+# .streamlit/config.toml
+PASTA_ESTATICA = Path(__file__).parent / "static"
+
+
+@st.cache_resource(show_spinner=False, max_entries=ESTADOS_NA_MEMORIA)
+def _limites_em_arquivo(uf: str) -> tuple[str, str]:
+    return tuple(camadas.arquivo_estatico(contorno, PASTA_ESTATICA, f"limites_{uf.lower()}_{nome}")
+                 for nome, contorno in zip(("estado", "municipios"), contornos_interativos(uf)))
+
+
+def limites_por_endereco(uf: str) -> tuple[dict | str, dict | str]:
+    # O estado e os municípios do Mapa de camadas em arquivos (camadas.arquivo_estatico): o mapa leva
+    # só o endereço, e o navegador não recebe nem refaz 1,1 MB de contornos a cada passo do play
+    # (11/12/2026). Sem a pasta servida, ou sem poder escrever nela, vão dentro do mapa, como antes.
+    # Um arquivo apagado com o painel no ar é escrito de novo
+    if not st.get_option("server.enableStaticServing"):
+        return contornos_interativos(uf)
+    try:
+        enderecos = _limites_em_arquivo(uf)
+        if not all((PASTA_ESTATICA / Path(endereco).name).exists() for endereco in enderecos):
+            _limites_em_arquivo.clear()
+            enderecos = _limites_em_arquivo(uf)
+        return enderecos
+    except OSError:
+        return contornos_interativos(uf)
 
 
 @st.cache_resource(show_spinner=False, max_entries=ESTADOS_NA_MEMORIA)
