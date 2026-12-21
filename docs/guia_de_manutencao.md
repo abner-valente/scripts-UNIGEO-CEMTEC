@@ -24,7 +24,7 @@ Uma leitura de ponta a ponta leva uns 20 minutos. Depois, ele serve de consulta:
 São **três portas de entrada** sobre **uma base comum**:
 
 - **`main.py`**, a linha de comando: gera os **produtos** (planilha Excel e mapas em PNG) que vão para o boletim. É o que a equipe mais usa.
-- **`app/explorador.py`**, o painel em Streamlit: serve para **olhar** os dados (mapas navegáveis ou do boletim, gráficos, qualidade). Ele não grava nada em `saida/`.
+- **`app/explorador.py`**, o painel em Streamlit: serve para **olhar** os dados (mapas navegáveis ou do boletim, gráficos, qualidade). Ele é só a entrada: as páginas ficam em `app/paginas/` e o que elas dividem, no `app/comum.py` (seção 4.2). O painel não grava nada em `saida/`.
 - **`coletar.py`**, os coletores do banco da UNIGEO: rodam no servidor, pelo Agendador de Tarefas, e guardam o INMET, a previsão, o CEMADEN, as telemétricas da ANA e os raios do GLM.
 
 As três usam o mesmo código de `modulos/`: a mesma API, as mesmas contas e o mesmo desenho de mapa. É por isso que a tela e o relatório não discordam.
@@ -35,11 +35,12 @@ flowchart TD
     main --> fogo["produtos/risco_fogo.py"]
     coletar["coletar.py<br/>coletores"] --> coletores["coletor_inmet, coletor_previsao, coletor_cemaden,<br/>coletor_ana, coletor_glm, coletor_raios"]
     coletores --> base
-    painel["app/explorador.py<br/>painel Streamlit"] --> appmods["app/*.py<br/>variaveis, chuva, risco, dados, previsao, interativo, camadas,<br/>servicos, raios, rios, car, boletim, superficie, animacao, qualidade"]
+    painel["app/explorador.py<br/>a entrada do painel"] --> paginas["app/paginas/*.py e app/comum.py<br/>as páginas e o que elas dividem"]
+    paginas --> appmods["app/*.py<br/>variaveis, chuva, risco, dados, previsao, interativo, camadas,<br/>servicos, raios, rios, car, boletim, superficie, animacao, qualidade"]
     appmods -->|"a regra 30-30-30 é importada, não reescrita"| fogo
     rel --> base
     fogo --> base
-    painel --> base
+    paginas --> base
     appmods --> base
     subgraph base["modulos/ — a base comum"]
         config["config.py<br/>Recorte, Periodo e as constantes"]
@@ -61,10 +62,11 @@ Tamanho de cada parte, para ter noção do que se está mantendo:
 
 | Parte | Linhas | O que tem |
 |---|---|---|
-| `modulos/` (base, produtos e coletores) | ~6.800 | `config`, `fonte`, `inmet`, `banco`, `openmeteo`, `cemaden`, `ana`, `glm`, `arcgis`, os seis coletores, `calculos`, `mapas`, `paletas`, `geotiff`, `gpkg`, `excel`, `graficos`, `retiradas` e os dois produtos |
-| `app/explorador.py` | ~6.700 | a tela inteira do painel: as páginas do observado (com as dos raios e dos rios), da previsão e do CICOE |
-| `app/*.py` (os outros) | ~4.400 | as contas do painel, sem tela, por isso testáveis |
-| `tests/` | ~12.500 | ~1.100 testes, que rodam em ~1,5 min com os do banco |
+| `modulos/` (base, produtos e coletores) | ~6.900 | `config`, `fonte`, `inmet`, `banco`, `openmeteo`, `cemaden`, `ana`, `glm`, `arcgis`, os seis coletores, `calculos`, `mapas`, `paletas`, `geotiff`, `gpkg`, `excel`, `graficos`, `retiradas` e os dois produtos |
+| `app/explorador.py` | ~160 | a entrada do painel: o menu das páginas e o que vale para todas elas |
+| `app/paginas/` e `app/comum.py` | ~8.600 | a tela do painel: as páginas do observado (com as dos raios e dos rios), da previsão e do CICOE, e o que elas dividem |
+| `app/*.py` (os outros) | ~5.600 | as contas do painel, sem tela, por isso testáveis |
+| `tests/` | ~13.800 | ~1.260 testes, que rodam em pouco mais de 1 min com os do banco |
 
 ---
 
@@ -107,7 +109,7 @@ A API manda velocidade e rajada em **m/s**. O projeto mostra tudo em **km/h**, e
 
 - no `relatorio_inmet`, dentro de `resumir_estacao` (`VEN_RAJ * 3.6`);
 - no `risco_fogo`, em `leituras_validas` (coluna `rajada_kmh`);
-- no painel, ao carregar, por `CONVERSOES` no topo do `explorador.py`. Daí em diante, todo o painel já trabalha em km/h.
+- no painel, ao carregar, por `CONVERSOES` no topo do `app/comum.py`. Daí em diante, todo o painel já trabalha em km/h.
 
 O perigo é converter duas vezes: `app/risco.py` recebe o dado do painel, que já está em km/h, e um teste trava isso (`test_a_rajada_nao_e_convertida_de_novo`). Converter de novo daria 130 km/h num dia calmo.
 
@@ -161,7 +163,7 @@ Tudo vai para `saida/<produto>/<modo>/<identificador>/` (`Periodo.pasta_saida`),
 
 ### 4.1 Como o Streamlit roda
 
-O Streamlit **executa o `explorador.py` inteiro, de cima a baixo, a cada clique**. Não há "eventos": mexer num filtro faz o script rodar de novo, e é o cache que impede que isso refaça tudo. Três mecanismos seguram o estado:
+O Streamlit **executa o `explorador.py` inteiro, de cima a baixo, a cada clique**, e com ele a função da página aberta. Não há "eventos": mexer num filtro faz o script rodar de novo, e é o cache que impede que isso refaça tudo. Três mecanismos seguram o estado:
 
 | Mecanismo | Onde | Para quê |
 |---|---|---|
@@ -171,30 +173,31 @@ O Streamlit **executa o `explorador.py` inteiro, de cima a baixo, a cada clique*
 
 Além disso, há o **cache em disco** de `app/dados.py`: um `cache/<código da estação>.pkl` por estação, fora do git. Alargar o período baixa só os dias que faltam. As horas recentes que chegaram sem medida são consultadas de novo, porque o INMET publica a linha da hora antes de preenchê-la.
 
-### 4.2 Como o `explorador.py` está organizado
+### 4.2 Como o painel está organizado
 
-É o maior arquivo do projeto, mas segue uma ordem fixa, em seções marcadas por um cabeçalho em maiúsculas (`# ===`). Cada página é uma função `pagina_*`, e o `st.navigation` do fim do arquivo as reúne:
+Até a v0.5.5, as dez páginas moravam no `explorador.py`, em ~8.500 linhas. Na v0.6.0 elas saíram dele, uma família por arquivo, e não por arrumação: a cada clique o Streamlit relia o arquivo inteiro e refazia a chave de cada um dos 68 caches. O `@st.cache_data` monta a chave com o código da função, lido quando o decorador roda; no script principal ele roda a cada execução, e num módulo importado, uma vez por processo. O script da página Mapas, com o cache cheio, passou de ~25 ms para ~8 ms.
 
-| Linhas (aprox.) | O que tem |
-|---|---|
-| 1–120 | imports e constantes da tela (`DPI_MAPA`, `MAPAS_POR_LINHA`, os textos de ajuda do GeoTIFF, `ESTADOS_NA_MEMORIA`…) |
-| 120–1280 | funções comuns: as carregadas em cache (`carregar_*`, `mapa_do_*`, `gif_*`), a gaveta das estações retiradas (`gaveta_das_retiradas`), o menu "Baixar" (`menu_de_baixar`, `botao_do_boletim`, `botao_do_geotiff`) e os pedaços de tela reutilizados (`painel_do_mapa`, `painel_da_chuva`…); perto de 1280, `CHAVES_DOS_FILTROS` e `lembrar_filtros` |
-| ~1281 | **PREVISÃO**: a busca e a guarda das rodadas (`guarda_da_previsao`), os gráficos e os mapas da previsão em PNG |
-| ~1729 | **FILTROS EM COMUM**: o estado e o período (`filtros_de_estado_e_periodo`) |
-| ~1762 | **MAPAS INTERATIVOS**: a vista navegável do observado (`mapa_interativo`, `mapa_navegavel_da_variavel`, `mapa_navegavel_da_chuva`, o agrupamento de 15 km dos números em `com_o_maior_do_grupo`, o ponto clicado, a geolocalização em `imovel_da_barra`, o contorno do imóvel em `camadas_do_imovel`, a tabela de vários imóveis em `paineis_dos_imoveis`, o 3D). As peças de pydeck de cada camada vêm de `app/camadas.py` |
-| ~2687 | **PÁGINAS DO OBSERVADO**: `pagina_mapas` (com as séries e a qualidade dos dados), `pagina_chuva` (com carga própria, porque os acumulados olham para trás do período) e `pagina_risco` (o mesmo dado da página Mapas) |
-| ~3486 | **MAPAS INTERATIVOS DA PREVISÃO**: a vista navegável da previsão, por dia, hora a hora e por semana |
-| ~4266 | **PÁGINAS DA PREVISÃO**: a barra lateral (`barra_da_previsao`), o boletim hora a hora e o GIF, os gráficos da estação, e `pagina_mapas_previstos`, `pagina_chuva_prevista`, `pagina_risco_previsto` e `pagina_semanas` |
-| ~4945 | **RAIOS**: o Agora (a linha do tempo de 24 h, num `st.fragment` que se refaz a cada minuto: `raios_agora`, `quadro_do_agora`), o Período (`periodo_de_raios`: os pontos de MS, a densidade e o boletim), a linha do tempo com play que o Agora, o Período e o mapa de camadas dividem (`Play`, `linha_do_tempo_com_play`), o "Buscar na NOAA" (`busca_de_raios`, `vigia_dos_pedidos_de_raios`) e `pagina_raios` |
-| ~5858 | **OS RIOS (ANA)**: o mapa pela tendência (`mapa_dos_rios`), a tabela da situação, os gráficos de cota e vazão e `pagina_rios` |
-| ~6014 | **CICOE: O MAPA DE CAMADAS**: a linha do tempo de 30 dias (`PLAY_DAS_CAMADAS`, com as leituras dos 30 dias de uma vez em `carga_das_camadas`), a chuva da janela (`chuva_das_camadas`, que guarda também as leituras para as variáveis da janela, `VARIAVEIS_DAS_CAMADAS`, e para o risco de fogo, pelo `risco_avaliado` da página Risco de Fogo), as cargas dos serviços de fora, com cache que não guarda a falha (`pontos_do_servico`, `nomes_dos_tipos`, `foto_do_ponto`), o tempo na hora da observação (`condicoes_no_ponto`), a ficha (`ficha_do_ponto`), o corpo da página num `st.fragment` que se refaz a cada minuto (`corpo_das_camadas`: os filtros e o quadro em cima, o mapa e a ficha embaixo, as legendas sob o mapa) e `pagina_camadas` |
-| ~6694 | `lembrar_filtros()` e o `st.navigation` com os três grupos. A página Raios só entra quando `fonte.tem_raios()`, e a Rios, quando `fonte.tem_ana()` |
+O `explorador.py` importa as páginas, e as páginas importam o `comum.py`. **Nenhuma página importa outra**:
 
-Em cada página do observado e da previsão, os controles comuns (a agregação, a variável, o instante e o seletor "Mapa: Navegável | Boletim") ficam em cima, e a vista escolhida chama a função dela (`mapa_navegavel_*` ou `boletim_*`/`painel_do_*`) com as mesmas escolhas. Trocar de vista não consulta de novo, porque a carga em cache é a mesma.
+| Arquivo | Linhas | O que tem |
+|---|---|---|
+| `app/explorador.py` | ~160 | a entrada: os filtros lembrados entre as páginas (`CHAVES_DOS_FILTROS`, `lembrar_filtros`), o brasão (`brasao_na_barra`), o zoom dos botões dos mapas (`zoom_dos_botoes`) e o `st.navigation` com os três grupos. A página Raios só entra quando `fonte.tem_raios()`, e a Rios, quando `fonte.tem_ana()`. Depois da página, ele desliga os plays que ficaram fora dela e vigia os pedidos dos raios à NOAA |
+| `app/paginas/observado.py` | ~2.350 | o estado e o período (`filtros_de_estado_e_periodo`), a vista navegável do observado (`mapa_navegavel_da_variavel`, `mapa_navegavel_da_chuva`, o 3D), `pagina_mapas` (com as séries e a qualidade dos dados), `pagina_chuva` (com carga própria, porque os acumulados olham para trás do período), `pagina_risco` (o mesmo dado da página Mapas) e a localização das estações |
+| `app/paginas/previsao.py` | ~2.050 | a busca e a guarda das rodadas (`guarda_da_previsao`), a vista navegável da previsão (por dia, hora a hora e por semana), a barra lateral (`barra_da_previsao`), o boletim hora a hora e o GIF, os gráficos da estação, e `pagina_mapas_previstos`, `pagina_chuva_prevista`, `pagina_risco_previsto` e `pagina_semanas` |
+| `app/paginas/raios.py` | ~1.150 | o Agora (a linha do tempo de 24 h, num `st.fragment` que se refaz a cada minuto: `raios_agora`, `quadro_do_agora`), o Período (`periodo_de_raios`: os pontos de MS, a densidade, a quantidade por município e o boletim), o "Buscar na NOAA" (`busca_de_raios`, `vigia_dos_pedidos_de_raios`) e `pagina_raios` |
+| `app/paginas/rios.py` | ~450 | o mapa pela tendência (`mapa_dos_rios`), as cotas de referência e o quadro "Nível dos rios", a tabela da situação, os gráficos de cota e vazão e `pagina_rios` |
+| `app/paginas/camadas.py` | ~1.000 | o Mapa de camadas do CICOE: a linha do tempo (`PLAY_DAS_CAMADAS`, com as leituras de uma vez em `carga_das_camadas`), a chuva da janela (`chuva_das_camadas`, que guarda também as leituras para as variáveis da janela e para o risco de fogo), as cargas dos serviços de fora, com cache que não guarda a falha (`pontos_do_servico`, `nomes_dos_tipos`, `foto_do_ponto`), o tempo na hora da observação (`condicoes_no_ponto`), a ficha (`ficha_do_ponto`), o corpo da página num `st.fragment` que se refaz a cada minuto (`corpo_das_camadas`) e `pagina_camadas` |
+| `app/comum.py` | ~1.550 | o que duas famílias ou mais usam: as constantes da tela (`CONVERSOES`, `DPI_MAPA`, `ESTADOS_NA_MEMORIA`…), as cargas em cache (`carregar_*`, `base_cartografica`, `malha_fina`, `risco_avaliado`), os gráficos (`grafico`), a gaveta das estações retiradas (`gaveta_das_retiradas`), o menu "Baixar" (`menu_de_baixar`, `botao_do_boletim`, `botao_do_geotiff`), o mapa navegável e o que vai nele (`mapa_interativo`, os limites servidos como arquivo em `limites_por_endereco`, a geolocalização em `imovel_da_barra`, o contorno do imóvel em `camadas_do_imovel`, a tabela de vários imóveis em `paineis_dos_imoveis`, a tela cheia), o mapa à esquerda e o painel à direita (`mapa_e_painel`, `filtros_do_mapa`, `cartao_do_painel`, `numeros_do_painel`) e a linha do tempo com play que os Raios, os Rios e o Mapa de camadas dividem (`Play`, `linha_do_tempo_com_play`). As peças de pydeck de cada camada vêm de `app/camadas.py` |
 
-**As páginas.** O painel tem o grupo "Observado" (Mapas, Chuva, Risco de Fogo, Raios e Rios), o grupo "Previsão (MS)" (Mapas, Chuva, Risco de Fogo e Semanas) e o grupo "CICOE (em desenvolvimento)" (Mapa de camadas), trocadas no topo da barra lateral. O Streamlit apaga o valor de um widget que não aparece numa execução, e cada página aparece sozinha: sem cuidado, ir à previsão e voltar perderia as estações escolhidas. Um filtro novo da barra lateral que deva sobreviver à troca precisa de três coisas: uma `key`, entrar em `CHAVES_DOS_FILTROS`, e receber o valor inicial com `st.session_state.setdefault` antes do widget, **e não** pelo parâmetro (`default=`, `index=`). Com o valor nos dois lugares, o widget volta vazio na tela enquanto o painel usa o valor guardado. O período é a exceção, explicada em `lembrar_filtros`.
+Dentro de cada arquivo, as seções continuam marcadas por um cabeçalho em maiúsculas (`# ===`), com os mesmos nomes do `explorador.py` antigo. Por isso uma seção pode aparecer em dois arquivos, como a **MAPAS INTERATIVOS**: no `comum.py`, o que todas as páginas usam, e no `observado.py`, o que só o observado usa.
 
-A regra de organização: **conta vai para um módulo de `app/` sem Streamlit; tela fica no `explorador.py`**. `variaveis`, `chuva`, `risco`, `dados`, `previsao`, `interativo`, `camadas`, `servicos`, `raios`, `rios`, `car`, `referencia`, `boletim`, `animacao`, `superficie` e `qualidade` não importam `streamlit`, e é por isso que têm testes. O `explorador.py` não tem teste direto: ele é verificado abrindo o painel.
+**Onde vai uma função nova**: no arquivo da família que a usa. Quando uma segunda família passa a usá-la, ela desce para o `comum.py`, e não é importada de uma página para a outra.
+
+Em cada página com mapa (menos a Semanas), `mapa_e_painel` divide a tela em duas colunas, de 65% e 35%. À esquerda vão os controles comuns, na linha de `filtros_do_mapa`: a agregação, a variável, o seletor "Mapa: Navegável | Boletim" e o menu "Opções". Embaixo deles vêm a linha do tempo e o mapa. À direita vai o painel, que rola sozinho. A vista escolhida chama a função dela (`mapa_navegavel_*` ou `boletim_*`/`painel_do_*`) com as mesmas escolhas. Trocar de vista não consulta de novo, porque a carga em cache é a mesma.
+
+**As páginas.** O painel tem o grupo "Observado" (Mapas, Chuva, Risco de Fogo, Raios e Rios), o grupo "Previsão (MS)" (Mapas, Chuva, Risco de Fogo e Semanas) e o grupo "CICOE (em desenvolvimento)" (Mapa de camadas), trocadas no topo da barra lateral. O Streamlit apaga o valor de um widget que não aparece numa execução, e cada página aparece sozinha: sem cuidado, ir à previsão e voltar perderia as estações escolhidas. Um filtro novo da barra lateral que deva sobreviver à troca precisa de três coisas: uma `key`, entrar em `CHAVES_DOS_FILTROS` (no `explorador.py`), e receber o valor inicial com `st.session_state.setdefault` antes do widget, **e não** pelo parâmetro (`default=`, `index=`). Com o valor nos dois lugares, o widget volta vazio na tela enquanto o painel usa o valor guardado. O período é a exceção, explicada em `lembrar_filtros`.
+
+A regra de organização: **conta vai para um módulo de `app/` sem Streamlit; tela fica em `app/paginas/` ou no `app/comum.py`**. `variaveis`, `chuva`, `risco`, `dados`, `previsao`, `interativo`, `camadas`, `servicos`, `raios`, `rios`, `car`, `referencia`, `boletim`, `animacao`, `superficie` e `qualidade` não importam `streamlit`, e é por isso que têm testes. As páginas não têm teste direto: são verificadas abrindo o painel.
 
 ---
 
@@ -234,9 +237,11 @@ A regra de organização: **conta vai para um módulo de `app/` sem Streamlit; t
 
 | Arquivo | Para que serve |
 |---|---|
-| `explorador.py` | a tela (seção 4.2) |
+| `explorador.py` | a entrada do painel (seção 4.2) |
+| `paginas/*.py` | as páginas, uma família por arquivo (seção 4.2) |
+| `comum.py` | o que duas famílias de páginas ou mais usam (seção 4.2) |
 | `variaveis.py` | o catálogo de produtos do painel (`PRODUTOS`), as regras de agregação (`CALCULOS`), a escala de cores (`escala`) e o que já vem escolhido (`PADRAO_MAPA`) |
-| `dados.py` | a coleta com cache em disco e download em paralelo (8 por vez), o CSV com as 29 colunas da API e o formato de todo CSV do painel (`csv`: separado por "|", vírgula decimal e no máximo 2 casas, menos as coordenadas; `arredondado`, que também arredonda os dados de todo gráfico, em `explorador.grafico`) |
+| `dados.py` | a coleta com cache em disco e download em paralelo (8 por vez), o CSV com as 29 colunas da API e o formato de todo CSV do painel (`csv`: separado por "|", vírgula decimal e no máximo 2 casas, menos as coordenadas; `arredondado`, que também arredonda os dados de todo gráfico, em `comum.grafico`) |
 | `chuva.py` | as janelas dos acumulados (3 a 96 h, o mensal e o do período), `cobre` (o dado carregado alcança a janela?), as cascatas e a regra da chuva (`invalidas`: nas janelas de `JANELAS_VALIDADAS`, a estação com leitura em menos de 90% das horas entregues pela rede, ou com 0,0 mm enquanto pelo menos 2/3 das vizinhas a até 100 km mediram 1 mm ou mais, com o motivo de cada uma) |
 | `risco.py` | traduz o dado do painel para o formato do `risco_fogo` e de volta. **Não** reimplementa a regra. |
 | `boletim.py` | o texto da moldura do PNG do boletim: título, subtítulo, ranking, nome do arquivo |
@@ -343,14 +348,14 @@ pytest
   - `sem_rede` (automática) faz qualquer tentativa de acesso à rede falhar na hora, com o endereço na mensagem. Se um teste novo falhar com "teste tentou acessar a rede", faltou simular algo.
   - `sem_esperas` (automática) zera as pausas entre tentativas, a espera no limite do INMET e o ritmo do coletor, para nenhum teste dormir.
 - **Os testes do banco usam um PostgreSQL de verdade.** O `tests/test_banco.py`, o `tests/test_coletor_inmet.py` e parte do `tests/test_app_raios.py` conectam pelo `BANCO_TESTE` do `.env` e trabalham no schema `climageo_teste`, que as fixtures `conexao` e `limpa` (no `conftest.py`) apagam e recriam a cada módulo de testes (o `banco.recriar_schema_de_teste` recusa qualquer schema que não termine em `_teste`). Sem a conexão, os testes são pulados. Na CI, o GitHub Actions sobe um PostgreSQL 16 com PostGIS só para eles. A trava `sem_rede` não os alcança: ela fecha o `requests`, e o banco é outro caminho.
-- **O `explorador.py` não tem teste de tela.** Por isso as contas moram fora dele. Dois testes o vigiam de fora: um confere as dependências declaradas, o outro percorre o código e exige `max_entries` em todo `cache_resource`.
+- **As páginas não têm teste de tela.** Por isso as contas moram fora delas. Os testes de `tests/test_app_requisitos.py` as vigiam de fora: um confere as dependências declaradas, outro percorre o código do `explorador.py`, do `comum.py` e de `app/paginas/` e exige `max_entries` em todo `cache_resource`. Um terceiro exige que nenhuma função tenha uma variável com o nome da função que ela chama, o que daria `UnboundLocalError` só na tela.
 - Antes de corrigir um defeito, vale escrever o teste que o reproduz e ver o teste **falhar**. Muitos testes do projeto nasceram assim, e o nome deles diz qual defeito guardam.
 
 ---
 
 ## 8. Armadilhas conhecidas
 
-**O Streamlit não recarrega `modulos/` nem os outros arquivos de `app/`.** Ele só acompanha a pasta do script, e o `explorador.py` é relido a cada execução. Quem muda uma função em `app/chuva.py` ou em `modulos/mapas.py` e só recarrega a página continua rodando o código velho, ou leva um `AttributeError` com o código certo no disco.
+**O Streamlit não recarrega `modulos/` nem os outros arquivos de `app/`, as páginas incluídas.** Ele só relê o script, o `explorador.py`, a cada execução; desde a v0.6.0, quase todo o painel está fora dele. Quem muda uma função em `app/chuva.py` ou em `modulos/mapas.py` e só recarrega a página continua rodando o código velho, ou leva um `AttributeError` com o código certo no disco.
 - Na sua máquina: pare o servidor (Ctrl+C) e rode `streamlit run app/explorador.py` de novo.
 - No Streamlit Cloud: **Manage app → ⋮ → Reboot app**, depois de todo push na branch `streamlit` que mexa fora do `explorador.py`.
 

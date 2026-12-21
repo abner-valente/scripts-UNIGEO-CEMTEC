@@ -83,7 +83,8 @@ def test_o_esquema_pode_rodar_de_novo_sem_erro(conexao):
                        "raios_glm_hora": "BASE TABLE", "raios_glm_cobertura": "BASE TABLE",
                        "raios_glm_coleta": "BASE TABLE", "controle_glm_rt": "BASE TABLE", "glm_rt": "BASE TABLE",
                        "pedidos_glm": "BASE TABLE", "raios_glm_pontos": "BASE TABLE",
-                       "ana_estacao": "BASE TABLE", "ana_telemetria": "BASE TABLE"}
+                       "ana_estacao": "BASE TABLE", "ana_telemetria": "BASE TABLE",
+                       "ana_cota_referencia": "BASE TABLE"}
 
 
 def test_o_esquema_roda_de_novo_com_uma_coluna_a_mais_numa_tabela(conexao):
@@ -499,3 +500,49 @@ def test_a_leitura_de_estacao_fora_do_cadastro_da_ana_e_recusada(limpa):
     with pytest.raises(psycopg.errors.ForeignKeyViolation):
         banco.gravar_ana_leituras(limpa, leituras_ana())
     limpa.rollback()
+
+
+# =====================================================
+# AS COTAS DE REFERÊNCIA DOS RIOS
+# =====================================================
+def test_a_carga_das_cotas_de_referencia_entra_com_a_tabela_vazia_e_nao_desfaz_o_que_a_equipe_mudou(conexao):
+    lidas = banco.ler_ana_cotas_de_referencia(conexao)
+    assert list(lidas.columns) == banco.COLUNAS_COTAS_DE_REFERENCIA
+    assert len(lidas) == 14 and lidas["ordem"].tolist() == list(range(1, 15))
+    miranda = lidas.set_index("codigo").loc[66910000]
+    assert (miranda["nome"], miranda["rio"], miranda["estiagem"], miranda["alerta"], miranda["emergencia"]) == \
+        ("Miranda", "Rio Aquidauana/Miranda", 123.0, 600.0, 700.0)
+    try:
+        # A equipe muda uma cota, apaga uma estação e põe outra sem ordem, que vai para o fim
+        conexao.execute("UPDATE ana_cota_referencia SET alerta = 610 WHERE codigo = 66910000")
+        conexao.execute("DELETE FROM ana_cota_referencia WHERE codigo = 60968200")
+        conexao.execute("INSERT INTO ana_cota_referencia (codigo, alerta) VALUES (1, 300)")
+        conexao.commit()
+        banco.criar_esquema(conexao)
+
+        lidas = banco.ler_ana_cotas_de_referencia(conexao)
+        assert len(lidas) == 14 and lidas["codigo"].iloc[-1] == 1 and pd.isna(lidas["ordem"].iloc[-1])
+        assert 60968200 not in set(lidas["codigo"]) and lidas.set_index("codigo").loc[66910000, "alerta"] == 610.0
+    finally:
+        conexao.rollback()
+        conexao.execute("DELETE FROM ana_cota_referencia")
+        conexao.commit()
+        banco.criar_esquema(conexao)
+
+
+def test_sem_a_tabela_das_cotas_de_referencia_a_leitura_vem_vazia(conexao):
+    conexao.execute("DROP TABLE ana_cota_referencia")
+    conexao.commit()
+    try:
+        vazia = banco.ler_ana_cotas_de_referencia(conexao)
+        assert vazia.empty and list(vazia.columns) == banco.COLUNAS_COTAS_DE_REFERENCIA
+    finally:
+        banco.criar_esquema(conexao)
+
+
+@pytest.mark.parametrize("estiagem, alerta, emergencia", [(300, 200, None), (None, 500, 400), (300, None, 200)])
+def test_as_cotas_de_referencia_fora_de_ordem_sao_recusadas(conexao, estiagem, alerta, emergencia):
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conexao.execute("INSERT INTO ana_cota_referencia (codigo, estiagem, alerta, emergencia) VALUES (2, %s, %s, %s)",
+                        (estiagem, alerta, emergencia))
+    conexao.rollback()

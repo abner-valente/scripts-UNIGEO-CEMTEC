@@ -169,6 +169,41 @@ def test_o_nivel_de_cada_estacao_no_dia_e_o_pior_das_horas():
     assert risco.estacoes_do_dia(avaliadas, date(2026, 9, 18)).empty
 
 
+def test_no_mapa_por_dia_a_estacao_leva_a_pior_hora_e_as_medidas_dela():
+    marcas = pd.date_range("2026-09-17 13:00", periods=3, freq="h", tz=FUSO).tz_convert("UTC")
+    def estacoes_com(temperatura, umidade, rajada):
+        estacoes = pd.DataFrame({"Estação": ["Bonito"], "Latitude": [-21.1], "Longitude": [-56.5],
+                                 "TEM_MAX": [temperatura], "UMD_MIN": [umidade], "rajada_kmh": [rajada]})
+        atendidas = risco_fogo.condicoes_atendidas(estacoes["TEM_MAX"], estacoes["UMD_MIN"], estacoes["rajada_kmh"])
+        estacoes = estacoes.assign(**dict(zip(risco_fogo.COLUNAS_CONDICOES, atendidas)))
+        return estacoes.assign(**{risco_fogo.COLUNA_NIVEL_HORA: estacoes[risco_fogo.COLUNAS_CONDICOES].sum(axis=1)})
+    # Nível 2 às 13:00 e às 15:00; às 15:00 mais seco
+    avaliadas = {marca: GradeFalsa(0, [[0]]) for marca in marcas}
+    for marca, medidas in zip(marcas, [(33.0, 25.0, 10.0), (28.0, 40.0, 10.0), (31.0, 22.0, 12.0)]):
+        avaliadas[marca].estacoes = estacoes_com(*medidas)
+
+    piores = risco.pior_hora_das_estacoes(avaliadas, date(2026, 9, 17), FUSO)
+
+    assert len(piores) == 1
+    assert piores.loc[0, [risco_fogo.COLUNA_NIVEL_HORA, risco.COLUNA_DA_PIOR_HORA, "TEM_MAX", "UMD_MIN"]].tolist() \
+        == [2, "15:00", 31.0, 22.0]
+    assert piores.loc[0, risco_fogo.COLUNAS_CONDICOES].tolist() == [True, True, False]
+    assert risco.pior_hora_das_estacoes(avaliadas, date(2026, 9, 18), FUSO).empty
+
+
+def test_a_pior_hora_da_celula_e_a_de_maior_nivel_depois_a_mais_seca_depois_a_primeira():
+    # Duas células, três horas. Na primeira, a mais seca (e não a primeira) das de nível 2; na
+    # segunda, sem condição nenhuma, a mais seca; a umidade sem valor perde o desempate
+    temperatura = np.array([[31.0, 25.0], [31.0, 25.0], [20.0, 25.0]])
+    umidade = np.array([[28.0, 50.0], [22.0, np.nan], [10.0, 45.0]])
+    rajada = np.array([[10.0, 5.0], [10.0, 5.0], [10.0, 5.0]])
+
+    indice, nivel, no_pior_t, no_pior_u, no_pior_r = risco.pior_hora_das_celulas(temperatura, umidade, rajada)
+
+    assert indice.tolist() == [1, 2] and nivel.tolist() == [2, 0]
+    assert no_pior_u.tolist() == [22.0, 45.0] and no_pior_t.tolist() == [31.0, 25.0]
+
+
 def test_os_pontos_das_condicoes_so_vao_no_mapa_de_uma_hora():
     do_dia = pd.DataFrame({"Estação": ["Bonito"], "Latitude": [-21.1], "Longitude": [-56.5],
                            risco_fogo.COLUNA_NIVEL_HORA: [3]})

@@ -239,6 +239,24 @@ def estacoes_ana(uf: str | None = None) -> pd.DataFrame:
         .reset_index(drop=True)
 
 
+COLUNAS_COTAS_DE_REFERENCIA = ["CD_ESTACAO", "NOME", "RIO", "ORDEM", "ESTIAGEM", "ALERTA", "EMERGENCIA"]
+
+
+def cotas_de_referencia() -> pd.DataFrame:
+    # As cotas de estiagem, alerta e emergência das fluviométricas que a equipe acompanha (pedido de
+    # 07/12/2026), na ordem do quadro "Nível dos rios", com o código em texto, como em estacoes_ana
+    if not _do_banco():
+        return pd.DataFrame(columns=COLUNAS_COTAS_DE_REFERENCIA)
+    with _conexao() as conexao:
+        lidas = banco.ler_ana_cotas_de_referencia(conexao)
+    tabela = lidas.rename(columns=str.upper).rename(columns={"CODIGO": "CD_ESTACAO"})
+    tabela["CD_ESTACAO"] = tabela["CD_ESTACAO"].astype(str)
+    for coluna in ("NOME", "RIO"):
+        tabela[coluna] = tabela[coluna].map(lambda texto: texto.strip() if isinstance(texto, str) and texto.strip()
+                                            else None)
+    return tabela[COLUNAS_COTAS_DE_REFERENCIA].reset_index(drop=True)
+
+
 def ana_sem_pluviometro(dias: int = config.ANA_SEM_PLUVIOMETRO_DIAS) -> set[str]:
     # Os códigos (como texto, os de estacoes_ana) das telemétricas cuja chuva nunca passou de 0,0 mm,
     # com leitura dela em `dias` dias ou mais: réguas sem pluviômetro, que ficam fora dos mapas da chuva
@@ -377,6 +395,15 @@ def pontos_de_raios(hora: datetime) -> pd.DataFrame:
         return pd.DataFrame(columns=COLUNAS_RAIOS_RECENTES)
     with _conexao() as conexao:
         return banco.ler_pontos_de_raios(conexao, hora)
+
+
+def pontos_do_periodo(inicio: datetime, fim: datetime) -> pd.DataFrame:
+    # Os flashes de dentro do estado das horas de (início, fim]: a hora da contagem (o fim dela), a
+    # longitude e a latitude
+    if not _do_banco():
+        return pd.DataFrame(columns=COLUNAS_RAIOS_RECENTES)
+    with _conexao() as conexao:
+        return banco.ler_pontos_do_periodo(conexao, inicio, fim)
 
 
 # Os dias pedidos pela página Raios: o painel lê com a conexão de leitura e põe na fila com a de

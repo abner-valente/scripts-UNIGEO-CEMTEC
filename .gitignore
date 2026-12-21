@@ -45,3 +45,11 @@ shp/fonte/
 
 # Logs do painel no servidor (servidor/iniciar_painel.bat grava aqui)
 logs/
+
+# Os arquivos que o painel escreve para o navegador baixar (a pasta app/static, servida pelo
+# Streamlit; é versionada vazia)
+app/static/*
+!app/static/.gitkeep
+
+# Segredos do Streamlit, se alguém os criar ao lado do .streamlit/config.toml
+.streamlit/secrets.toml

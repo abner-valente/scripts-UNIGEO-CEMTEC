@@ -385,6 +385,31 @@ def test_o_rio_da_ana_traz_a_cota_e_a_vazao_boas_e_so_das_fluviometricas(ana_no_
     assert "ANA: 2 de 4 fluviométricas com cota ou vazão no período" in capsys.readouterr().out
 
 
+def test_as_cotas_de_referencia_vem_na_ordem_do_quadro_com_o_codigo_em_texto(ana_no_banco):
+    # A carga do esquema, e uma estação que a equipe pôs sem nome nem ordem
+    ana_no_banco.execute("INSERT INTO ana_cota_referencia (codigo, nome, rio, alerta) VALUES (3, '  ', '', 300)")
+    ana_no_banco.commit()
+    try:
+        cotas = fonte.cotas_de_referencia()
+    finally:
+        ana_no_banco.execute("DELETE FROM ana_cota_referencia WHERE codigo = 3")
+        ana_no_banco.commit()
+
+    assert list(cotas.columns) == fonte.COLUNAS_COTAS_DE_REFERENCIA
+    assert cotas["CD_ESTACAO"].tolist()[:2] == ["66650000", "66710000"] and cotas["CD_ESTACAO"].iloc[-1] == "3"
+    coxim = cotas.set_index("CD_ESTACAO").loc["66870000"]
+    assert (coxim["NOME"], coxim["RIO"], coxim["ESTIAGEM"], coxim["ALERTA"], coxim["EMERGENCIA"]) == (
+        "Coxim", "Rio Taquari", 350.0, 400.0, 500.0)
+    assert pd.isna(cotas["NOME"].iloc[-1]) and pd.isna(cotas["RIO"].iloc[-1])
+
+
+def test_lendo_das_apis_nao_ha_cotas_de_referencia(monkeypatch):
+    monkeypatch.setattr(config, "FONTE_DADOS", "apis")
+
+    vazia = fonte.cotas_de_referencia()
+    assert vazia.empty and list(vazia.columns) == fonte.COLUNAS_COTAS_DE_REFERENCIA
+
+
 @pytest.mark.parametrize("municipio, nome, esperado", [
     ("TRÊS LAGOAS", "PORTO VELHO", "ANA · Três Lagoas (Porto Velho)"),
     ("COXIM", "COXIM", "ANA · Coxim"),

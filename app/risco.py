@@ -22,6 +22,10 @@ COLUNAS = tuple(risco_fogo.COLUNAS_NECESSARIAS)
 RAJADA = "rajada_kmh"
 NIVEL_ALTO = risco_fogo.NIVEL_ALTO
 NIVEL_MEDIO = risco_fogo.NIVEL_MEDIO
+# A hora do pior nível do dia, como o balão a escreve ("15:00"), nas tabelas das estações
+COLUNA_DA_PIOR_HORA = "Pior hora"
+# A nota que põe a umidade abaixo de qualquer valor medido, para a hora sem ela perder o desempate
+SEM_UMIDADE = 999.0
 
 
 def por_estacao(leituras: pd.DataFrame, estacoes: pd.DataFrame) -> list:
@@ -99,6 +103,41 @@ def estacoes_do_dia(avaliadas: dict, dia) -> pd.DataFrame:
     return (pd.concat(das_horas, ignore_index=True)
             .groupby(["Estação", "Latitude", "Longitude"], as_index=False)
             [risco_fogo.COLUNA_NIVEL_HORA].max())
+
+
+# A pior hora do dia, no balão do mapa por dia: a de maior nível; no empate, a mais seca (a umidade
+# baixa é a condição que menos se cumpre em MS, e num dia sem condição nenhuma é a hora mais perto
+# do risco); depois, a primeira. As três medidas dela somam o nível do dia
+def pior_hora_das_linhas(tabela: pd.DataFrame, chave: list[str], nivel: str, umidade: str,
+                         hora: str) -> pd.DataFrame:
+    ordenada = tabela.sort_values([nivel, umidade, hora], ascending=[False, True, True], na_position="last",
+                                  kind="stable")
+    return ordenada.drop_duplicates(chave)
+
+
+def pior_hora_das_celulas(temperatura: np.ndarray, umidade: np.ndarray, rajada: np.ndarray) -> tuple[np.ndarray, ...]:
+    # As três medidas de cada hora em cada célula, (horas, células): o índice da pior hora de cada
+    # célula, o nível dela e as três medidas nela
+    niveis = risco_fogo.contar_condicoes(temperatura, umidade, rajada)
+    nota = niveis * 1000.0 - np.nan_to_num(np.asarray(umidade, dtype=float), nan=SEM_UMIDADE)
+    indice = np.argmax(nota, axis=0)
+    colunas = np.arange(indice.size)
+    return (indice, niveis[indice, colunas],
+            *(np.asarray(medida, dtype=float)[indice, colunas] for medida in (temperatura, umidade, rajada)))
+
+
+def pior_hora_das_estacoes(avaliadas: dict, dia, fuso=None) -> pd.DataFrame:
+    # As estações no mapa por dia: o pior nível de cada uma, com a hora dele e as três medidas e
+    # condições dessa hora (as do balão). O mapa do boletim usa estacoes_do_dia, sem as condições:
+    # com elas, ele desenharia os indicadores de uma hora num mapa do dia
+    das_horas = [avaliada.estacoes.assign(_hora=hora) for hora, avaliada in do_dia(avaliadas, dia).items()]
+    if not das_horas:
+        return pd.DataFrame()
+    piores = pior_hora_das_linhas(pd.concat(das_horas, ignore_index=True), ["Estação", "Latitude", "Longitude"],
+                                  risco_fogo.COLUNA_NIVEL_HORA, "UMD_MIN", "_hora")
+    horas = pd.DatetimeIndex(piores["_hora"]).tz_convert(fuso or config.FUSO_MS)
+    return (piores.assign(**{COLUNA_DA_PIOR_HORA: horas.strftime("%H:%M")}).drop(columns="_hora")
+            .sort_values("Estação").reset_index(drop=True))
 
 
 def indicadores(pontos: pd.DataFrame, detalhes: bool):

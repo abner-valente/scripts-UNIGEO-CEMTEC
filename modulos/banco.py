@@ -566,6 +566,23 @@ def ler_ana_estacoes(conexao: psycopg.Connection, uf: str | None = None, com_lei
     return _numeros(tabela, ["latitude", "longitude", "altitude", "area_drenagem"])
 
 
+COLUNAS_COTAS_DE_REFERENCIA = ["codigo", "nome", "rio", "ordem", "estiagem", "alerta", "emergencia"]
+
+
+@_sem_deixar_transacao
+def ler_ana_cotas_de_referencia(conexao: psycopg.Connection) -> pd.DataFrame:
+    # As cotas de estiagem, alerta e emergência que a equipe mantém (a tabela ana_cota_referencia), na
+    # ordem do quadro. O banco em que o esquema ainda não rodou não tem a tabela: vem vazia, e o painel
+    # segue sem os símbolos
+    if conexao.execute("SELECT to_regclass('ana_cota_referencia')").fetchone()[0] is None:
+        return pd.DataFrame(columns=COLUNAS_COTAS_DE_REFERENCIA)
+    tabela = _tabela(conexao, sql.SQL("SELECT {} FROM ana_cota_referencia ORDER BY ordem NULLS LAST, codigo")
+                     .format(_lista(COLUNAS_COTAS_DE_REFERENCIA)))
+    tabela = _numeros(tabela.astype({"codigo": "int64"}), ["estiagem", "alerta", "emergencia"])
+    tabela["ordem"] = tabela["ordem"].astype("Int16")
+    return tabela
+
+
 @_sem_deixar_transacao
 def ler_ana_leituras(conexao: psycopg.Connection, inicio, fim, codigos: Iterable[int] | None = None) -> pd.DataFrame:
     # As leituras de (início, fim], como no CEMADEN, nas colunas de ana.ler_leituras
@@ -836,6 +853,19 @@ def ler_pontos_de_raios(conexao: psycopg.Connection, hora) -> pd.DataFrame:
     tabela = _tabela(conexao, "SELECT momento AS hora_utc, longitude, latitude FROM raios_glm_pontos "
                               "WHERE hora_utc = %s ORDER BY momento", (_em_utc(hora),))
     return _numeros(_horas_em_utc(tabela, ["hora_utc"]), ["longitude", "latitude"])
+
+
+@_sem_deixar_transacao
+def ler_pontos_do_periodo(conexao: psycopg.Connection, inicio, fim) -> pd.DataFrame:
+    # Os flashes de dentro do estado das horas de (início, fim]: a hora da contagem (o fim dela) e o lugar
+    # de cada um, para a contagem por município do Período e as horas do município clicado (desde
+    # 18/12/2026). A hora vem em segundos desde 1970, e não como data com fuso: são milhões de linhas.
+    # Trinta dias de novembro de 2026 são ~2 milhões, lidas em ~1,5 s
+    tabela = _tabela(conexao, "SELECT EXTRACT(EPOCH FROM hora_utc)::bigint AS hora_utc, longitude, latitude "
+                              "FROM raios_glm_pontos WHERE hora_utc > %s AND hora_utc <= %s",
+                     (_em_utc(inicio), _em_utc(fim)))
+    tabela["hora_utc"] = pd.to_datetime(tabela["hora_utc"].astype("int64"), unit="s", utc=True)
+    return _numeros(tabela, ["longitude", "latitude"])
 
 
 @_sem_deixar_transacao

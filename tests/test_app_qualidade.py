@@ -66,6 +66,44 @@ def test_completude_por_dia_em_percentual():
     assert completude.loc["Corumba"].iloc[0] == 50
 
 
+def test_hoje_a_completude_espera_so_as_horas_que_ja_passaram():
+    tabela = pd.concat([leituras("Bonito", quantidade=8), leituras("Corumba", quantidade=4)], ignore_index=True)
+    agora = pd.Timestamp("2026-09-15 08:40", tz="America/Campo_Grande").tz_convert("UTC")
+
+    completude = qualidade.completude_por_dia(tabela, agora)
+
+    assert completude.loc["Bonito"].iloc[0] == 100
+    assert completude.loc["Corumba"].iloc[0] == 50
+    assert qualidade.completude_por_dia(tabela).loc["Bonito"].iloc[0] == 33   # sem `agora`, o dia inteiro
+
+
+def test_a_linha_sem_medida_nao_e_hora_com_dado():
+    # O INMET manda linha vazia para a hora que não chegou e para as horas de hoje que ainda não passaram
+    medidas = ["TEM_INS", "UMD_INS", "PRE_INS", "RAD_GLO"]
+    corumba = leituras("Corumba", quantidade=24)
+    corumba.loc[12:, medidas] = np.nan
+    vazia = leituras("Bonito", quantidade=24)
+    vazia[medidas] = np.nan
+    tabela = pd.concat([corumba, vazia], ignore_index=True)
+
+    assert qualidade.completude_por_dia(tabela).loc["Corumba"].iloc[0] == 50
+    assert qualidade.completude_por_dia(tabela).loc["Bonito"].iloc[0] == 0
+    resumo = qualidade.resumo_por_estacao(tabela, horas_esperadas=24).set_index("Estação")
+    assert resumo.loc["Corumba", "Horas com dado"] == 12
+    assert resumo.loc["Bonito", "Horas com dado"] == 0
+    assert qualidade.completude_por_variavel(tabela).loc["Corumba", "TEM_INS"] == 100
+
+
+@pytest.mark.parametrize("agora, esperadas", [
+    ("2026-09-15 12:40", 176),   # o período chega a hoje: até a hora que passou
+    ("2026-09-20 00:00", 192),   # o período já terminou: os 8 dias inteiros
+    ("2026-09-01 00:00", 0),
+])
+def test_as_horas_esperadas_param_em_agora(agora, esperadas):
+    inicio, fim = pd.Timestamp("2026-09-08 04:00", tz="UTC"), pd.Timestamp("2026-09-16 04:00", tz="UTC")
+    assert qualidade.horas_esperadas(inicio, fim, pd.Timestamp(agora, tz="UTC")) == esperadas
+
+
 def test_completude_por_variavel_enxerga_sensor_parado():
     tabela = leituras("Bonito", quantidade=10)
     tabela.loc[5:9, "UMD_INS"] = np.nan

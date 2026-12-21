@@ -244,6 +244,11 @@ FAIXA_ANA_KM = 100
 # Em 02/12/2026 eram 18. Com menos dias, pode ser a estação nova num período seco: fica (e a regra da
 # chuva tira, nas janelas de 96 h, mensal e do período, a que somar 0,0 com as vizinhas chovendo)
 ANA_SEM_PLUVIOMETRO_DIAS = 30
+# As telemétricas da ANA de outro estado que entram nos mapas de chuva como as de MS: ponto no mapa,
+# valor, barras e gaveta, e não só a borda da superfície, como as outras vizinhas. Pedido da equipe
+# (08/12/2026): a da UHE Jupiá, em Castilho/SP, fica na barragem, do outro lado do rio Paraná, em
+# frente a Três Lagoas
+ANA_DE_FORA_COMO_DE_MS = {"63007080"}   # UHE Jupiá Barramento (Castilho/SP)
 
 # =====================================================
 # RAIOS DO GOES (GLM)

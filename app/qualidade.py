@@ -27,6 +27,13 @@ def dia_da_leitura(horas: pd.Series) -> pd.Series:
     return (horas - pd.Timedelta(hours=1)).dt.date
 
 
+def com_medida(tabela: pd.DataFrame) -> pd.DataFrame:
+    # O INMET manda linha sem valor nenhum para a hora que não chegou e para as horas de hoje que ainda
+    # não passaram: só a linha com alguma medida é hora com dado
+    medidas = [coluna for coluna in LIMITES if coluna in tabela]
+    return tabela[tabela[medidas].notna().any(axis=1)] if medidas else tabela.iloc[0:0]
+
+
 def valores_impossiveis(tabela: pd.DataFrame) -> pd.DataFrame:
     achados = []
     for coluna, (minimo, maximo) in LIMITES.items():
@@ -59,23 +66,39 @@ def sensores_travados(tabela: pd.DataFrame, horas_minimas: int = HORAS_TRAVADO) 
         .sort_values("Horas", ascending=False, ignore_index=True)
 
 
-def completude_por_dia(tabela: pd.DataFrame) -> pd.DataFrame:
-    dias = dia_da_leitura(tabela["dt_local"])
-    contagem = tabela.pivot_table(index="Estação", columns=dias, values="dt_utc", aggfunc="count")
-    return (contagem.fillna(0) / 24 * 100).clip(upper=100).round(0)
+def horas_esperadas(inicio, fim, agora) -> int:
+    # Com o período chegando a hoje, as horas que ainda não passaram não contam como falta
+    return max(int((min(fim, agora) - inicio).total_seconds() // 3600), 0)
+
+
+def completude_por_dia(tabela: pd.DataFrame, agora=None) -> pd.DataFrame:
+    medidas = com_medida(tabela)
+    contagem = (medidas.pivot_table(index="Estação", columns=dia_da_leitura(medidas["dt_local"]), values="dt_utc",
+                                    aggfunc="count")
+                .reindex(index=sorted(tabela["Estação"].unique()),
+                         columns=sorted(dia_da_leitura(tabela["dt_local"]).unique())))
+    horas = pd.Series(24, index=contagem.columns)
+    if agora is not None:
+        # O dia de hoje espera só as horas que já passaram: às 08 h, as leituras da 01 h às 08 h
+        local = pd.Timestamp(agora).tz_convert(tabela["dt_local"].dt.tz).floor("h")
+        hoje = dia_da_leitura(pd.Series([local]))[0]
+        if hoje in horas.index:
+            horas[hoje] = max(int((local - pd.Timestamp(hoje, tz=local.tz)).total_seconds() // 3600), 1)
+    return (contagem.fillna(0).div(horas, axis=1) * 100).clip(upper=100).round(0)
 
 
 def completude_por_variavel(tabela: pd.DataFrame, colunas: list[str] | None = None) -> pd.DataFrame:
     medidas = [coluna for coluna in (colunas or LIMITES) if coluna in tabela]
-    horas = tabela.groupby("Estação").size()
+    horas = com_medida(tabela).groupby("Estação").size()
     return (tabela.groupby("Estação")[medidas].count().div(horas, axis=0) * 100).round(0)
 
 
 def resumo_por_estacao(tabela: pd.DataFrame, horas_esperadas: int) -> pd.DataFrame:
     impossiveis = valores_impossiveis(tabela).groupby("Estação").size()
     travados = sensores_travados(tabela).groupby("Estação")["Horas"].sum()
+    com_dado = com_medida(tabela).groupby("Estação").size().reindex(tabela["Estação"].unique(), fill_value=0)
     resumo = pd.DataFrame({
-        "Horas com dado": tabela.groupby("Estação").size(),
+        "Horas com dado": com_dado,
         "Valores impossíveis": impossiveis,
         "Horas travadas": travados,
     })

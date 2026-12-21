@@ -8,10 +8,13 @@ mesmas dos Mapas, da Chuva e dos Raios: uma camada desenhada num lugar sai igual
 
 Sem tela: o que é Streamlit fica no explorador.
 """
+import hashlib
 import html
 import json
+import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -70,7 +73,9 @@ def imagem(uri: str | None, limites: list[float], id: str | None = None,
     return camada
 
 
-def municipios(contornos: dict, clicaveis: bool = False, opacidade: float | None = None) -> pdk.Layer:
+def municipios(contornos: dict | str, clicaveis: bool = False, opacidade: float | None = None) -> pdk.Layer:
+    # `contornos`: o GeoJSON, ou o endereço de um arquivo com ele (arquivo_estatico), que o navegador
+    # baixa uma vez
     # Clicáveis, eles levam um preenchimento quase transparente: é ele que responde ao mouse com o nome
     preenchimento = ({"filled": True, "get_fill_color": [255, 255, 255, 1], "pickable": True} if clicaveis
                      else {"filled": False})
@@ -78,14 +83,14 @@ def municipios(contornos: dict, clicaveis: bool = False, opacidade: float | None
                      line_width_min_pixels=0.6, **preenchimento, **_opacidade(opacidade))
 
 
-def contorno_do_estado(estado: dict, opacidade: float | None = None) -> list[pdk.Layer]:
+def contorno_do_estado(estado: dict | str, opacidade: float | None = None) -> list[pdk.Layer]:
     return [pdk.Layer("GeoJsonLayer", data=estado, id="estado_borda", stroked=True, filled=False,
                       get_line_color=BORDA_DO_ESTADO, line_width_min_pixels=3.5, **_opacidade(opacidade)),
             pdk.Layer("GeoJsonLayer", data=estado, id="estado", stroked=True, filled=False,
                       get_line_color=COR_DO_ESTADO, line_width_min_pixels=1.6, **_opacidade(opacidade))]
 
 
-def limites(estado: dict, contornos_dos_municipios: dict, clicaveis: bool = False,
+def limites(estado: dict | str, contornos_dos_municipios: dict | str, clicaveis: bool = False,
             opacidade: float | None = None) -> list[pdk.Layer]:
     return [municipios(contornos_dos_municipios, clicaveis, opacidade), *contorno_do_estado(estado, opacidade)]
 
@@ -105,12 +110,14 @@ def rotulos(dados: pd.DataFrame, coluna: str, posicao: list[str], deslocamento: 
 
 
 def rotulos_dos_valores(escritas: pd.DataFrame, posicao: list[str] | None = None, opacidade: float | None = None,
-                        deslocamento: list[int] | None = None, **extras) -> list[pdk.Layer]:
+                        deslocamento: list[int] | None = None, id: str | None = None, **extras) -> list[pdk.Layer]:
     # O número sobre cada estação (a coluna "rotulo" de interativo.pontos_de_valores); `deslocamento`
     # o põe em outro lado do ponto, em pixels (em cima, se não vier). Com a coluna
     # "maior_do_grupo" (a chuva), quem não é o maior do seu grupo de 15 km vem antes, por baixo, com o
     # número em metros: cresce ao aproximar o mapa. O CollisionFilterExtension do deck.gl, que
-    # esconderia os números que se encostam, apaga todos no Streamlit 1.64 (testado em 24/11/2026)
+    # esconderia os números que se encostam, apaga todos no Streamlit 1.64 (testado em 24/11/2026).
+    # Sem `id`, o pydeck sorteia um a cada vez: num mapa que se refaz (o play do Mapa de camadas), o
+    # deck.gl destrói e cria de novo a camada em vez de só trocar os números
     posicao = posicao or ["Longitude", "Latitude"]
     deslocamento = deslocamento or [0, -18]
     extras = {**_opacidade(opacidade), **extras}
@@ -119,9 +126,9 @@ def rotulos_dos_valores(escritas: pd.DataFrame, posicao: list[str] | None = None
         maior = escritas["maior_do_grupo"].astype(bool)
         pilha.append(rotulos(escritas[~maior], "rotulo", posicao, deslocamento, get_size=TAMANHO_DOS_ESCONDIDOS_M,
                              size_units="meters", size_min_pixels=0, size_max_pixels=ESTILO_DOS_ROTULOS["get_size"],
-                             **extras))
+                             **({"id": f"{id}_escondidos"} if id else {}), **extras))
         escritas = escritas[maior]
-    pilha.append(rotulos(escritas, "rotulo", posicao, deslocamento, **extras))
+    pilha.append(rotulos(escritas, "rotulo", posicao, deslocamento, **({"id": id} if id else {}), **extras))
     return pilha
 
 
@@ -145,6 +152,26 @@ def pluviometros(pontos: pd.DataFrame, posicao: list[str] | None = None, opacida
                      pickable=True, **_opacidade(opacidade), **extras)
 
 
+# A borda azul separa a fluviométrica (o ponto na cor da tendência da cota, app/rios.py) das estações
+# e dos pluviômetros
+COR_DOS_RIOS = [21, 101, 192]
+
+
+def fluviometricas(pontos: pd.DataFrame, opacidade: float | None = None) -> pdk.Layer:
+    # As fluviométricas da ANA (rios.pontos): do tamanho das estações do INMET, com a borda azul
+    return pdk.Layer("ScatterplotLayer", data=pontos, id="rios", get_position=["Longitude", "Latitude"],
+                     get_fill_color="cor", get_line_color=COR_DOS_RIOS, stroked=True, line_width_min_pixels=2,
+                     get_radius=3000, radius_min_pixels=6, radius_max_pixels=14, pickable=True,
+                     **_opacidade(opacidade))
+
+
+def simbolos(pontos: pd.DataFrame, id: str, opacidade: float | None = None) -> pdk.Layer:
+    # Um ícone por ponto, com a imagem na coluna "icone" e a altura em pixels na "tamanho": os símbolos
+    # da situação das fluviométricas com cota de referência (rios.simbolos)
+    return pdk.Layer("IconLayer", data=pontos, id=id, get_position=["Longitude", "Latitude"], get_icon="icone",
+                     get_size="tamanho", pickable=True, **_opacidade(opacidade))
+
+
 def quadradinhos(celulas: pd.DataFrame, id: str, opacidade: float | None = None) -> pdk.Layer:
     # As células de 0,1° dos raios (a densidade, e os flashes recentes quando são muitos), cada uma na
     # cor que vem com ela
@@ -164,7 +191,7 @@ def grade_do_mouse(celulas: pd.DataFrame, quadrado: str) -> pdk.Layer:
     # Sem id: o Streamlit guarda o clique pelo id da camada e, com algo escolhido, apaga para 40% as
     # outras camadas (as estações, os raios) até o clique seguinte. Sem id ele não acha a camada, e o
     # clique num ponto vazio do mapa não apaga nada (visto no código do Streamlit 1.64, em 30/11/2026)
-    camada = pdk.Layer("PolygonLayer", data=celulas[interativo.COLUNAS_DA_CAMADA], filled=True, stroked=False,
+    camada = pdk.Layer("PolygonLayer", data=interativo.da_camada(celulas), filled=True, stroked=False,
                        get_fill_color=[*interativo.COR_DO_PONTO_ESCOLHIDO, 2], opacity=0.5, pickable=True,
                        get_polygon=quadrado)
     camada.id = ""
@@ -183,20 +210,50 @@ def juntar_no_ponto(tabelas: list[pd.DataFrame]) -> pd.DataFrame:
     return base.assign(detalhe=detalhe).reset_index()[interativo.COLUNAS_DA_CAMADA]
 
 
-def flashes_por_tempo(pontos: pd.DataFrame, opacidade: float | None = None) -> list[pdk.Layer]:
+def flashes_por_tempo(pontos: pd.DataFrame, opacidade: float | None = None, com_balao: bool = True) -> list[pdk.Layer]:
     # Os flashes um a um (raios.pontos_por_idade), numa camada por cor (por faixa de tempo), com a cor
     # na camada e não em cada flash: os mapas dos raios vão inteiros ao navegador a cada minuto, e
     # assim pesam um terço a menos (6 mil flashes: de 1,6 para 1,0 MB). As faixas mais velhas primeiro,
-    # para as mais novas ficarem por cima
-    return [pdk.Layer("ScatterplotLayer", data=dela[[coluna for coluna in COLUNAS_DOS_FLASHES if coluna != "cor"]],
-                      id=f"flashes_{indice}", get_fill_color=list(cor), **ESTILO_DOS_FLASHES, **_opacidade(opacidade))
+    # para as mais novas ficarem por cima. Sem o balão (o play do Mapa de camadas, em que ninguém para
+    # o mouse num flash), só a posição vai: o texto do balão é quase todo o peso de cada flash
+    colunas = ([coluna for coluna in COLUNAS_DOS_FLASHES if coluna != "cor"] if com_balao
+               else ["longitude", "latitude"])
+    estilo = ESTILO_DOS_FLASHES if com_balao else {**ESTILO_DOS_FLASHES, "pickable": False}
+    return [pdk.Layer("ScatterplotLayer", data=dela[colunas], id=f"flashes_{indice}", get_fill_color=list(cor),
+                      **estilo, **_opacidade(opacidade))
             for indice, (cor, dela) in enumerate(pontos.groupby(pontos["cor"].map(tuple), sort=False))]
+
+
+def arquivo_estatico(dados: dict, pasta: Path, prefixo: str) -> str:
+    # O GeoJSON num arquivo da pasta servida pelo Streamlit (app/static, com server.enableStaticServing),
+    # e o endereço dele para o `data` de uma camada: o mapa leva só o endereço, o navegador baixa o
+    # arquivo uma vez e o deck.gl não refaz a camada enquanto o endereço for o mesmo. O nome leva um
+    # pedaço do hash do conteúdo, para um contorno novo não pegar o arquivo velho do cache do navegador;
+    # os de outro conteúdo com o mesmo prefixo saem. A escrita vai por um temporário, para nenhum
+    # navegador baixar um arquivo pela metade
+    texto = json.dumps(dados, separators=(",", ":"), default=json_tools.default_serialize)
+    nome = f"{prefixo}_{hashlib.sha1(texto.encode()).hexdigest()[:12]}.json"
+    caminho = pasta / nome
+    if not caminho.exists():
+        pasta.mkdir(parents=True, exist_ok=True)
+        temporario = pasta / f"{nome}.{os.getpid()}.tmp"
+        temporario.write_text(texto, encoding="utf-8")
+        temporario.replace(caminho)
+        for velho in pasta.glob(f"{prefixo}_*.json"):
+            if velho.name != nome:
+                velho.unlink(missing_ok=True)
+    return f"app/static/{nome}"
 
 
 class Deck(pdk.Deck):
     # O deck vai ao navegador como um texto JSON a cada vez que o mapa se refaz, e o do pydeck sai
     # indentado: cada número numa linha, atrás de dezenas de espaços. Nos contornos, a indentação era
-    # dois terços do peso. Este é o mesmo JSON, sem os espaços
+    # dois terços do peso. Este é o mesmo JSON, sem os espaços. E com o zoom em passos menores
+    # (interativo.CONTROLE), em todos os mapas navegáveis
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("views", [pdk.View(type="MapView", controller=interativo.CONTROLE)])
+        super().__init__(*args, **kwargs)
+
     def to_json(self) -> str:
         return json.dumps(self, sort_keys=True, default=json_tools.default_serialize, separators=(",", ":"))
 
@@ -272,7 +329,7 @@ class Camada:
     nome: str            # o que a lista mostra
     opacidade: int = 100   # %
     ligada: bool = True
-    dos_raios: bool = False   # os raios só vêm do banco: com a fonte "apis", a camada não aparece
+    do_banco: bool = False    # os raios e os rios só vêm do banco: com a fonte "apis", a camada não aparece
     grupo: str = VARIAVEIS
     icone: str = "layers"     # um Material Symbol, ao lado do nome na lista
     sempre: bool = False      # sempre no mapa, fora da lista (os limites, pedido de 30/11/2026)
@@ -284,15 +341,21 @@ class Camada:
 # desligados, com a densidade de raios (a seleção da equipe, 27/11/2026). As estações de cada variável
 # (pedido de 30/11/2026) escrevem o valor dela, como as da chuva; os limites ficam sempre no mapa
 CATALOGO = (
-    Camada("raios_recentes", "Raios da última hora", dos_raios=True, grupo=OCORRENCIAS, icone="bolt"),
+    Camada("raios_recentes", "Raios da última hora", do_banco=True, grupo=OCORRENCIAS, icone="bolt"),
     Camada("estacoes_chuva", "Estações (chuva)", grupo=REFERENCIA, icone="location_on"),
     Camada("estacoes_temperatura_maxima", "Estações (temperatura máxima)", ligada=False, grupo=REFERENCIA,
            icone="location_on"),
     Camada("estacoes_umidade_minima", "Estações (umidade mínima)", ligada=False, grupo=REFERENCIA,
            icone="location_on"),
     Camada("estacoes_rajada_maxima", "Estações (rajada máxima)", ligada=False, grupo=REFERENCIA, icone="location_on"),
+    # As fluviométricas da ANA com a tendência da cota, como na página Rios (pedido de 07/12/2026)
+    Camada("rios", "Rios (cota em 24 h)", ligada=False, do_banco=True, grupo=REFERENCIA, icone="water"),
+    # As mesmas sem as das usinas (rios.de_usina), quatro de cada cinco, cujos números enchiam o mapa
+    # (pedido de 14/12/2026)
+    Camada("rios_sem_usinas", "Rios sem as usinas (cota em 24 h)", ligada=False, do_banco=True, grupo=REFERENCIA,
+           icone="water"),
     Camada("limites", "Limites (estado e municípios)", grupo=REFERENCIA, icone="border_outer", sempre=True),
-    Camada("densidade_raios", "Densidade de raios", opacidade=80, ligada=False, dos_raios=True, grupo=OCORRENCIAS,
+    Camada("densidade_raios", "Densidade de raios", opacidade=80, ligada=False, do_banco=True, grupo=OCORRENCIAS,
            icone="grid_on"),
     # Por cima das variáveis e por baixo do resto: o balão do valor interpolado de cada variável ligada
     # no ponto do mouse (pedido de 30/11/2026)
@@ -305,38 +368,67 @@ CATALOGO = (
 )
 
 
-def disponiveis(com_raios: bool, catalogo: tuple[Camada, ...] = CATALOGO) -> tuple[Camada, ...]:
-    return tuple(camada for camada in catalogo if com_raios or not camada.dos_raios)
+def disponiveis(com_o_banco: bool, catalogo: tuple[Camada, ...] = CATALOGO) -> tuple[Camada, ...]:
+    return tuple(camada for camada in catalogo if com_o_banco or not camada.do_banco)
 
 
-def fim_da_janela(escolhido, agora: pd.Timestamp) -> tuple[pd.Timestamp, bool]:
-    # Onde a janela de tempo termina: na data e hora escolhidas (sem fuso, as de `agora`) ou, com o
-    # campo vazio ou num momento que ainda não chegou, agora. O segundo valor diz se é o tempo real
-    # (pedido de 30/11/2026). Antes de 2019 MS tinha horário de verão: a hora que não existiu vai para a
-    # seguinte e a que se repetiu fica com a segunda
-    if escolhido is None:
-        return agora, True
-    fixo = pd.Timestamp(escolhido).tz_localize(agora.tz, nonexistent="shift_forward", ambiguous=False)
-    return (agora, True) if fixo >= agora else (fixo, False)
-
-
-# A linha do tempo do mapa (pedido de 04/12/2026): os últimos 30 dias até a data e hora escolhidas, ou
-# até agora, com a janela de tempo inteira terminando em cada quadro, andando de 1, 3, 6 ou 24 h (os de
-# 12 e 48 h da primeira versão confundiam)
+# A linha do tempo do mapa (pedido de 04/12/2026): até 30 dias, com a janela de tempo inteira
+# terminando em cada quadro, andando de 1, 3, 6 ou 24 h (os de 12 e 48 h da primeira versão confundiam)
 DIAS_DA_LINHA_DO_TEMPO = 30
 PASSOS_DA_LINHA_DO_TEMPO = (1, 3, 6, 24)
 
 
-def quadros_da_linha_do_tempo(fim: pd.Timestamp, horas: int,
+@dataclass(frozen=True)
+class LinhaDoTempo:
+    inicio: pd.Timestamp
+    fim: pd.Timestamp
+    tempo_real: bool      # o fim é agora, e o mapa anda com ele
+    aviso: str = ""       # por que a linha do tempo não ficou nas datas escolhidas
+
+
+def _meia_noite(dia, fuso) -> pd.Timestamp:
+    # Antes de 2019 MS tinha horário de verão, que começava à meia-noite: a hora que não existiu vai
+    # para a seguinte
+    return pd.Timestamp(dia).tz_localize(fuso, nonexistent="shift_forward", ambiguous=False)
+
+
+def linha_do_tempo_escolhida(inicio, fim, agora: pd.Timestamp,
+                             dias: int = DIAS_DA_LINHA_DO_TEMPO) -> LinhaDoTempo:
+    # Da data início à data fim escolhidas (pedido de 15/12/2026, no lugar da data e hora de 30/11), em
+    # dias inteiros no relógio do estado: da meia-noite do início à meia-noite depois do fim. Sem a data
+    # fim, ou com um fim que ainda não acabou (hoje), até agora, no tempo real; sem a data início, os
+    # `dias` até o fim. Mais longa que `dias`, a linha fica nos `dias` a partir do início; com o início
+    # depois do fim, nos `dias` até o fim
+    limite = pd.Timedelta(days=dias)
+    comeco = _meia_noite(inicio, agora.tz) if inicio is not None else None
+    termino = _meia_noite(pd.Timestamp(fim) + pd.Timedelta(days=1), agora.tz) if fim is not None else agora
+    aviso = ""
+    if comeco is not None and comeco >= min(termino, agora):
+        aviso = (f"A data início ({inicio:%d/%m/%Y}) é depois da data fim: a linha do tempo ficou nos {dias} dias "
+                 "até a data fim.")
+        comeco = None
+    if comeco is not None and termino - comeco > limite:
+        termino = comeco + limite
+        aviso = (f"A linha do tempo vai até {dias} dias: com a data início em {inicio:%d/%m/%Y}, ela termina em "
+                 f"{termino:%d/%m/%Y %H:%M}.")
+    tempo_real = termino >= agora
+    if tempo_real:
+        termino = agora
+    return LinhaDoTempo(comeco if comeco is not None else termino - limite, termino, tempo_real, aviso)
+
+
+def quadros_da_linha_do_tempo(fim: pd.Timestamp, horas: int, inicio: pd.Timestamp | None = None,
                               dias: int = DIAS_DA_LINHA_DO_TEMPO) -> list[pd.Timestamp]:
-    # O fim de cada quadro: as horas do relógio do estado múltiplas do passo nos últimos `dias` (de 6
-    # em 6 h, a meia-noite, as 06:00, as 12:00 e as 18:00; de 24 em 24 h, a meia-noite) e, por último,
-    # o próprio `fim`. Os quadros não mudam com o passar das horas, e a carga deles fica no cache; só o
-    # último anda com o agora. Antes de 2019, a hora que o horário de verão pulou vai para a seguinte,
-    # como em fim_da_janela
+    # O fim de cada quadro: as horas do relógio do estado múltiplas do passo depois do `inicio` (sem
+    # ele, nos últimos `dias`) até o `fim` (de 6 em 6 h, a meia-noite, as 06:00, as 12:00 e as 18:00; de
+    # 24 em 24 h, a meia-noite) e, por último, o próprio `fim`. O primeiro é o que termina depois do
+    # início: do dia 13 a hoje, de 24 em 24 h com a janela de 24 h, o dia 13, o 14 e hoje até agora. Os
+    # quadros não mudam com o passar das horas, e a carga deles fica no cache; só o último anda com o
+    # agora. Antes de 2019, a hora que o horário de verão pulou vai para a seguinte, como em _meia_noite
     relogio = fim.tz_localize(None)
+    comeco = inicio.tz_localize(None) if inicio is not None else relogio - pd.Timedelta(days=dias)
     passo = f"{horas}h"
-    marcas = pd.date_range((relogio - pd.Timedelta(days=dias)).ceil(passo), relogio.floor(passo), freq=passo)
+    marcas = pd.date_range(comeco.floor(passo) + pd.Timedelta(hours=horas), relogio.floor(passo), freq=passo)
     quadros = [marca.tz_localize(fim.tz, nonexistent="shift_forward", ambiguous=False) for marca in marcas]
     if not quadros or quadros[-1] != fim:
         quadros.append(fim)

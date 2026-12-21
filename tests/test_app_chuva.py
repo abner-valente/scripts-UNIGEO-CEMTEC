@@ -1,5 +1,5 @@
 """Chuva: acumulados que olham para trás do período e a cascata do boletim."""
-from datetime import datetime
+from datetime import date, datetime
 
 import pandas as pd
 import pytest
@@ -51,6 +51,184 @@ def test_carga_necessaria_alcanca_o_comeco_do_mes():
 
 def test_no_comeco_do_mes_a_carga_vai_alem_dele():
     assert f"{chuva.inicio_necessario(instante('2026-10-02 00:00')):%d/%m}" == "28/09"
+
+
+def test_a_carga_vai_um_dia_alem_para_os_metodos_do_inmet_e_da_omm():
+    carga = chuva.inicio_da_carga(instante("2026-09-25 00:00"))
+
+    assert f"{carga:%d/%m %H:%M}" == "31/08 00:00"
+    # O dia 1º do INMET começa às 08:00 de 31/08 em MS; o da OMM, às 20:00
+    assert carga <= chuva.comeco_do_dia(date(2026, 9, 1), chuva.INMET, FUSO)
+    assert carga <= chuva.comeco_do_dia(date(2026, 9, 1), chuva.OMM, FUSO)
+
+
+# =====================================================
+# MÉTODOS: O DO ESTADO, O DO INMET E O DA OMM
+# =====================================================
+def utc(texto: str) -> pd.Timestamp:
+    return pd.Timestamp(texto, tz="UTC")
+
+
+def test_o_dia_de_cada_metodo():
+    dia = date(2026, 12, 7)
+
+    assert chuva.comeco_do_dia(dia, chuva.LOCAL, FUSO) == instante("2026-12-07 00:00")
+    assert chuva.comeco_do_dia(dia, chuva.INMET, FUSO) == utc("2026-12-06 12:00")   # leva a data do fim
+    assert chuva.comeco_do_dia(dia, chuva.OMM, FUSO) == utc("2026-12-07 00:00")
+
+
+def chuva_de_07_12() -> pd.DataFrame:
+    # Três chuvas no mesmo dia de MS: 5 mm às 07:00 (11 UTC), 3 mm às 09:00 (13 UTC) e 2 mm às 21:00
+    # (01 UTC de 08/12)
+    tabela = leituras("Bonito", "2026-12-06 01:00", 72, 0.0)
+    for hora, milimetros in (("07:00", 5.0), ("09:00", 3.0), ("21:00", 2.0)):
+        tabela.loc[tabela["dt_local"] == instante(f"2026-12-07 {hora}"), "CHUVA"] = milimetros
+    return tabela
+
+
+@pytest.mark.parametrize("metodo, esperado", [
+    (chuva.LOCAL, {"07/12": 10.0}),
+    (chuva.INMET, {"07/12": 5.0, "08/12": 5.0}),   # até as 12 UTC fica no dia 07/12; depois, no 08/12
+    (chuva.OMM, {"07/12": 8.0, "08/12": 2.0}),     # as 21:00 de MS já são 01 UTC de 08/12
+    (chuva.EM_UTC, {"07/12": 8.0, "08/12": 2.0}),  # o dia do UTC é o da OMM
+])
+def test_a_chuva_de_cada_dia_segue_o_metodo(metodo, esperado):
+    barras = chuva.cascata(chuva.no_relogio(chuva_de_07_12(), metodo, FUSO), por_dia=True)
+
+    passos = barras[barras["tipo"] == "passo"].set_index("Passo")["valor"]
+    assert {passo: valor for passo, valor in passos.items() if valor} == esperado
+
+
+def test_o_acumulado_de_24_h_do_inmet_vai_de_12_a_12_utc():
+    fim = chuva.comeco_do_dia(date(2026, 12, 8), chuva.INMET, FUSO)   # 12 UTC de 07/12
+
+    somas = chuva.acumulado(chuva_de_07_12(), fim, "24 h")
+
+    assert fim == utc("2026-12-07 12:00")
+    assert somas["Bonito"] == pytest.approx(5.0)
+
+
+def test_o_mensal_do_inmet_fecha_as_12_utc_do_ultimo_dia():
+    fim = utc("2026-11-30 12:00").tz_convert(chuva.INMET.relogio(FUSO))
+
+    comeco, termino = chuva.janela(fim, chuva.MENSAL)
+
+    assert (comeco, termino) == (utc("2026-10-31 12:00"), utc("2026-11-30 12:00"))
+
+
+def test_o_mensal_da_omm_fecha_as_00_utc_do_dia_1o():
+    fim = utc("2026-12-01 00:00").tz_convert(chuva.OMM.relogio(FUSO))
+
+    comeco, _ = chuva.janela(fim, chuva.MENSAL)
+
+    assert comeco == utc("2026-11-01 00:00")
+
+
+def test_o_periodo_do_inmet_comeca_as_12_utc_da_vespera():
+    inicio = chuva.comeco_do_dia(date(2026, 12, 7), chuva.INMET, FUSO)
+    fim = chuva.comeco_do_dia(date(2026, 12, 9), chuva.INMET, FUSO)
+
+    somas = chuva.acumulado(chuva_de_07_12(), fim, chuva.PERIODO, inicio)
+
+    assert somas["Bonito"] == pytest.approx(10.0)
+    assert chuva.horas_da_janela(fim, chuva.PERIODO, inicio) == 48
+
+
+@pytest.mark.parametrize("rotulo, hora_ms, fecha", [
+    ("24 h", "08:00", True), ("24 h", "09:00", False),          # 12 UTC
+    ("96 h", "08:00", True), (chuva.MENSAL, "08:00", True), (chuva.PERIODO, "20:00", False),
+    ("12 h", "20:00", True), ("12 h", "02:00", False),          # 00 e 12 UTC
+    ("6 h", "02:00", True), ("6 h", "05:00", False),            # 00, 06, 12 e 18 UTC
+    ("3 h", "05:00", True), ("3 h", "06:00", False),            # 00, 03, 06... UTC
+])
+def test_as_janelas_do_inmet_fecham_em_horarios_fixos_em_utc(rotulo, hora_ms, fecha):
+    assert chuva.fecha(instante(f"2026-12-07 {hora_ms}"), rotulo, chuva.INMET, FUSO) is fecha
+
+
+def test_na_omm_as_de_um_dia_ou_mais_fecham_as_00_utc():
+    assert chuva.fecha(instante("2026-12-07 20:00"), "24 h", chuva.OMM, FUSO)
+    assert not chuva.fecha(instante("2026-12-07 08:00"), chuva.MENSAL, chuva.OMM, FUSO)
+    assert chuva.fecha(instante("2026-12-07 08:00"), "12 h", chuva.OMM, FUSO)
+
+
+def test_no_horario_do_estado_toda_hora_fecha():
+    horas = list(pd.date_range("2026-12-07 01:00", periods=24, freq="h", tz=FUSO))
+
+    assert chuva.fechamentos(horas, "24 h", chuva.LOCAL, FUSO) == horas
+    assert [f"{hora:%H:%M}" for hora in chuva.fechamentos(horas, "6 h", chuva.INMET, FUSO)] == [
+        "02:00", "08:00", "14:00", "20:00"]
+
+
+def test_a_hora_na_tela_vai_em_utc_e_no_horario_do_estado():
+    assert chuva.hora(utc("2026-12-07 12:00"), chuva.INMET, FUSO, "MS") == "07/12 12 UTC (08:00 MS)"
+    assert chuva.hora(utc("2026-12-08 00:00"), chuva.OMM, FUSO, "MS") == "08/12 00 UTC (07/12 20:00 MS)"
+    assert chuva.hora(utc("2026-12-07 12:00"), chuva.LOCAL, FUSO, "MS") == "07/12 08:00"
+    assert chuva.hora(utc("2026-12-07 12:00"), chuva.INMET, FUSO, "MS", com_ano=True) == "07/12/2026 12 UTC (08:00 MS)"
+
+
+def test_o_dia_na_tela_leva_o_comeco_e_o_fim_no_inmet_e_na_omm():
+    dia = date(2026, 12, 7)
+
+    assert chuva.dia_em_texto(dia, chuva.LOCAL, FUSO, "MS") == "07/12/2026"
+    assert chuva.dia_em_texto(dia, chuva.INMET, FUSO, "MS") == (
+        "07/12/2026 · INMET, de 06/12 12 UTC (08:00 MS) a 07/12 12 UTC (08:00 MS)")
+
+
+def test_no_boletim_o_inmet_e_a_omm_vao_so_em_utc():
+    assert chuva.janela_no_boletim(utc("2026-12-05 12:00"), utc("2026-12-06 12:00"), chuva.INMET) == (
+        "05/12/2026 12 a 06/12/2026 12 UTC (INMET)")
+    assert chuva.dia_no_boletim(date(2026, 12, 7), chuva.OMM, FUSO) == "07/12/2026 (OMM: 07/12 00 a 08/12 00 UTC)"
+
+
+def test_no_horario_do_estado_as_leituras_nao_mudam():
+    tabela = chuva_de_07_12()
+
+    assert chuva.no_relogio(tabela, chuva.LOCAL, FUSO) is tabela
+
+
+def test_a_rede_sem_leitura_passa_pelo_relogio_sem_erro():
+    # No Cloud, o CEMADEN e a ANA vêm vazios, sem a data como data
+    vazia = pd.DataFrame(columns=["Estação", "dt_local", "CHUVA"])
+
+    assert chuva.no_relogio(vazia, chuva.INMET, FUSO).empty
+
+
+# O método UTC (pedido de 14/12/2026): o dia da OMM, a janela terminando em qualquer hora, como no do
+# estado, e as horas na tela em UTC
+def test_no_utc_toda_hora_fecha_em_qualquer_janela():
+    horas = list(pd.date_range("2026-12-07 01:00", periods=24, freq="h", tz=FUSO))
+
+    for rotulo in ("3 h", "24 h", chuva.MENSAL, chuva.PERIODO):
+        assert chuva.fechamentos(horas, rotulo, chuva.EM_UTC, FUSO) == horas
+    assert chuva.EM_UTC.em_utc and not chuva.EM_UTC.fixo
+    assert chuva.OMM.fixo and not chuva.LOCAL.em_utc
+
+
+def test_no_utc_a_hora_na_tela_vai_em_utc_com_a_do_estado_ao_lado():
+    assert chuva.hora(instante("2026-12-08 09:00"), chuva.EM_UTC, FUSO, "MS") == "08/12 13 UTC (09:00 MS)"
+    assert chuva.dia_em_texto(date(2026, 12, 7), chuva.EM_UTC, FUSO, "MS") == (
+        "07/12/2026 · UTC, de 07/12 00 UTC (06/12 20:00 MS) a 08/12 00 UTC (07/12 20:00 MS)")
+
+
+def test_no_utc_o_boletim_nao_repete_o_nome_do_metodo():
+    assert chuva.janela_no_boletim(utc("2026-12-07 13:00"), utc("2026-12-08 13:00"), chuva.EM_UTC) == (
+        "07/12/2026 13 a 08/12/2026 13 UTC")
+    assert chuva.dia_no_boletim(date(2026, 12, 7), chuva.EM_UTC, FUSO) == "07/12/2026 (07/12 00 a 08/12 00 UTC)"
+
+
+def test_no_utc_o_mensal_e_o_periodo_comecam_as_00_utc_e_terminam_em_qualquer_hora():
+    fim = instante("2026-12-08 09:00").tz_convert(chuva.EM_UTC.relogio(FUSO))   # 13 UTC
+    inicio = chuva.comeco_do_dia(date(2026, 12, 7), chuva.EM_UTC, FUSO)
+
+    assert chuva.janela(fim, chuva.MENSAL)[0] == utc("2026-12-01 00:00")
+    assert chuva.janela(fim, chuva.PERIODO, inicio)[0] == utc("2026-12-07 00:00")
+    assert chuva.acumulado(chuva_de_07_12(), fim, chuva.PERIODO, inicio)["Bonito"] == pytest.approx(10.0)
+
+
+def test_a_previsao_fica_com_os_metodos_do_dia():
+    # Na previsão o método só diz onde o dia vira: o UTC seria a OMM repetida
+    assert chuva.METODOS_DO_DIA == ["Local", "INMET", "OMM"]
+    assert chuva.METODOS["UTC"] is chuva.EM_UTC
 
 
 # =====================================================
@@ -154,6 +332,174 @@ def test_a_legenda_do_periodo_na_tela():
     assert chuva.legenda("24 h") == "Chuva 24 h"
     assert chuva.legenda(chuva.MENSAL) == "Chuva Mensal"
     assert chuva.legenda(chuva.PERIODO) == "Chuva do período"
+
+
+# =====================================================
+# A BARRA "ACUMULADO ATÉ"
+# =====================================================
+# O período de 07 a 08/12, com o último registro às 09:00 de 08/12
+FINS = list(pd.date_range("2026-12-07 01:00", "2026-12-08 09:00", freq="h", tz=FUSO))
+INICIO_07_12 = instante("2026-12-07 00:00")
+
+
+def na_barra(escolhida, antes, rotulo="24 h", fins=FINS, metodo=chuva.LOCAL):
+    comeco, fim = chuva.janela_na_barra(escolhida, antes, fins, rotulo, metodo, FUSO, INICIO_07_12)
+    return f"{comeco:%d/%m %H:%M} a {fim:%d/%m %H:%M}"
+
+
+@pytest.mark.parametrize("ultimo_do_periodo, esperado", [
+    (date(2026, 12, 7), date(2026, 12, 8)),     # até ontem: vai até hoje
+    (date(2026, 12, 8), date(2026, 12, 8)),     # até hoje, o padrão da barra lateral desde 09/12/2026
+    (date(2026, 12, 6), date(2026, 12, 6)),     # um período mais antigo fica como está
+    (date(2026, 11, 10), date(2026, 11, 10)),
+])
+def test_com_o_periodo_ate_ontem_a_barra_vai_ate_hoje(ultimo_do_periodo, esperado):
+    assert chuva.ultimo_dia_da_barra(ultimo_do_periodo, date(2026, 12, 8)) == esperado
+
+
+def test_as_cascatas_param_no_ultimo_registro_e_nao_no_fim_do_dia():
+    # O INMET manda as horas de hoje que ainda não passaram, sem valor; o CEMADEN pode ter chegado depois
+    inmet = leituras("Bonito", "2026-12-09 01:00", 24, [0.2] * 7 + [None] * 17)
+    cemaden = leituras("CEMADEN Nioaque", "2026-12-09 01:00", 8, [0.0] * 8)
+    fim_do_dia = instante("2026-12-10 00:00")
+
+    assert f"{chuva.ate_o_ultimo_registro(fim_do_dia, inmet):%d/%m %H:%M}" == "09/12 07:00"
+    assert f"{chuva.ate_o_ultimo_registro(fim_do_dia, inmet, cemaden):%d/%m %H:%M}" == "09/12 08:00"
+    assert chuva.ate_o_ultimo_registro(instante("2026-12-09 05:00"), inmet) == instante("2026-12-09 05:00")
+    assert chuva.ate_o_ultimo_registro(fim_do_dia, inmet.assign(CHUVA=None)) == fim_do_dia
+
+
+def test_a_barra_abre_na_janela_que_termina_no_ultimo_registro():
+    # O caso da equipe: 24 h até as 09:00 de hoje são de 09:00 de ontem a 09:00 de hoje
+    assert na_barra(None, None) == "07/12 09:00 a 08/12 09:00"
+    assert na_barra(None, None, chuva.MENSAL) == "01/12 00:00 a 08/12 09:00"
+    assert na_barra(None, None, chuva.PERIODO) == "07/12 00:00 a 08/12 09:00"
+
+
+def test_a_barra_comeca_no_comeco_da_primeira_janela_e_vai_ate_o_ultimo_registro():
+    marcas = chuva.marcas_da_barra(FINS, "24 h", chuva.LOCAL, FUSO, INICIO_07_12)
+
+    assert (marcas[0], marcas[-1]) == (instante("2026-12-06 01:00"), instante("2026-12-08 09:00"))
+    assert chuva.marcas_da_barra(FINS, chuva.PERIODO, chuva.LOCAL, FUSO, INICIO_07_12)[0] == INICIO_07_12
+
+
+def test_arrastando_o_fim_o_comeco_vai_junto():
+    antes = (instante("2026-12-07 09:00"), instante("2026-12-08 09:00"), True, None)
+
+    assert na_barra((antes[0], instante("2026-12-08 03:00")), antes) == "07/12 03:00 a 08/12 03:00"
+
+
+def test_arrastando_o_comeco_o_fim_vai_junto_e_nao_passa_do_ultimo_registro():
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False, None)
+
+    assert na_barra((instante("2026-12-06 20:00"), antes[1]), antes) == "06/12 20:00 a 07/12 20:00"
+    assert na_barra((instante("2026-12-07 12:00"), antes[1]), antes) == "07/12 09:00 a 08/12 09:00"
+
+
+def test_o_fim_arrastado_para_antes_do_periodo_para_na_primeira_hora():
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False, None)
+
+    assert na_barra((antes[0], instante("2026-12-06 10:00")), antes) == "06/12 01:00 a 07/12 01:00"
+
+
+def test_no_mensal_o_comeco_fica_preso_no_dia_1():
+    antes = (instante("2026-12-01 00:00"), instante("2026-12-08 03:00"), False, None)
+
+    assert na_barra((instante("2026-12-07 05:00"), antes[1]), antes, chuva.MENSAL) == "01/12 00:00 a 08/12 03:00"
+
+
+# No do período, os dois marcadores andam livres dentro dele (pedido de 14/12/2026)
+def livre(comeco: str):
+    return (date(2026, 12, 7), instante(comeco))
+
+
+def test_no_periodo_o_comeco_arrastado_fica_e_o_fim_nao_sai_do_lugar():
+    antes = (INICIO_07_12, instante("2026-12-08 03:00"), False, None)
+
+    assert na_barra((instante("2026-12-07 05:00"), antes[1]), antes, chuva.PERIODO) == "07/12 05:00 a 08/12 03:00"
+
+
+def test_no_periodo_arrastando_o_fim_o_comeco_escolhido_fica():
+    antes = (instante("2026-12-07 05:00"), instante("2026-12-08 03:00"), False, livre("2026-12-07 05:00"))
+
+    assert na_barra((antes[0], instante("2026-12-08 06:00")), antes, chuva.PERIODO) == "07/12 05:00 a 08/12 06:00"
+    assert na_barra(antes[:2], antes, chuva.PERIODO) == "07/12 05:00 a 08/12 03:00"
+
+
+def test_no_periodo_com_o_fim_no_ultimo_registro_o_comeco_fica_quando_chega_a_hora_nova():
+    antes = (instante("2026-12-07 05:00"), instante("2026-12-08 09:00"), True, livre("2026-12-07 05:00"))
+    com_a_hora_nova = FINS + [instante("2026-12-08 10:00")]
+
+    assert na_barra(antes[:2], antes, chuva.PERIODO, fins=com_a_hora_nova) == "07/12 05:00 a 08/12 10:00"
+
+
+def test_no_periodo_o_comeco_nao_alcanca_o_fim():
+    # Os marcadores encostados: o começo fica uma hora antes do fim
+    antes = (instante("2026-12-07 05:00"), instante("2026-12-08 03:00"), False, livre("2026-12-07 05:00"))
+
+    assert na_barra((antes[1], antes[1]), antes, chuva.PERIODO) == "08/12 02:00 a 08/12 03:00"
+    assert na_barra((antes[0], antes[0]), antes, chuva.PERIODO) == "07/12 04:00 a 07/12 05:00"
+
+
+def test_no_periodo_outro_periodo_na_barra_lateral_volta_o_comeco_ao_dele():
+    antes = (instante("2026-12-07 05:00"), instante("2026-12-08 03:00"), False,
+             (date(2026, 12, 1), instante("2026-12-07 05:00")))
+
+    assert na_barra(antes[:2], antes, chuva.PERIODO) == "07/12 00:00 a 08/12 03:00"
+
+
+def test_trocando_para_o_periodo_a_janela_comeca_no_comeco_dele():
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False, None)   # estava no de 24 h
+
+    assert na_barra(antes[:2], antes, chuva.PERIODO) == "07/12 00:00 a 08/12 03:00"
+
+
+def test_no_periodo_trocando_para_o_inmet_o_comeco_vai_a_virada_do_dia_dele():
+    inicio_inmet = chuva.comeco_do_dia(date(2026, 12, 7), chuva.INMET, FUSO)   # 06/12 12 UTC: 08:00 em MS
+    fins = [fim for fim in chuva.fechamentos(FINS, chuva.PERIODO, chuva.INMET, FUSO) if fim > inicio_inmet]
+    antes = (instante("2026-12-07 10:00"), instante("2026-12-08 09:00"), True, livre("2026-12-07 10:00"))
+
+    comeco, fim = chuva.janela_na_barra(antes[:2], antes, fins, chuva.PERIODO, chuva.INMET, FUSO, inicio_inmet)
+
+    assert (comeco, fim) == (instante("2026-12-07 08:00"), instante("2026-12-08 08:00"))
+
+
+def test_a_barra_so_lembra_o_comeco_escolhido_no_periodo():
+    fim = instante("2026-12-08 09:00")
+
+    assert chuva.lembranca_da_barra(instante("2026-12-07 05:00"), fim, FINS, chuva.PERIODO, INICIO_07_12) == (
+        instante("2026-12-07 05:00"), fim, True, livre("2026-12-07 05:00"))
+    assert chuva.lembranca_da_barra(INICIO_07_12, fim, FINS, chuva.PERIODO, INICIO_07_12)[3] is None
+    assert chuva.lembranca_da_barra(instante("2026-12-07 09:00"), fim, FINS, "24 h", INICIO_07_12)[3] is None
+
+
+def test_a_janela_que_estava_no_ultimo_registro_anda_com_ele():
+    antes = (instante("2026-12-07 09:00"), instante("2026-12-08 09:00"), True, None)
+    com_a_hora_nova = FINS + [instante("2026-12-08 10:00")]
+
+    assert na_barra(antes[:2], antes, fins=com_a_hora_nova) == "07/12 10:00 a 08/12 10:00"
+
+
+def test_a_janela_que_voltou_no_tempo_fica_onde_esta_quando_chega_a_hora_nova():
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False, None)
+    com_a_hora_nova = FINS + [instante("2026-12-08 10:00")]
+
+    assert na_barra(antes[:2], antes, fins=com_a_hora_nova) == "07/12 03:00 a 08/12 03:00"
+
+
+def test_trocando_a_janela_o_fim_fica_e_o_comeco_muda():
+    antes = (instante("2026-12-07 03:00"), instante("2026-12-08 03:00"), False, None)
+
+    assert na_barra(antes[:2], antes, "96 h") == "04/12 03:00 a 08/12 03:00"
+
+
+def test_no_metodo_do_inmet_o_fim_vai_ao_ultimo_fechamento_ate_ele():
+    fins = chuva.fechamentos(FINS, "24 h", chuva.INMET, FUSO)   # as 12 UTC: 08:00 em MS
+    antes = (instante("2026-12-06 09:00"), instante("2026-12-07 09:00"), False, None)
+
+    assert na_barra(antes[:2], antes, fins=fins, metodo=chuva.INMET) == "06/12 08:00 a 07/12 08:00"
+    assert na_barra(None, None, fins=fins, metodo=chuva.INMET) == "07/12 08:00 a 08/12 08:00"
+    assert chuva.marcas_da_barra(fins, "24 h", chuva.INMET, FUSO)[0] == instante("2026-12-06 08:00")
 
 
 # =====================================================
@@ -430,6 +776,17 @@ def test_a_gaveta_separa_por_estado_e_por_rede():
                                        ("Corumba (Faz. Xaraes)", "0,0 mm, e 5 de 5 vizinhas")]),
                             ("CEMADEN", [("CEMADEN · Nioaque (G2)", "0,0 mm, e 11 de 12 vizinhas")])]
     assert grupos[-1][1] == [("INMET", [("Sem cadastro", "leitura em 10% das horas")])]
+
+
+def test_a_devolvida_na_gaveta_volta_ao_mapa():
+    pela_regra = {"Lins": "leitura em 38% das horas", "CEMADEN · Nioaque (G2)": "0,0 mm, e 11 de 12 vizinhas",
+                  "ANA · Jupiá": "leitura em 70% das horas"}
+
+    # A devolvida sai da lista das que a regra tira; a que a regra não tirou nesta janela não muda nada
+    assert chuva.sem_as_devolvidas(pela_regra, {"CEMADEN · Nioaque (G2)", "Dourados"}) == {
+        "Lins": "leitura em 38% das horas", "ANA · Jupiá": "leitura em 70% das horas"}
+    assert chuva.sem_as_devolvidas(pela_regra, set()) == pela_regra
+    assert chuva.sem_as_devolvidas({}, {"Lins"}) == {}
 
 
 def test_sem_leitura_na_janela_ninguem_sai():

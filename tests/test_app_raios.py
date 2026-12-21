@@ -73,6 +73,14 @@ def test_onde_a_linha_do_tempo_fica_quando_as_paradas_mudam():
     assert raios.parada_da_linha_do_tempo(comecos, hora("13:00"), pelo_fim=False) == hora("16:00")
 
 
+def test_o_play_volta_ao_comeco_depois_do_ultimo_quadro():
+    hora = lambda texto: pd.Timestamp(f"2026-12-14 {texto}", tz="UTC")
+    paradas = [hora("13:00"), hora("14:00"), hora("15:00")]
+    assert raios.parada_seguinte(paradas, hora("13:00")) == hora("14:00")
+    assert raios.parada_seguinte(paradas, hora("15:00")) == hora("13:00")
+    assert raios.parada_seguinte(paradas[:1], hora("13:00")) == hora("13:00")
+
+
 def test_as_horas_do_grafico_do_agora():
     horas = raios.horas_do_grafico(pd.Timestamp("2026-11-18 17:22", tz="UTC"))
     assert len(horas) == 25 and horas[0] == pd.Timestamp("2026-11-17 18:00", tz="UTC")
@@ -148,6 +156,106 @@ def test_as_classes_da_densidade():
     rotulos = raios.rotulos_das_classes()
     assert len(rotulos) == len(raios.CORES_DENSIDADE)
     assert rotulos[0] == "até 0,02" and rotulos[1] == "0,02 a 0,05" and rotulos[-1] == "acima de 10"
+
+
+# Três "municípios": dois quadrados lado a lado e um terceiro longe, que fica sem flash
+OESTE = shapely.box(-55.0, -21.0, -54.0, -20.0)
+LESTE = shapely.box(-54.0, -21.0, -53.0, -20.0)
+LONGE = shapely.box(-58.0, -18.0, -57.5, -17.5)
+NOMES = ["Água Clara", "Amambai", "Zé Doca"]
+
+
+def geometrias() -> list:
+    # Cópias novas a cada teste: a contagem prepara as geometrias nelas mesmas
+    return [shapely.from_wkt(g.wkt) for g in (OESTE, LESTE, LONGE)]
+
+
+def test_o_municipio_de_cada_flash():
+    # O último cai numa fresta, fora de todos, e fica com o mais perto (o de leste)
+    longitude = [-54.5, -54.6, -53.5, -52.99]
+    latitude = [-20.5, -20.2, -20.5, -20.5]
+    assert raios.municipio_de_cada_flash(longitude, latitude, geometrias()).tolist() == [0, 0, 1, 1]
+    assert raios.municipio_de_cada_flash([], [], geometrias()).tolist() == []
+
+
+def test_a_contagem_por_municipio_e_o_ranking():
+    tabela = raios.por_municipio([-54.5, -53.5, -53.4, -53.3], [-20.5] * 4, NOMES, geometrias(), [100.0, 50.0, 10.0])
+    assert tabela.columns.tolist() == raios.COLUNAS_POR_MUNICIPIO
+    assert tabela["Município"].tolist() == ["Amambai", "Água Clara", "Zé Doca"]
+    assert tabela["Flashes"].tolist() == [3, 1, 0] and tabela["Posição"].tolist() == [1, 2, 3]
+    assert tabela["Flashes/km²"].tolist() == [0.06, 0.01, 0.0]
+    # No empate, a mesma posição, e o nome sem acento decide a ordem: Água Clara antes de Amambai
+    empate = raios.por_municipio([-54.5, -53.5], [-20.5] * 2, NOMES, geometrias(), [1.0, 1.0, 1.0])
+    assert empate["Município"].tolist() == ["Água Clara", "Amambai", "Zé Doca"]
+    assert empate["Posição"].tolist() == [1, 1, 3]
+
+
+def test_os_flashes_de_cada_municipio_por_hora():
+    # Os quatro flashes de test_a_contagem_por_municipio_e_o_ranking, em três horas
+    indice = raios.municipio_de_cada_flash([-54.5, -53.5, -53.4, -53.3], [-20.5] * 4, geometrias())
+    horas = pd.to_datetime(["2026-12-17 15:00", "2026-12-17 15:00", "2026-12-17 15:00", "2026-12-17 18:00"], utc=True)
+    por_hora = raios.horas_por_municipio(indice, horas, NOMES)
+    assert por_hora.columns.tolist() == ["Município", "hora_utc", "Flashes"]
+    assert por_hora.values.tolist() == [["Água Clara", pd.Timestamp("2026-12-17 15:00", tz="UTC"), 1],
+                                        ["Amambai", pd.Timestamp("2026-12-17 15:00", tz="UTC"), 2],
+                                        ["Amambai", pd.Timestamp("2026-12-17 18:00", tz="UTC"), 1]]
+    vazio = raios.horas_por_municipio(np.array([], dtype=np.int64), pd.Series([], dtype="datetime64[ns, UTC]"), NOMES)
+    assert vazio.empty and vazio.columns.tolist() == ["Município", "hora_utc", "Flashes"]
+
+
+def test_as_horas_do_municipio_clicado_e_os_picos():
+    por_hora = pd.DataFrame({"Município": ["Amambai", "Amambai", "Amambai", "Água Clara"],
+                             "hora_utc": pd.to_datetime(["2026-12-17 15:00", "2026-12-17 17:00", "2026-12-17 18:00",
+                                                         "2026-12-17 16:00"], utc=True),
+                             "Flashes": [5, 9, 5, 7]})
+    # As horas de (14:00, 18:00] UTC, com zero na sem flash, no horário de MS (UTC-4)
+    horas = raios.horas_do_municipio(por_hora, "Amambai", datetime(2026, 12, 17, 14, tzinfo=timezone.utc),
+                                     datetime(2026, 12, 17, 18, tzinfo=timezone.utc), MS)
+    assert horas["inicio"].dt.strftime("%H:%M").tolist() == ["10:00", "11:00", "12:00", "13:00"]
+    assert horas["fim"].dt.strftime("%H:%M").tolist() == ["11:00", "12:00", "13:00", "14:00"]
+    assert horas["Flashes"].tolist() == [5, 0, 9, 5]
+    # A que teve mais primeiro; no empate, a mais cedo; a sem flash fica de fora
+    pico = raios.picos(horas)
+    assert pico["Flashes"].tolist() == [9, 5, 5] and pico["Posição"].tolist() == [1, 2, 3]
+    assert pico["inicio"].dt.strftime("%H:%M").tolist() == ["12:00", "10:00", "13:00"]
+    assert pico["parte"].round(3).tolist() == [0.474, 0.263, 0.263]
+    assert raios.picos(horas, quantos=1)["Flashes"].tolist() == [9]
+    assert raios.picos(horas.assign(Flashes=0)).empty
+    assert raios.nome_da_hora(pico["inicio"][0], pico["fim"][0]) == "17/12 12:00 às 13:00"
+    assert raios.nome_da_hora(pico["inicio"][0], pico["fim"][0], com_ano=True) == "17/12/2026 12:00 às 13:00"
+
+
+def test_a_area_e_o_lugar_do_numero_de_cada_municipio():
+    # Um grau por um grau perto de 20° S tem ~11.6 mil km²
+    assert raios.areas_km2([OESTE])[0] == pytest.approx(11_620, rel=0.01)
+    # Num "C", o centroide cai no vão; o número vai dentro
+    letra_c = shapely.box(0, 0, 3, 3).difference(shapely.box(1, 1, 3, 2))
+    lon, lat = raios.pontos_dos_rotulos([letra_c, shapely.MultiPolygon([OESTE, LONGE])])
+    assert letra_c.contains(shapely.Point(lon[0], lat[0]))
+    assert OESTE.contains(shapely.Point(lon[1], lat[1]))
+
+
+def test_as_classes_dos_municipios():
+    assert raios.classe([0, 1, 10, 11, 5_000, 120_000, 900_000], raios.NIVEIS_MUNICIPIO).tolist() == [
+        -1, 0, 0, 1, 5, 9, 9]
+    rotulos = raios.rotulos_dos_municipios()
+    assert len(rotulos) == len(raios.CORES_DENSIDADE)
+    assert rotulos[0] == "até 10" and rotulos[5] == "1.000 a 5.000" and rotulos[-1] == "acima de 100.000"
+    assert raios.cor_do_municipio([0, 3])[0] is None and raios.cor_do_municipio([0, 3])[1] == raios.CORES_DENSIDADE[0]
+    legenda = raios.legenda_dos_municipios([0, 3])
+    assert legenda[0][1] == "acima de 100.000" and legenda[-1] == ("#ffffff", "sem flash")
+    assert raios.legenda_dos_municipios([3])[-1][1] == "até 10"
+
+
+def test_os_municipios_no_mapa_navegavel_e_no_boletim():
+    tabela = raios.por_municipio([-53.5] * 1234 + [-54.5], [-20.5] * 1235, NOMES, geometrias(), [100.0, 50.0, 10.0])
+    no_mapa = raios.municipios_no_mapa(tabela)
+    assert no_mapa["rotulo"].tolist() == ["1.234", "1", "0"]
+    assert no_mapa["detalhe"][0] == "1.234 flashes\n24,68 flashes/km²\n1º de 3 no ranking"
+    assert no_mapa["detalhe"][1].startswith("1 flash\n")
+    assert no_mapa["cor"][0][3] == raios.ALFA_DO_MUNICIPIO and no_mapa["cor"][2] == raios.SEM_COR
+    assert raios.ranking_do_boletim(tabela) == "Mais flashes:\n1. Amambai: 1.234\n2. Água Clara: 1"
+    assert raios.ranking_do_boletim(tabela.assign(Flashes=0)) == ""
 
 
 def test_as_celulas_do_mapa_navegavel():

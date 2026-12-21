@@ -1,0 +1,8 @@
+# Configuração do Streamlit para o painel (app/explorador.py). Ele a lê da pasta de onde sobe: o
+# servidor\iniciar_painel.bat entra na raiz do projeto antes de subir.
+
+[server]
+# Serve a pasta app/static em app/static/. Os limites do Mapa de camadas vão ao navegador como
+# arquivo, baixado uma vez, e não dentro do mapa a cada passo do play (app/camadas.arquivo_estatico).
+# Desligada, eles voltam a ir dentro do mapa
+enableStaticServing = true

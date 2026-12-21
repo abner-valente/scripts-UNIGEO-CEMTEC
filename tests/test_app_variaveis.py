@@ -292,6 +292,30 @@ def test_o_periodo_inteiro_nao_tem_paradas():
     assert variaveis.momentos(um_dia(TEM_MAX=[1.0] * 24), variaveis.PERIODO) == []
 
 
+def test_as_paradas_vao_ate_o_ultimo_registro_e_nao_ate_o_fim_do_dia():
+    # O INMET manda as horas de hoje que ainda não passaram, sem valor; a hora vazia do meio fica
+    temperaturas = [20.0, np.nan, 22.0, 23.0] + [np.nan] * 20
+    hoje = leituras("Bonito", "2026-12-09 01:00", 24, TEM_INS=temperaturas)
+
+    horas = variaveis.momentos(hoje, variaveis.HORA, ["TEM_INS"])
+
+    assert [f"{hora:%H:%M}" for hora in horas] == ["01:00", "02:00", "03:00", "04:00"]
+    assert len(variaveis.momentos(hoje, variaveis.HORA)) == 24
+    assert [f"{dia:%d/%m}" for dia in variaveis.momentos(hoje, variaveis.DIA, ["TEM_INS"])] == ["09/12"]
+    assert variaveis.momentos(hoje, variaveis.HORA, ["CHUVA"]) == []
+
+
+def test_na_ultima_parada_a_linha_do_tempo_acompanha_o_registro_novo():
+    ate_as_7 = variaveis.momentos(leituras("Bonito", "2026-12-09 01:00", 7, TEM_MAX=[1.0] * 7), variaveis.HORA)
+    ate_as_8 = variaveis.momentos(leituras("Bonito", "2026-12-09 01:00", 8, TEM_MAX=[1.0] * 8), variaveis.HORA)
+
+    assert variaveis.parada_da_linha(ate_as_7, None, None) == ate_as_7[-1]
+    assert variaveis.parada_da_linha(ate_as_8, ate_as_7[-1], ate_as_7[-1]) == ate_as_8[-1]
+    assert variaveis.parada_da_linha(ate_as_8, ate_as_7[2], ate_as_7[-1]) == ate_as_7[2]   # arrastou para trás
+    outro_periodo = variaveis.momentos(leituras("Bonito", "2026-12-01 01:00", 5, TEM_MAX=[1.0] * 5), variaveis.HORA)
+    assert variaveis.parada_da_linha(outro_periodo, ate_as_7[2], ate_as_8[-1]) == outro_periodo[-1]
+
+
 def test_recorte_do_dia_pega_da_uma_da_manha_a_meia_noite_seguinte():
     dois_dias = leituras("Bonito", "2026-09-17 01:00", 48, TEM_MAX=np.arange(48.0))
     primeiro = variaveis.momentos(dois_dias, variaveis.DIA)[0]

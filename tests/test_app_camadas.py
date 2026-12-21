@@ -1,7 +1,7 @@
 """O mapa de camadas: as peças de pydeck dos mapas navegáveis, as legendas e o quadro que liga, desliga,
 dá a opacidade e empilha as camadas."""
 import json
-from datetime import datetime
+from datetime import date
 
 import numpy as np
 import pandas as pd
@@ -65,10 +65,18 @@ def test_o_deck_vai_ao_navegador_sem_os_espacos_do_pydeck_e_com_o_mesmo_conteudo
 
     compacto = camadas.deck(pilha, VISAO, com_fundo=False).to_json()
     do_pydeck = pdk.Deck(layers=pilha, map_provider=None, map_style=interativo.ESTILO_SEM_FUNDO,
-                         initial_view_state=VISAO, tooltip=interativo.BALAO).to_json()
+                         initial_view_state=VISAO, tooltip=interativo.BALAO,
+                         views=[pdk.View(type="MapView", controller=interativo.CONTROLE)]).to_json()
 
     assert "\n" not in compacto and len(compacto) < len(do_pydeck) / 2
     assert json.loads(compacto) == json.loads(do_pydeck)
+
+
+def test_todo_mapa_navegavel_vai_com_o_zoom_em_passos_menores():
+    for com_fundo in (True, False):
+        visao, = json.loads(camadas.deck([], VISAO, com_fundo).to_json())["views"]
+        assert visao == {"@@type": "MapView", "controller": {
+            "scrollZoom": {"speed": 0.005, "smooth": True}, "keyboard": {"zoomSpeed": pytest.approx(2 ** 0.5)}}}
 
 
 def test_os_limites_sao_os_municipios_e_o_estado_com_a_borda_clara_por_baixo():
@@ -154,6 +162,17 @@ def test_as_telemetricas_da_ana_na_camada_delas_com_a_borda_roxa():
     assert ana["id"] == "ana" and ana["getLineColor"] == interativo.COR_DA_ANA and ana["pickable"] is True
 
 
+def test_a_fluviometrica_vai_na_cor_da_tendencia_com_a_borda_azul():
+    pontos = pd.DataFrame({"Estação": ["Miranda"], "Longitude": [-56.4], "Latitude": [-20.2], "rotulo": ["+12"],
+                           "titulo": ["Miranda"], "detalhe": ["Subindo"], "cor": [[229, 57, 53, 235]]})
+
+    rios, = no_navegador(camadas.fluviometricas(pontos, opacidade=0.9))
+
+    assert rios["@@type"] == "ScatterplotLayer" and rios["id"] == "rios" and rios["pickable"] is True
+    assert rios["getFillColor"] == "@@=cor" and rios["getLineColor"] == camadas.COR_DOS_RIOS
+    assert rios["opacity"] == 0.9
+
+
 def test_os_quadradinhos_dos_raios_levam_ao_navegador_so_o_que_desenham():
     camada, = no_navegador(camadas.quadradinhos(celulas_dos_raios(), "densidade", opacidade=0.8))
 
@@ -175,6 +194,52 @@ def test_no_mapa_de_camadas_os_flashes_vao_numa_camada_por_cor_sem_a_cor_em_cada
     assert [len(camada["data"]) for camada in pilha] == [2, 1]
     assert all("cor" not in camada["data"][0] and camada["opacity"] == 0.9 for camada in pilha)
     assert camadas.flashes_por_tempo(pontos.iloc[0:0]) == []
+
+
+def test_no_play_os_flashes_vao_sem_o_balao_e_nao_respondem_ao_mouse():
+    pontos = pd.DataFrame({"longitude": [-54.6, -54.5], "latitude": [-20.4] * 2, "cor": [[255, 242, 0, 255]] * 2,
+                           "titulo": ["Flash"] * 2, "detalhe": ["há 2 min", "há 1 min"]})
+
+    com_balao, = no_navegador(*camadas.flashes_por_tempo(pontos, 0.9))
+    sem_balao, = no_navegador(*camadas.flashes_por_tempo(pontos, 0.9, com_balao=False))
+
+    assert set(sem_balao["data"][0]) == {"longitude", "latitude"} and sem_balao["pickable"] is False
+    assert {"titulo", "detalhe"} <= set(com_balao["data"][0]) and com_balao["pickable"] is True
+    assert sem_balao["id"] == com_balao["id"] and sem_balao["getFillColor"] == com_balao["getFillColor"]
+
+
+def test_os_numeros_com_id_mantem_o_mesmo_id_de_um_mapa_para_o_outro():
+    # Sem id, o pydeck sorteia um a cada vez, e o deck.gl recria a camada a cada passo do play
+    escritas = pd.DataFrame({"Longitude": [-54.6, -54.62], "Latitude": [-20.4, -20.45], "rotulo": ["42,0", "0,6"],
+                             "maior_do_grupo": [True, False]})
+
+    escondidos, maiores = no_navegador(*camadas.rotulos_dos_valores(escritas, id="rotulos_chuva"))
+    sorteados = [camada["id"] for camada in no_navegador(*camadas.rotulos_dos_valores(escritas))]
+
+    assert (escondidos["id"], maiores["id"]) == ("rotulos_chuva_escondidos", "rotulos_chuva")
+    assert sorteados != [camada["id"] for camada in no_navegador(*camadas.rotulos_dos_valores(escritas))]
+
+
+def test_os_limites_podem_ir_pelo_endereco_de_um_arquivo():
+    pilha = no_navegador(*camadas.limites("app/static/estado.json", "app/static/municipios.json"))
+
+    assert [camada["data"] for camada in pilha] == ["app/static/municipios.json", "app/static/estado.json",
+                                                    "app/static/estado.json"]
+
+
+def test_o_arquivo_estatico_leva_o_hash_do_conteudo_e_tira_o_de_conteudo_velho(tmp_path):
+    estado = {"type": "FeatureCollection", "features": [
+        {"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": (-54.6, -20.4)}}]}
+
+    endereco = camadas.arquivo_estatico(estado, tmp_path / "static", "limites_ms_estado")
+    arquivo = tmp_path / "static" / endereco.removeprefix("app/static/")
+
+    assert endereco.startswith("app/static/limites_ms_estado_") and endereco.endswith(".json")
+    assert json.loads(arquivo.read_text(encoding="utf-8")) == json.loads(json.dumps(estado))
+    assert camadas.arquivo_estatico(estado, tmp_path / "static", "limites_ms_estado") == endereco
+    outro = camadas.arquivo_estatico({**estado, "features": []}, tmp_path / "static", "limites_ms_estado")
+    assert outro != endereco and not arquivo.exists()
+    assert [caminho.name for caminho in (tmp_path / "static").iterdir()] == [outro.removeprefix("app/static/")]
 
 
 def test_sem_o_mapa_de_fundo_nada_vem_da_internet():
@@ -241,8 +306,8 @@ def test_o_catalogo_abre_com_a_selecao_da_equipe():
     desligadas = [camada.nome for camada in camadas.CATALOGO if not camada.ligada]
 
     assert desligadas == ["Estações (temperatura máxima)", "Estações (umidade mínima)", "Estações (rajada máxima)",
-                          "Densidade de raios", "Temperatura máxima", "Umidade mínima", "Rajada máxima",
-                          "Risco de fogo (pior nível)"]
+                          "Rios (cota em 24 h)", "Rios sem as usinas (cota em 24 h)", "Densidade de raios",
+                          "Temperatura máxima", "Umidade mínima", "Rajada máxima", "Risco de fogo (pior nível)"]
     assert camadas.CATALOGO[-1].nome == "Chuva acumulada"
 
 
@@ -255,18 +320,18 @@ def test_a_lista_do_botao_vem_em_tres_grupos_na_ordem_do_catalogo():
     assert grupos["Ocorrências e raios"] == ["cicoe", "raios_recentes", "densidade_raios"]
     # Os limites ficam sempre no mapa, fora da lista (pedido de 30/11/2026)
     assert grupos["Referência"] == ["estacoes_chuva", "estacoes_temperatura_maxima", "estacoes_umidade_minima",
-                                    "estacoes_rajada_maxima", "valor_no_ponto"]
+                                    "estacoes_rajada_maxima", "rios", "rios_sem_usinas", "valor_no_ponto"]
     assert grupos["Variáveis"] == ["temperatura_maxima", "umidade_minima", "rajada_maxima", "risco_de_fogo", "chuva"]
 
 
-def test_sem_os_raios_do_banco_as_camadas_deles_saem_do_catalogo():
-    sem_raios = camadas.disponiveis(com_raios=False)
+def test_sem_o_banco_as_camadas_dos_raios_e_dos_rios_saem_do_catalogo():
+    sem_raios = camadas.disponiveis(com_o_banco=False)
 
     assert [camada.chave for camada in sem_raios] == ["estacoes_chuva", "estacoes_temperatura_maxima",
                                                       "estacoes_umidade_minima", "estacoes_rajada_maxima", "limites",
                                                       "valor_no_ponto", "temperatura_maxima", "umidade_minima",
                                                       "rajada_maxima", "risco_de_fogo", "chuva"]
-    assert camadas.disponiveis(com_raios=True) == camadas.CATALOGO
+    assert camadas.disponiveis(com_o_banco=True) == camadas.CATALOGO
     assert [grupo for grupo, _ in camadas.por_grupo(sem_raios)] == ["Referência", "Variáveis"]
 
 
@@ -335,25 +400,54 @@ FUSO_MS = "America/Campo_Grande"
 AGORA = pd.Timestamp("2026-11-30 10:42", tz=FUSO_MS)
 
 
-def test_sem_data_escolhida_a_janela_termina_agora():
-    assert camadas.fim_da_janela(None, AGORA) == (AGORA, True)
+def em_ms(texto: str) -> pd.Timestamp:
+    return pd.Timestamp(texto, tz=FUSO_MS)
 
 
-def test_a_data_escolhida_vira_o_fim_da_janela_no_fuso_do_estado():
-    fim, tempo_real = camadas.fim_da_janela(datetime(2026, 11, 20, 15, 0), AGORA)
-
-    assert (fim, tempo_real) == (pd.Timestamp("2026-11-20 15:00", tz=FUSO_MS), False)
-
-
-def test_um_momento_que_ainda_nao_chegou_vale_agora():
-    assert camadas.fim_da_janela(datetime(2026, 11, 30, 23, 0), AGORA) == (AGORA, True)
+def test_sem_datas_a_linha_do_tempo_e_os_30_dias_ate_agora():
+    assert camadas.linha_do_tempo_escolhida(None, None, AGORA) == camadas.LinhaDoTempo(
+        AGORA - pd.Timedelta(days=30), AGORA, True)
 
 
-def test_a_hora_que_o_horario_de_verao_pulou_vai_para_a_seguinte():
+def test_as_datas_escolhidas_sao_dias_inteiros_no_fuso_do_estado():
+    linha = camadas.linha_do_tempo_escolhida(date(2026, 11, 13), date(2026, 11, 20), AGORA)
+
+    assert linha == camadas.LinhaDoTempo(em_ms("2026-11-13 00:00"), em_ms("2026-11-21 00:00"), False)
+
+
+def test_so_com_a_data_fim_a_linha_do_tempo_volta_30_dias():
+    linha = camadas.linha_do_tempo_escolhida(None, date(2026, 11, 20), AGORA)
+
+    assert linha == camadas.LinhaDoTempo(em_ms("2026-10-22 00:00"), em_ms("2026-11-21 00:00"), False)
+
+
+@pytest.mark.parametrize("fim", [None, date(2026, 11, 30)])
+def test_sem_a_data_fim_ou_com_ela_hoje_a_linha_do_tempo_vai_ate_agora(fim):
+    # O pedido de 15/12/2026: tocar em looping do dia 13 até hoje, com o fim andando no tempo real
+    linha = camadas.linha_do_tempo_escolhida(date(2026, 11, 28), fim, AGORA)
+
+    assert linha == camadas.LinhaDoTempo(em_ms("2026-11-28 00:00"), AGORA, True)
+
+
+def test_a_linha_do_tempo_mais_longa_que_30_dias_fica_nos_30_dias_a_partir_do_inicio():
+    linha = camadas.linha_do_tempo_escolhida(date(2026, 9, 1), None, AGORA)
+
+    assert (linha.inicio, linha.fim, linha.tempo_real) == (em_ms("2026-09-01 00:00"), em_ms("2026-10-01 00:00"), False)
+    assert "termina em 01/10/2026 00:00" in linha.aviso
+
+
+def test_com_o_inicio_depois_do_fim_a_linha_do_tempo_fica_nos_30_dias_ate_o_fim():
+    linha = camadas.linha_do_tempo_escolhida(date(2026, 11, 25), date(2026, 11, 20), AGORA)
+
+    assert (linha.inicio, linha.fim, linha.tempo_real) == (em_ms("2026-10-22 00:00"), em_ms("2026-11-21 00:00"), False)
+    assert "depois da data fim" in linha.aviso
+
+
+def test_a_meia_noite_que_o_horario_de_verao_pulou_vai_para_a_01h():
     # 04/11/2018: em MS, o relógio pulou da meia-noite para a 01:00
-    fim, _ = camadas.fim_da_janela(datetime(2018, 11, 4, 0, 0), AGORA)
+    linha = camadas.linha_do_tempo_escolhida(date(2018, 11, 4), date(2018, 11, 10), AGORA)
 
-    assert fim == pd.Timestamp("2018-11-04 01:00", tz=FUSO_MS)
+    assert linha == camadas.LinhaDoTempo(em_ms("2018-11-04 01:00"), em_ms("2018-11-11 00:00"), False)
 
 
 @pytest.mark.parametrize("horas, quantos, primeiro, penultimo", [
@@ -373,13 +467,29 @@ def test_os_quadros_da_linha_do_tempo_seguem_o_relogio_do_estado_e_terminam_agor
     assert {depois - antes for antes, depois in zip(quadros[:-2], quadros[1:-1])} == {pd.Timedelta(hours=horas)}
 
 
-def test_a_data_escolhida_na_hora_do_passo_nao_sai_duas_vezes_na_linha_do_tempo():
+def test_o_fim_na_hora_do_passo_nao_sai_duas_vezes_na_linha_do_tempo():
     fim = pd.Timestamp("2026-11-20 18:00", tz=FUSO_MS)
 
     quadros = camadas.quadros_da_linha_do_tempo(fim, 6)
 
-    assert quadros[0] == pd.Timestamp("2026-10-21 18:00", tz=FUSO_MS)   # os 30 dias inteiros
+    assert quadros[0] == pd.Timestamp("2026-10-22 00:00", tz=FUSO_MS)   # o primeiro que termina depois do começo
     assert quadros[-2:] == [pd.Timestamp("2026-11-20 12:00", tz=FUSO_MS), fim]
+
+
+@pytest.mark.parametrize("horas, quantos, primeiro", [
+    (1, 59, "2026-12-13 01:00"),
+    (24, 3, "2026-12-14 00:00"),
+])
+def test_do_dia_13_a_hoje_os_quadros_vao_do_inicio_ate_agora(horas, quantos, primeiro):
+    # O pedido de 15/12/2026: de 24 em 24 h, com a janela de 24 h, o dia 13, o 14 e hoje até agora
+    agora = pd.Timestamp("2026-12-15 10:42", tz=FUSO_MS)
+    linha = camadas.linha_do_tempo_escolhida(date(2026, 12, 13), date(2026, 12, 15), agora)
+
+    quadros = camadas.quadros_da_linha_do_tempo(linha.fim, horas, linha.inicio)
+
+    assert len(quadros) == quantos
+    assert quadros[0] == pd.Timestamp(primeiro, tz=FUSO_MS)
+    assert quadros[-1] == agora
 
 
 def test_na_linha_do_tempo_a_meia_noite_que_o_horario_de_verao_pulou_vai_para_a_01h():
