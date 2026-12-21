@@ -1380,8 +1380,9 @@ def painel_semanal_no_imovel(mapa: previsao.MapaSemanal, celulas: pd.DataFrame, 
 # =====================================================
 # PÁGINAS DA PREVISÃO: MAPAS, CHUVA, RISCO DE FOGO E SEMANAS
 # =====================================================
-# Como no observado (veja PÁGINAS DO OBSERVADO), a pedido da equipe, que aprovou o observado em
-# 24/11/2026: uma página por assunto, com o seletor "Mapa: Navegável | Boletim" e um mapa por vez.
+# Como no observado (veja PÁGINAS DO OBSERVADO, em app/paginas/observado.py), a pedido da equipe, que
+# aprovou o observado em 24/11/2026: uma página por assunto, com o seletor "Mapa: Navegável | Boletim" e
+# um mapa por vez.
 # Até a v0.4.4 eram quatro páginas: Estações (os gráficos de uma estação), Mapas (os PNG do boletim,
 # só por dia), Mapas interativos e Semanas. O modelo dos mapas fica na barra lateral e vale para as
 # três páginas dos modelos de 14 dias; a Semanas é do EC46. Os gráficos de uma estação vêm embaixo

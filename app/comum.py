@@ -1,14 +1,14 @@
 """O que as páginas do painel dividem: o código que duas ou mais famílias de páginas usam.
 
 As famílias são o Observado (Mapas, Chuva, Risco de Fogo), a Previsão (Mapas, Chuva, Risco de Fogo e
-Semanas), os Raios, os Rios e o Mapa de camadas do CICOE. O que só uma família usa fica com ela: no
-explorador.py enquanto a divisão da v0.6.0 não termina, e depois em app/paginas/. Aqui ficam as cargas
-das leituras e dos cadastros, os desenhos do boletim, os mapas navegáveis, o painel ao lado do mapa, o
-imóvel do CAR, as gavetas das retiradas, o menu Baixar e a linha do tempo com play.
+Semanas), os Raios, os Rios e o Mapa de camadas do CICOE. O que só uma família usa fica com ela, em
+app/paginas/. Aqui ficam as cargas das leituras e dos cadastros, os desenhos do boletim, os mapas
+navegáveis, o painel ao lado do mapa, o imóvel do CAR, as gavetas das retiradas, o menu Baixar e a linha
+do tempo com play.
 
-As seções seguem as do explorador.py, para achar o código pelo assunto de onde ele veio. Este módulo
-não importa nenhuma página: elas é que importam dele. Como os outros módulos do painel, ele só é relido
-quando o painel reinicia.
+As seções seguem as do explorador.py até a v0.5.5, quando todas as páginas eram nele, para achar o
+código pelo assunto de onde ele veio. Este módulo não importa nenhuma página: elas é que importam dele.
+Como os outros módulos do painel, ele só é relido quando o painel reinicia.
 """
 import base64
 import html
