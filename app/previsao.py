@@ -330,6 +330,15 @@ def valores_do_dia(diaria: pd.DataFrame, mapa: MapaPrevisto, dia: date, hoje: da
     return soma.where(grupos.count() == dias_somados(mapa, dia, hoje))
 
 
+def sem_valor(mapa: MapaPrevisto, modelo: str, diaria: pd.DataFrame, dia: date, hoje: date) -> str:
+    # Por que o mapa do dia ficou vazio. No acumulado, quase sempre é hoje que não está inteiro
+    nome = openmeteo.NOMES[modelo]
+    if mapa.acumulado and hoje not in dias_inteiros(diaria, hoje):
+        return (f"O {nome} não traz o dia de hoje inteiro nesta rodada, e sem ele não há a soma de hoje até "
+                f"{nome_do_dia(dia)}. A chuva de cada dia está em \"Por dia\".")
+    return f"O {nome} não traz {mapa.nome.lower()} para {nome_do_dia(dia)}."
+
+
 def niveis(mapa: MapaPrevisto, dias: int = 1, ajustar: bool = False, horas: float | None = None):
     # A escala do observado para a mesma janela: `dias` inteiros, ou `horas` nos mapas hora a hora
     if ajustar:

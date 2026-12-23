@@ -1,6 +1,6 @@
 """As contas da página de previsão: a previsão guardada por rodada e as séries dos gráficos."""
 import threading
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
@@ -279,6 +279,16 @@ def test_o_acumulado_soma_de_hoje_ate_o_dia_escolhido():
     valores = previsao.valores_do_dia(tabela, previsao.MAPAS["Chuva acumulada"], date(2026, 10, 9), HOJE)
 
     assert valores.to_dict() == {"A": 7.0, "B": 7.0}           # ontem e o dia seguinte ficam de fora
+
+
+def test_o_mapa_acumulado_vazio_diz_que_falta_o_dia_de_hoje():
+    acumulada, do_dia = previsao.MAPAS["Chuva acumulada"], previsao.MAPAS["Chuva do dia"]
+    amanha = HOJE + timedelta(days=1)
+    sem_hoje = pd.DataFrame({"dia_previsto": [HOJE, amanha], "horas": [18, 24]})
+    com_hoje = sem_hoje.assign(horas=24)
+    assert "não traz o dia de hoje inteiro" in previsao.sem_valor(acumulada, "monan", sem_hoje, amanha, HOJE)
+    assert previsao.sem_valor(do_dia, "monan", sem_hoje, amanha, HOJE).startswith("O MONAN não traz chuva do dia para")
+    assert previsao.sem_valor(acumulada, "monan", com_hoje, amanha, HOJE).startswith("O MONAN não traz chuva acumulada")
 
 
 def test_no_acumulado_um_dia_faltando_deixa_o_ponto_sem_valor():

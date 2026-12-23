@@ -357,7 +357,7 @@ def painel_do_mapa_previsto(mapa: previsao.MapaPrevisto, modelo: str, rodada: da
     valores = previsao.valores_do_dia(diaria_grade, mapa, dia, hoje)
     grade = previsao.superficie(valores, pontos_grade, base.lon_grade, base.lat_grade)
     if grade is None:
-        st.info(f"O {openmeteo.NOMES[modelo]} não traz {mapa.nome.lower()} para {previsao.nome_do_dia(dia)}.")
+        st.info(previsao.sem_valor(mapa, modelo, diaria_grade, dia, hoje))
         return
     pontos = previsao.nas_estacoes(diaria_estacoes, estacoes, mapa, dia, hoje)
     niveis = previsao.niveis(mapa, previsao.dias_somados(mapa, dia, hoje), ajustar)
@@ -592,7 +592,8 @@ CREDITO_DO_MONAN = ("MONAN: o modelo do [INPE](https://www.gov.br/inpe/), lido d
                     "(https://dataserver.cptec.inpe.br/dataserver_modelos/monan/).")
 # O MONAN sai de 3 em 3 horas (às 02:00, 05:00... 23:00 de MS): as 8 saídas fecham o dia
 NOTA_DO_MONAN = ("O MONAN sai de 3 em 3 horas e não dá a rajada: o dia dele são as 8 saídas das 02:00 às 23:00, e a "
-                 "chuva do dia vai das 23:00 da véspera às 23:00.")
+                 "chuva do dia vai das 23:00 da véspera às 23:00. As horas de hoje de antes da rodada vêm da "
+                 "rodada anterior dele.")
 
 
 def conta_do_ponto() -> str:
@@ -848,7 +849,7 @@ def dias_interativos(prevista: Prevista, mapa: previsao.MapaPrevisto, dia: date,
         calculadas = superficies_previstas(chave, _valores=valores, _pontos=pontos_grade,
                                            _direcoes=previsao.direcoes_do_dia(diaria_grade, dia) if mapa.setas else None)
         if calculadas is None:
-            st.info(f"O {openmeteo.NOMES[modelo]} não traz {mapa.nome.lower()} para {previsao.nome_do_dia(dia)}.")
+            st.info(previsao.sem_valor(mapa, modelo, diaria_grade, dia, hoje))
             return
         fina, na_grade, graus = calculadas
         escala = previsao.niveis(mapa, previsao.dias_somados(mapa, dia, hoje), ajustar)

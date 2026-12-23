@@ -461,16 +461,20 @@ def pontos_das_estacoes(conexao: psycopg.Connection, uf: str) -> pd.DataFrame:
 
 
 @_sem_deixar_transacao
-def ler_previsao(conexao: psycopg.Connection, conjunto: str, modelo: str, rodada=None) -> pd.DataFrame:
+def ler_previsao(conexao: psycopg.Connection, conjunto: str, modelo: str, rodada=None,
+                 ate=None) -> pd.DataFrame:
+    # `ate`: só as horas até ela, inclusive
     tabela = f"previsao_horaria_{_conferir_conjunto(conjunto)}"
     if rodada is None:
         rodada = rodadas_guardadas(conexao, conjunto).get(modelo)
         if rodada is None:
             return pd.DataFrame(columns=openmeteo.COLUNAS_HORARIAS)
     colunas = list(openmeteo.COLUNAS_HORARIAS)
-    resultado = _tabela(conexao, sql.SQL("SELECT {} FROM {} WHERE modelo = %s AND rodada_utc = %s "
+    corte = sql.SQL("") if ate is None else sql.SQL("AND hora_prevista_utc <= %s ")
+    resultado = _tabela(conexao, sql.SQL("SELECT {} FROM {} WHERE modelo = %s AND rodada_utc = %s {}"
                                          "ORDER BY ponto, hora_prevista_utc")
-                        .format(_lista(colunas), sql.Identifier(tabela)), (modelo, _em_utc(rodada)))
+                        .format(_lista(colunas), sql.Identifier(tabela), corte),
+                        (modelo, _em_utc(rodada), *(() if ate is None else (_em_utc(ate),))))
     resultado = _numeros(resultado, ["latitude", "longitude", *openmeteo.VARIAVEIS.values()])
     return _horas_em_utc(resultado, ["rodada_utc", "hora_prevista_utc"])[colunas]
 

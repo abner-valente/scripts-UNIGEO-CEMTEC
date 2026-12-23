@@ -470,10 +470,40 @@ def rodadas_da_previsao(conjunto: str, modelos: tuple[str, ...]) -> dict[str, da
     return openmeteo.rodadas(modelos)
 
 
+# De quantas horas antes pode ser a rodada que completa o começo do dia: a anterior, e a de antes dela se
+# a anterior não foi guardada
+RODADAS_DE_ANTES = (12, 24)
+
+
+def _com_o_comeco_do_dia(conexao: psycopg.Connection, conjunto: str, tabela: pd.DataFrame) -> pd.DataFrame:
+    # O MONAN começa na hora da rodada: a das 12Z só tem hoje das 08:00 em diante, e sem o dia inteiro não
+    # há o acumulado de hoje até dia nenhum. As horas de antes vêm da rodada anterior dele, como o
+    # Open-Meteo já faz nos outros modelos. O banco fica como veio: isto é só na leitura
+    if tabela.empty:
+        return tabela
+    modelo, rodada = tabela["modelo"].iloc[0], tabela["rodada_utc"].iloc[0]
+    for horas in RODADAS_DE_ANTES:
+        anterior = banco.ler_previsao(conexao, conjunto, modelo, rodada - timedelta(hours=horas), ate=rodada)
+        if not anterior.empty:
+            break
+    else:
+        return tabela
+    anterior = anterior[anterior["ponto"].isin(tabela["ponto"].unique())].assign(rodada_utc=rodada)
+    na_rodada = anterior["hora_prevista_utc"] == rodada
+    # Na hora da rodada a chuva é vazia (o acumulado do modelo começa ali): vale a que a anterior previu
+    chuva = tabela["ponto"].map(anterior[na_rodada].set_index("ponto")["chuva"])
+    tabela = tabela.assign(chuva=tabela["chuva"].where(tabela["hora_prevista_utc"] != rodada,
+                                                       tabela["chuva"].fillna(chuva)))
+    return (pd.concat([anterior[~na_rodada], tabela], ignore_index=True)
+            .sort_values(["ponto", "hora_prevista_utc"], ignore_index=True))
+
+
 def previsao(conjunto: str, pontos: pd.DataFrame, modelo: str, rodada: datetime | None) -> pd.DataFrame:
     if _do_banco():
         with _conexao() as conexao:
             tabela = banco.ler_previsao(conexao, conjunto, modelo, rodada)
+            if modelo == config.MODELO_MONAN:
+                tabela = _com_o_comeco_do_dia(conexao, conjunto, tabela)
         return tabela[tabela["ponto"].isin(pontos["ponto"])].reset_index(drop=True)
     return openmeteo.buscar(pontos, (modelo,))
 

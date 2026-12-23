@@ -491,6 +491,57 @@ def test_a_previsao_do_banco_traz_a_rodada_pedida_so_nos_pontos_pedidos(previsao
     assert semanas["ponto"].tolist() == ["A702"] and list(semanas.columns) == openmeteo.COLUNAS_SEMANAIS
 
 
+# A rodada das 12Z de 23/12 começa às 08:00 de MS; a das 00Z, às 20:00 da véspera
+DOZE_Z = datetime(2026, 12, 23, 12, tzinfo=timezone.utc)
+PEDIDO = pd.DataFrame({"ponto": ["A702"]})
+
+
+def rodada_do_monan(rodada, valor, saidas=17):
+    # De 3 em 3 horas, com a chuva da primeira saída vazia, como o cliente do CPTEC devolve
+    horas = [pd.Timestamp(rodada) + pd.Timedelta(hours=3 * passo) for passo in range(saidas)]
+    tabela = pd.DataFrame([{"modelo": config.MODELO_MONAN, "rodada_utc": pd.Timestamp(rodada), "ponto": "A702",
+                            "latitude": -20.0, "longitude": -54.0, "hora_prevista_utc": hora,
+                            **{coluna: valor for coluna in openmeteo.VARIAVEIS.values()}} for hora in horas])
+    tabela.loc[0, "chuva"] = np.nan
+    return tabela[openmeteo.COLUNAS_HORARIAS]
+
+
+@pytest.fixture
+def monan_no_banco(limpa, monkeypatch):
+    monkeypatch.setattr(config, "FONTE_DADOS", "banco")
+    monkeypatch.setattr(fonte, "_conectar", lambda: nullcontext(limpa))
+    banco.gravar_previsao(limpa, rodada_do_monan(DOZE_Z, 2.0), "estacao")
+    return limpa
+
+
+@pytest.mark.parametrize("horas_antes", [12, 24])
+def test_o_comeco_do_dia_do_monan_vem_da_rodada_anterior(monan_no_banco, horas_antes):
+    anterior = DOZE_Z - timedelta(hours=horas_antes)
+    banco.gravar_previsao(monan_no_banco, rodada_do_monan(anterior, 1.0), "estacao")
+
+    tabela = fonte.previsao("estacao", PEDIDO, config.MODELO_MONAN, DOZE_Z)
+
+    assert list(tabela.columns) == openmeteo.COLUNAS_HORARIAS
+    assert set(tabela["rodada_utc"]) == {pd.Timestamp(DOZE_Z)}
+    horas = tabela["hora_prevista_utc"]
+    assert horas.is_monotonic_increasing and horas.is_unique and horas.iloc[0] == pd.Timestamp(anterior)
+    antes, na_rodada = tabela[horas < DOZE_Z], tabela[horas == DOZE_Z].iloc[0]
+    assert set(antes["temperatura"]) == {1.0}
+    # Na hora da rodada, só a chuva é da anterior: o resto já é o da rodada nova
+    assert (na_rodada["temperatura"], na_rodada["chuva"]) == (2.0, 1.0)
+    assert set(tabela.loc[horas > DOZE_Z, "chuva"]) == {2.0}
+    dias = openmeteo.diario(tabela).set_index("dia_previsto")
+    # Hoje: as saídas das 02:00, 05:00 e 08:00 da anterior (1 mm cada) e as cinco seguintes (2 mm cada)
+    hoje = datetime(2026, 12, 23).date()
+    assert (dias.loc[hoje, "horas"], dias.loc[hoje, "chuva"]) == (24, 13.0)
+
+
+def test_sem_a_rodada_anterior_o_monan_fica_como_veio(monan_no_banco):
+    tabela = fonte.previsao("estacao", PEDIDO, config.MODELO_MONAN, DOZE_Z)
+    assert len(tabela) == 17 and tabela["hora_prevista_utc"].iloc[0] == pd.Timestamp(DOZE_Z)
+    assert np.isnan(tabela["chuva"].iloc[0])
+
+
 def test_a_grade_da_previsao_e_a_do_banco_ou_a_da_busca_sob_demanda(monkeypatch):
     monkeypatch.setattr(openmeteo, "pontos_da_grade", lambda recorte=config.RECORTE, passo=None: passo)
     assert (fonte.pontos_da_grade(), fonte.pontos_da_grade_semanal()) == (0.5, 0.5)
